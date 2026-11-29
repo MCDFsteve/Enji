@@ -2998,20 +2998,20 @@ pub fn tv_small_controls(app: enji::Client) -> impl View {
 
 /// The playing song on a TV, as a music app stands there: the cover, what
 /// plays, where it is and the controls down one side, and the lyrics large
-/// on the other, for reading across the room. Android TV counts 960 points
-/// across where Apple TV counts 1920.
+/// on the other, for reading across the room. Android TV counts 960×540 dp
+/// (`window.short`) where Apple TV counts 1920×1080 pt.
 #[component]
 pub fn tv_now_playing(
     app: enji::Client,
 ) -> impl View {
     ui! {
         if let Some(song) = app.current {
-            Row(gap: if window.medium { 48 } else { 112 }, padding_x: if window.medium { 32 } else { 120 }, padding_y: 12, align: center) {
-                Column(gap: if window.medium { 8 } else { 18 }, width: if window.medium { 330 } else { 620 }, align: leading) {
+            Row(gap: if window.short { 48 } else { 112 }, padding_x: if window.short { 32 } else { 120 }, padding_y: 12, align: center) {
+                Column(gap: if window.short { 8 } else { 18 }, width: if window.short { 330 } else { 620 }, align: leading) {
                     Stack(nudge_key: app.cover_pulse_strong, nudge_scale: 1.055, nudge_motion: beat) {
                         Stack(nudge_key: app.cover_pulse, nudge_scale: 1.035, nudge_motion: beat) {
                             Stack(nudge_key: app.cover_pulse_soft, nudge_scale: 1.018, nudge_motion: beat) {
-                                Image(source: song.artwork, width: if window.medium { 260 } else { 500 }, height: if window.medium { 260 } else { 500 }, fit: cover, corner: if window.medium { 12 } else { 20 }, label: song.name)
+                                Image(source: song.artwork, width: if window.short { 260 } else { 500 }, height: if window.short { 260 } else { 500 }, fit: cover, corner: if window.short { 12 } else { 20 }, label: song.name)
                             }
                         }
                     }
@@ -3024,13 +3024,13 @@ pub fn tv_now_playing(
                         player_plugin_button(app: app, song: song)
                     }
                     tv_progress(app: app)
-                    if window.medium {
+                    if window.short {
                         tv_small_controls(app: app)
                     } else {
                         tv_controls(app: app)
                     }
                 }
-                Column(gap: if window.medium { 14 } else { 30 }, align: leading) {
+                Column(gap: if window.short { 14 } else { 30 }, align: leading) {
                     ForEach(items: app.lyrics_near, key: key) |line| {
                         if line.current {
                             Column(gap: 8, align: leading) {
@@ -3055,7 +3055,7 @@ pub fn tv_now_playing(
                 Spacer
             }
         } else {
-            Column(align: center, padding_y: 240) {
+            Column(align: center, padding_y: if window.short { 160 } else { 240 }) {
                 Text(content: tr! { "zh-Hans" => "还没有在播放的歌", "en" => "Nothing is playing" }, emphasis: secondary)
             }
         }
