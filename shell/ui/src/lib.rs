@@ -6,7 +6,7 @@
 //! where the shell leaves room for them.
 
 use bern::prelude::*;
-use enji_protocol::enji::{self, CloseAction, Detail, Login};
+use enji_protocol::enji::{self, CloseAction, Detail, Login, LowPowerMode};
 use enji_shell_protocol::shell;
 use enji_ui::*;
 
@@ -235,7 +235,7 @@ pub fn main_window(
     #[session] draft: MainDraft,
 ) -> impl View {
     ui! {
-        Stack(align: bottom) {
+        Stack(align: bottom, reduce_motion: app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram)) {
             // On hosts without a Controls menu, plain shortcuts yield to text fields.
             if app.desktop && !window.menu_bar {
                 Shortcut(key: "cmd+return") => app.toggle()
@@ -250,7 +250,7 @@ pub fn main_window(
             // under the title bar too, washed so the pages stay easy to read;
             // hidden while the playing sheet covers the whole window.
             if let Some(song) = app.current {
-                if app.backdrop && (!draft.now || window.tv || window.watch) && (!window.watch || nav.page == Page::Playing) {
+                if app.backdrop && !(app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram)) && (!draft.now || window.tv || window.watch) && (!window.watch || nav.page == Page::Playing) {
                     Stack(under_bars: true) {
                         Canvas(label: song.name) {
                             Shape(kind: rect, fill: surface.canvas)

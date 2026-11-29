@@ -5,7 +5,9 @@
 //! own pages.
 
 use bern::prelude::*;
-use enji_protocol::enji::{self, DesktopLyricValue, Detail, Login, Panel, PlayMode, Source};
+use enji_protocol::enji::{
+    self, DesktopLyricValue, Detail, Login, LowPowerMode, Panel, PlayMode, Source,
+};
 
 /// What a phone's own tab shows: its overview, or one of the lists it
 /// leads to.
@@ -1009,9 +1011,17 @@ pub fn account_hero(app: enji::Client) -> impl View {
     ui! {
         Column(height: if window.compact { 330 } else { 290 }) {
             Stack(variant: hero, appearance: dark) {
-                Image(source: app.avatar, fit: cover, blur: 60)
-                Canvas(label: app.nickname) {
-                    Shape(kind: rect, fill: surface.canvas, opacity: 0.6)
+                if !(app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram)) {
+                    Image(source: app.avatar, fit: cover, blur: 60)
+                    Canvas(label: app.nickname) {
+                        Shape(kind: rect, fill: surface.canvas, opacity: 0.6)
+                    }
+                } else {
+                    Canvas(label: app.nickname) {
+                        Shape(kind: rect, fill: surface.canvas)
+                        Shape(kind: rect, fill_from: app.avatar)
+                        Shape(kind: rect, fill: surface.canvas, opacity: 0.6)
+                    }
                 }
                 Column(gap: 10, padding_x: 24, align: center) {
                     Spacer
@@ -2318,7 +2328,9 @@ pub fn side_now_playing(
                         Shape(kind: rect, fill: surface.canvas)
                         Shape(kind: rect, fill_from: song.cover)
                     }
-                    Image(source: song.cover, fit: cover, blur: 70)
+                    if !(app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram)) {
+                        Image(source: song.cover, fit: cover, blur: 70)
+                    }
                     Canvas(label: song.name) {
                         Shape(kind: rect, fill: surface.canvas, opacity: 0.4)
                     }
@@ -2393,7 +2405,9 @@ pub fn phone_now_playing(
                         Shape(kind: rect, fill: surface.canvas)
                         Shape(kind: rect, fill_from: song.cover)
                     }
-                    Image(source: song.cover, fit: cover, blur: 70)
+                    if !(app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram)) {
+                        Image(source: song.cover, fit: cover, blur: 70)
+                    }
                     Canvas(label: song.name) {
                         Shape(kind: rect, fill: surface.canvas, opacity: 0.4)
                     }
@@ -2476,13 +2490,21 @@ pub fn phone_now_playing(
                                         // Bottom-aligned slots keep both baselines
                                         // steady when readings appear or disappear.
                                         Stack(height: 32, align: bottom_leading) {
-                                            Text(content: app.lyric_now, ruby: if app.show_furigana { app.lyric_now_ruby } else { "" }, style: callout, bold: true, lines: 1, lit: app.lyric_lit, lit_path: app.lyric_now_path, lit_clock: app.lyric_clock, lit_since: app.lyric_since)
+                                            if app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram) {
+                                                Text(content: app.lyric_now, style: callout, bold: true, lines: 1)
+                                            } else {
+                                                Text(content: app.lyric_now, ruby: if app.show_furigana { app.lyric_now_ruby } else { "" }, style: callout, bold: true, lines: 1, lit: app.lyric_lit, lit_path: app.lyric_now_path, lit_clock: app.lyric_clock, lit_since: app.lyric_since)
+                                            }
                                         }
                                         Stack(height: 24, align: bottom_leading) {
                                             if app.show_translation && app.lyric_now_translation != "" {
                                                 Text(content: app.lyric_now_translation, style: footnote, emphasis: secondary, lines: 1)
                                             } else if app.lyric_next != "" {
-                                                Text(content: app.lyric_next, ruby: if app.show_furigana { app.lyric_next_ruby } else { "" }, style: footnote, emphasis: tertiary, lines: 1)
+                                                if app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram) {
+                                                    Text(content: app.lyric_next, style: footnote, emphasis: tertiary, lines: 1)
+                                                } else {
+                                                    Text(content: app.lyric_next, ruby: if app.show_furigana { app.lyric_next_ruby } else { "" }, style: footnote, emphasis: tertiary, lines: 1)
+                                                }
                                             }
                                         }
                                     }
@@ -2517,7 +2539,9 @@ pub fn now_playing(
                     Shape(kind: rect, fill_from: song.cover)
                 }
                 // Covering the window whatever its shape.
-                Image(source: song.cover, fit: cover, blur: 90)
+                if !(app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram)) {
+                    Image(source: song.cover, fit: cover, blur: 90)
+                }
                 Canvas(label: song.name) {
                     Shape(kind: rect, fill: surface.canvas, opacity: 0.4)
                 }
@@ -2661,8 +2685,16 @@ pub fn lyrics(app: enji::Client, #[session] draft: MainDraft) -> impl View {
                 Column(gap: 4, padding_x: if window.watch { 12 } else if window.compact { 10 } else { 0 }, padding_y: if window.watch { 16 } else if window.compact { 40 } else { 88 }) {
                     ForEach(items: app.lyrics, key: key) |line| {
                         Button(id: lyric, label: line.text, variant: lyric) {
-                            Column(gap: 4, padding_x: if window.watch { 8 } else { 14 }, padding_y: if window.watch { 6 } else { 10 }, blur: line.blur, animate: smooth) {
-                                Text(content: line.text, ruby: if app.show_furigana { line.ruby } else { "" }, lit: if line.current { app.lyric_lit } else { -1.0 }, lit_path: line.word_path, lit_clock: app.lyric_clock, lit_since: app.lyric_since, style: title2, font_size: if window.watch && line.current { 17 } else if window.watch { 13 } else if line.current && window.compact { 26 } else if line.current { 32 } else if window.compact { 21 } else { 26 }, bold: line.current, animate: smooth)
+                            Column(gap: 4, padding_x: if window.watch { 8 } else { 14 }, padding_y: if window.watch { 6 } else { 10 }, blur: if app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram) { 0.0 } else { line.blur }, animate: smooth) {
+                                if app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram) {
+                                    if line.current {
+                                        Text(content: line.text, style: title2, font_size: if window.watch { 17 } else if window.compact { 26 } else { 32 }, bold: true)
+                                    } else {
+                                        Text(content: line.text, style: title2, font_size: if window.watch { 13 } else if window.compact { 21 } else { 26 }, emphasis: secondary)
+                                    }
+                                } else {
+                                    Text(content: line.text, ruby: if app.show_furigana { line.ruby } else { "" }, lit: if line.current { app.lyric_lit } else { -1.0 }, lit_path: line.word_path, lit_clock: app.lyric_clock, lit_since: app.lyric_since, style: title2, font_size: if window.watch && line.current { 17 } else if window.watch { 13 } else if line.current && window.compact { 26 } else if line.current { 32 } else if window.compact { 21 } else { 26 }, bold: line.current, animate: smooth)
+                                }
                                 if line.translated && app.show_translation {
                                     Text(content: line.translation, font_size: if window.watch { 11 } else if window.compact { 15 } else if line.current { 18 } else { 16 }, emphasis: secondary, animate: smooth)
                                 }
@@ -3002,13 +3034,21 @@ pub fn tv_now_playing(
                     ForEach(items: app.lyrics_near, key: key) |line| {
                         if line.current {
                             Column(gap: 8, align: leading) {
-                                Text(content: line.text, ruby: if app.show_furigana { line.ruby } else { "" }, style: large_title, bold: true, lines: 2, lit: app.lyric_lit, lit_path: line.word_path, lit_clock: app.lyric_clock, lit_since: app.lyric_since)
+                                if app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram) {
+                                    Text(content: line.text, style: large_title, bold: true, lines: 2)
+                                } else {
+                                    Text(content: line.text, ruby: if app.show_furigana { line.ruby } else { "" }, style: large_title, bold: true, lines: 2, lit: app.lyric_lit, lit_path: line.word_path, lit_clock: app.lyric_clock, lit_since: app.lyric_since)
+                                }
                                 if line.translation != "" {
                                     Text(content: line.translation, style: title3, emphasis: secondary, lines: 2)
                                 }
                             }
                         } else {
-                            Text(content: line.text, ruby: if app.show_furigana { line.ruby } else { "" }, style: title2, emphasis: tertiary, lines: 1)
+                            if app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram) {
+                                Text(content: line.text, style: title2, emphasis: tertiary, lines: 1)
+                            } else {
+                                Text(content: line.text, ruby: if app.show_furigana { line.ruby } else { "" }, style: title2, emphasis: tertiary, lines: 1)
+                            }
                         }
                     }
                 }
@@ -4160,8 +4200,10 @@ pub fn desktop_lyrics_settings(app: enji::Client) -> impl View {
 #[component]
 pub fn desktop_lyrics_window(app: enji::Client) -> impl View {
     ui! {
-        Form {
-            desktop_lyric_type(app: app)
+        Stack(reduce_motion: app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram)) {
+            Form {
+                desktop_lyric_type(app: app)
+            }
         }
     }
 }
@@ -4656,6 +4698,17 @@ pub fn appearance_settings(app: enji::Client) -> impl View {
                         Row(gap: 12, padding_x: 16, padding_y: 10, align: center) {
                             Column(width: 22, align: center) {
                                 Stack(variant: quiet) {
+                                    Label(title: tr! { "zh-Hans" => "低性能模式", "en" => "Low performance mode" }, icon: "speedometer", display: icon, font_size: 15)
+                                }
+                            }
+                            Text(content: tr! { "zh-Hans" => "低性能模式", "en" => "Low performance mode" })
+                            Spacer
+                            Switch(id: low_power, label: tr! { "zh-Hans" => "低性能模式", "en" => "Low performance mode" }, label_hidden: true, checked: app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram), style: switch) => app.set_low_power(app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram))
+                        }
+                        Column(padding_x: 16) { Divider }
+                        Row(gap: 12, padding_x: 16, padding_y: 10, align: center) {
+                            Column(width: 22, align: center) {
+                                Stack(variant: quiet) {
                                     Label(title: tr! { "zh-Hans" => "语言", "en" => "Language" }, icon: "globe", display: icon, font_size: 15)
                                 }
                             }
@@ -4705,6 +4758,7 @@ pub fn watch_settings_list(app: enji::Client) -> impl View {
             }
             Button(id: open_plugins, label: tr! { "zh-Hans" => "插件", "en" => "Plugins" }, icon: "puzzlepiece.extension", width: fill) => app.open_plugins()
             Picker(id: appearance, label: tr! { "zh-Hans" => "外观", "en" => "Appearance" }, selected: app.appearance, style: menu) => app.set_appearance(app.appearance)
+            Switch(id: low_power, label: tr! { "zh-Hans" => "低性能模式", "en" => "Low performance mode" }, checked: app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram), style: switch) => app.set_low_power(app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram))
             LanguagePicker(id: language, label: tr! { "zh-Hans" => "语言", "en" => "Language" })
             Text(content: tr! { "zh-Hans" => "版本 {version}", "en" => "Version {version}"; version: window.app_version }, style: caption, emphasis: secondary)
             if app.bern_credit {

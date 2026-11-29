@@ -245,6 +245,15 @@ pub mod enji {
         Dark,
     }
 
+    /// Whether visual effects and lyric animations run in low performance mode:
+    /// `Auto` follows `window.low_ram`, while `Off` and `On` override it.
+    #[value]
+    pub enum LowPowerMode {
+        Auto,
+        Off,
+        On,
+    }
+
     #[value]
     pub struct Playlist {
         pub id: i64,
@@ -862,6 +871,8 @@ pub mod enji {
         pub show_furigana: bool,
         /// The playing song's cover, blurred, behind the whole window.
         pub backdrop: bool,
+        /// Low performance mode: `Auto` follows `window.low_ram`, `Off`/`On` override it.
+        pub low_power: LowPowerMode,
         /// The playing song's encoding under its name.
         pub show_format: bool,
         /// On a phone, the sung line under the cover.
@@ -1041,6 +1052,7 @@ pub mod enji {
         fn set_show_translation(&mut self, shown: bool) -> Result<(), CommandError>;
         fn set_show_furigana(&mut self, shown: bool) -> Result<(), CommandError>;
         fn set_backdrop(&mut self, shown: bool) -> Result<(), CommandError>;
+        fn set_low_power(&mut self, enabled: bool) -> Result<(), CommandError>;
         fn set_show_format(&mut self, shown: bool) -> Result<(), CommandError>;
         /// Download the song at `index` of a list from NetEase: the full
         /// song, tagged, with its lyrics beside it.

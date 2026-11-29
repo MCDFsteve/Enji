@@ -23,7 +23,7 @@ use crate::{
 use bern::{media::MediaSource, wake::Waker};
 use enji_kit::{list, renumbered};
 use enji_protocol::enji::{
-    Appearance, Detail, Download, Folder, Login, Offer, Plugin, LyricLine, Panel, PlayMode, Played, Playlist, Quality, Song,
+    Appearance, Detail, Download, Folder, Login, LowPowerMode, Offer, Plugin, LyricLine, Panel, PlayMode, Played, Playlist, Quality, Song,
     CloseAction, ListenYear, Medal, Profile, SongOrder, Source, State, TogetherUser, TopRange,
 };
 use ncm_api_rs::{ApiClient, ApiResponse, CryptoType, NcmError, Query, RequestOption, util::config::choose_user_agent};
@@ -113,6 +113,7 @@ pub enum Job {
     PageChanged(bool),
     SetTranslation(bool),
     SetBackdrop(bool),
+    SetLowPower(bool),
     SetShowFormat(bool),
     SetCoverLyrics(bool),
     SetDesktopLyrics(bool),
@@ -427,6 +428,11 @@ fn state_from_settings(saved: &Value) -> State {
         show_translation: saved["show_translation"].as_bool().unwrap_or(true),
         show_furigana: saved["show_furigana"].as_bool().unwrap_or(true),
         backdrop: saved["backdrop"].as_bool().unwrap_or(true),
+        low_power: match saved["low_power"].as_bool() {
+            Some(true) => LowPowerMode::On,
+            Some(false) => LowPowerMode::Off,
+            None => LowPowerMode::Auto,
+        },
         show_format: saved["show_format"].as_bool().unwrap_or(true),
         cover_lyrics: saved["cover_lyrics"].as_bool().unwrap_or(true),
         word_lyrics: saved["word_lyrics"].as_bool().unwrap_or(true),
@@ -472,6 +478,11 @@ fn settings_value(state: &State) -> Value {
         "show_translation": state.show_translation,
         "show_furigana": state.show_furigana,
         "backdrop": state.backdrop,
+        "low_power": match state.low_power {
+            LowPowerMode::On => Value::Bool(true),
+            LowPowerMode::Off => Value::Bool(false),
+            LowPowerMode::Auto => Value::Null,
+        },
         "show_format": state.show_format,
         "cover_lyrics": state.cover_lyrics,
         "word_lyrics": state.word_lyrics,
@@ -1444,6 +1455,14 @@ impl Worker {
             }),
             Job::SetBackdrop(shown) => self.shared.update(|s| {
                 s.backdrop = shown;
+                save_settings(s);
+            }),
+            Job::SetLowPower(enabled) => self.shared.update(|s| {
+                s.low_power = if enabled {
+                    LowPowerMode::On
+                } else {
+                    LowPowerMode::Off
+                };
                 save_settings(s);
             }),
             Job::SetShowFormat(shown) => self.shared.update(|s| {
