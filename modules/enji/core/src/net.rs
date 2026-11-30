@@ -219,6 +219,10 @@ pub enum Job {
     LocalInfo { token: u64, lines: Vec<lyrics::Line>, cover: String },
     SignedIn(String),
     Account(i64),
+    /// The saved sign-in was confirmed expired by NetEase.
+    AccountExpired,
+    /// The account's playlists finished refreshing.
+    PlaylistsRefreshed,
     /// Identifies this particular encode before it opens; plugins must never hold up Ready.
     SourcePrepared { token: u64, level: SourceLevel },
     /// Only clean, complete, non-preview transfers are eligible for whole-track analysis.
@@ -238,6 +242,8 @@ pub fn initial_state() -> State {
 
 fn state_from_settings(saved: &Value) -> State {
     let pick = |name: &str| saved[name].as_str().unwrap_or("").to_string();
+    let netease = saved["netease"].as_bool().unwrap_or(true);
+    let heart_mode = saved["heart_mode"].as_bool().unwrap_or(false);
     let state = State {
         login: Login::Out,
         nickname: String::new(),
@@ -321,6 +327,7 @@ fn state_from_settings(saved: &Value) -> State {
         mode: match pick("mode").as_str() {
             "RepeatOne" => PlayMode::RepeatOne,
             "Shuffle" => PlayMode::Shuffle,
+            "Heart" if netease && heart_mode => PlayMode::Heart,
             _ => PlayMode::RepeatAll,
         },
         playing: false,
@@ -401,10 +408,10 @@ fn state_from_settings(saved: &Value) -> State {
         comments_more: false,
         details: None,
         details_loading: false,
-        netease: saved["netease"].as_bool().unwrap_or(true),
+        netease,
         online_info: saved["online_info"].as_bool().unwrap_or(true),
         report_listening: saved["report_listening"].as_bool().unwrap_or(true),
-        heart_mode: saved["heart_mode"].as_bool().unwrap_or(false),
+        heart_mode,
         fm: false,
         fm_on_start: saved["fm_on_start"].as_bool().unwrap_or(false),
         fm_opened: 0,
@@ -743,6 +750,8 @@ struct Worker {
     /// The heart mode asked NetEase for songs, and has some.
     heart_asking: bool,
     heart_filled: bool,
+    /// A heart-mode seed waiting for the account's playlists to load.
+    heart_pending: Option<i64>,
     fm_asking: bool,
     /// What comes back starts the roaming, rather than going on with it.
     fm_starting: bool,
@@ -1108,6 +1117,7 @@ pub async fn run(
         before_heart: None,
         heart_asking: false,
         heart_filled: false,
+        heart_pending: None,
         fm_asking: false,
         fm_starting: false,
         fm_waiting: false,
@@ -1143,6 +1153,8 @@ pub async fn run(
     worker.rescan();
     if cookie.is_some() && worker.shared.read(|s| s.netease) {
         worker.fetch_account(false);
+    } else if worker.in_heart_mode() {
+        worker.set_mode(PlayMode::RepeatAll);
     }
     worker.refresh();
     let mut tick = tokio::time::interval(Duration::from_millis(200));
@@ -1261,6 +1273,22 @@ impl Worker {
                 self.find_room();
                 self.show_now_playing(None);
             }
+            Job::AccountExpired => {
+                self.uid = 0;
+                self.heart_pending = None;
+                if self.in_heart_mode() {
+                    self.set_mode(PlayMode::RepeatAll);
+                }
+            }
+            Job::PlaylistsRefreshed => {
+                if self.in_heart_mode() {
+                    if let Some(seed) = self.heart_pending.take() {
+                        if self.heart_pid() > 0 {
+                            self.ask_heart(seed);
+                        }
+                    }
+                }
+            }
             Job::Counted => self.show_counts(),
             Job::SetReportListening(on) => {
                 self.shared.update(|s| {
@@ -1295,6 +1323,9 @@ impl Worker {
                         s.mode = PlayMode::Shuffle;
                         save_settings(s);
                     });
+                    self.before_heart = None;
+                    self.heart_pending = None;
+                    self.heart_filled = false;
                     let first = rand::thread_rng().gen_range(0..list.len());
                     self.set_queue(list, first);
                     self.start(first);
@@ -2259,6 +2290,9 @@ impl Worker {
                     save_settings(s);
                 });
                 if !on {
+                    if self.in_heart_mode() {
+                        self.set_mode(PlayMode::RepeatAll);
+                    }
                     self.invalidate_panel(Panel::Comments);
                     self.invalidate_panel(Panel::Details);
                 }
@@ -3500,7 +3534,7 @@ impl Worker {
 
     /// The account's playlists again.
     fn refresh(&self) {
-        let (shared, uid) = (self.shared.clone(), self.uid);
+        let (shared, jobs, uid) = (self.shared.clone(), self.jobs.clone(), self.uid);
         if uid <= 0 || !shared.read(|s| s.netease) {
             return;
         }
@@ -3509,22 +3543,25 @@ impl Worker {
                 .user_playlist(&Query::new().param("uid", &param(uid)).param("limit", "100"))
                 .await;
             match found {
-                Ok(r) => shared.update(|s| {
-                    s.mine = r.body["playlist"]
-                        .as_array()
-                        .map(|all| {
-                            all.iter()
-                                .map(|one| Playlist {
-                                    owned: one["creator"]["userId"].as_i64() == Some(uid),
-                                    // NetEase marks the account's liked songs so.
-                                    liked: one["specialType"].as_i64() == Some(5),
-                                    ..convert::playlist(one)
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    sort_playlists(s);
-                }),
+                Ok(r) => {
+                    shared.update(|s| {
+                        s.mine = r.body["playlist"]
+                            .as_array()
+                            .map(|all| {
+                                all.iter()
+                                    .map(|one| Playlist {
+                                        owned: one["creator"]["userId"].as_i64() == Some(uid),
+                                        // NetEase marks the account's liked songs so.
+                                        liked: one["specialType"].as_i64() == Some(5),
+                                        ..convert::playlist(one)
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        sort_playlists(s);
+                    });
+                    let _ = jobs.send(Job::PlaylistsRefreshed);
+                }
                 Err(_) => shared.fail("连不上网易云音乐，检查一下网络"),
             }
         });
@@ -3713,6 +3750,7 @@ impl Worker {
                     store::forget_cookie();
                     enji_kit::set_cookie(None);
                     shared.fail("登录已过期，重新登录");
+                    let _ = jobs.send(Job::AccountExpired);
                 }
                 return;
             }
@@ -3742,6 +3780,9 @@ impl Worker {
         self.at = left.at.min(self.queue.len().saturating_sub(1));
         if self.shuffling() && self.queue.len() > 1 {
             self.shuffle.generate(self.queue.len(), self.at);
+        }
+        if self.in_heart_mode() && self.queue.iter().any(|song| song.id > 0) {
+            self.heart_filled = true;
         }
         let Some(song) = self.queue.get(self.at).cloned().map(crate::covers::localized) else { return };
         self.paused = true;
@@ -4219,6 +4260,17 @@ impl Worker {
         self.uid > 0 && self.shared.read(|s| s.netease && s.heart_mode)
     }
 
+    /// The playlist NetEase picks heart-mode recommendations from: the
+    /// account's liked songs, or the first of its playlists.
+    fn heart_pid(&self) -> i64 {
+        self.shared.read(|s| {
+            s.liked_list
+                .as_ref()
+                .or_else(|| s.mine.first())
+                .map_or(0, |list| list.id)
+        })
+    }
+
     /// Play on as `mode` has it from the playing song.
     fn set_mode(&mut self, mode: PlayMode) {
         let was_heart = self.in_heart_mode();
@@ -4227,7 +4279,11 @@ impl Worker {
             s.mode = mode;
             save_settings(s);
         });
+        if !heart {
+            self.heart_pending = None;
+        }
         if was_heart && !heart {
+            self.heart_filled = false;
             self.leave_heart();
         }
         if shuffling && self.queue.len() > 1 {
@@ -4258,11 +4314,16 @@ impl Worker {
     /// Ask NetEase what goes well after `seed`: it picks from around the
     /// account's liked songs, the first of its playlists, and no other list.
     fn ask_heart(&mut self, seed: i64) {
+        let list = self.heart_pid();
+        if list == 0 {
+            self.heart_pending = Some(seed);
+            return;
+        }
         if self.heart_asking {
             return;
         }
+        self.heart_pending = None;
         self.heart_asking = true;
-        let list = self.shared.read(|s| s.mine.first().map_or(0, |list| list.id));
         let (client, jobs) = (enji_kit::client(), self.jobs.clone());
         tokio::spawn(async move {
             let query = Query::new().param("id", &param(seed)).param("pid", &param(list)).param("sid", &param(seed)).param("count", "1");
@@ -5957,5 +6018,45 @@ mod detail_stack_tests {
         assert_eq!(stacks.base_detail(), Detail::Page);
         assert_eq!(stacks.overlay_detail(), Detail::Page);
         assert_eq!(stacks.active_top(), None);
+    }
+}
+
+#[cfg(test)]
+mod heart_mode_settings_tests {
+    use super::{settings_value, state_from_settings};
+    use enji_protocol::enji::PlayMode;
+    use serde_json::json;
+
+    #[test]
+    fn heart_mode_survives_settings_roundtrip() {
+        let state = state_from_settings(&json!({
+            "netease": true,
+            "heart_mode": true,
+            "mode": "Heart",
+        }));
+        assert_eq!(state.mode, PlayMode::Heart);
+
+        let saved = settings_value(&state);
+        assert_eq!(saved["mode"], "Heart");
+
+        let restored = state_from_settings(&saved);
+        assert_eq!(restored.mode, PlayMode::Heart);
+    }
+
+    #[test]
+    fn heart_mode_falls_back_when_feature_or_netease_is_off() {
+        let feature_off = state_from_settings(&json!({
+            "netease": true,
+            "heart_mode": false,
+            "mode": "Heart",
+        }));
+        assert_eq!(feature_off.mode, PlayMode::RepeatAll);
+
+        let netease_off = state_from_settings(&json!({
+            "netease": false,
+            "heart_mode": true,
+            "mode": "Heart",
+        }));
+        assert_eq!(netease_off.mode, PlayMode::RepeatAll);
     }
 }
