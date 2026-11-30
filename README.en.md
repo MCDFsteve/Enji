@@ -204,7 +204,7 @@ To build your own app the same way, have a look at [Bern](https://github.com/Aim
 Enji is built with [Bern](https://github.com/AimesSoft/Bern). First install Bern's build tool `bern`, at the version of Bern that Enji uses:
 
 ```bash
-cargo install --locked --force --git https://github.com/AimesSoft/Bern.git --rev 44cd47e289890805cfb8ad2b51e44a77434e3beb bern-cli
+cargo install --locked --force --git https://github.com/AimesSoft/Bern.git --rev 0177b73634011b99ddee6250be1521e892b440d0 bern-cli
 ```
 
 The build tool and `Cargo.toml` pin the same Bern commit. Use the version above to build the current source.
