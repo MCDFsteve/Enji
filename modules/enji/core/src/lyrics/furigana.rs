@@ -1,5 +1,8 @@
 //! Readings supplied with a song, aligned without changing its written lyrics.
 
+#[path = "dict.rs"]
+mod dict;
+
 use std::collections::HashMap;
 
 /// A reading above a half-open range of Unicode scalar positions in the original.
@@ -606,10 +609,14 @@ enum Choice {
     },
 }
 
-struct SpanSpec {
+struct SpanSpec<'a> {
     end: usize,
     next_is_separated: bool,
-    known_chars: Option<Vec<char>>,
+    is_pure_kanji: bool,
+    allow_okuri: bool,
+    allow_rendaku: bool,
+    lex: dict::WordReadings,
+    known_reading: Option<&'a str>,
     repeat_ends: Vec<usize>,
 }
 
@@ -640,9 +647,11 @@ fn dp_align(
     let mut choice = vec![vec![Choice::None; nr + 1]; nw + 1];
     dp[nw][nr] = 0;
 
+    let mut reading_buf = String::with_capacity(16);
+
     for i in (0..nw).rev() {
         let (orig_pos, c) = written[i];
-        let mut specs: Vec<SpanSpec> = Vec::new();
+        let mut specs: Vec<SpanSpec<'_>> = Vec::new();
         if annotatable(c) {
             let mut full_end = i + 1;
             while full_end < nw
@@ -659,14 +668,19 @@ fn dp_align(
             } else {
                 kanji_end = full_end;
             }
-            let ends = if kanji_end < full_end {
-                vec![full_end, kanji_end]
-            } else {
-                vec![full_end]
+            let has_following_hiragana = kanji(c) && {
+                let after = written[kanji_end - 1].0 + 1;
+                after < chars.len() && ('ぁ'..='ゖ').contains(&chars[after])
             };
-            for end in ends {
+            let allow_rendaku =
+                i > 0 && kanji(written[i - 1].1) && written[i - 1].0 + 1 == orig_pos;
+
+            let mut push_spec = |end: usize,
+                                 surface: String,
+                                 is_pure_kanji: bool,
+                                 allow_okuri: bool,
+                                 lex: dict::WordReadings| {
                 let k = end - i;
-                let surface: String = chars[orig_pos..written[end - 1].0 + 1].iter().collect();
                 let next_is_separated = end < nw && annotatable(written[end].1);
                 let mut repeat_ends = Vec::new();
                 if end == full_end {
@@ -695,9 +709,54 @@ fn dp_align(
                 specs.push(SpanSpec {
                     end,
                     next_is_separated,
-                    known_chars: known.get(&surface).map(|s| s.chars().collect()),
+                    is_pure_kanji,
+                    allow_okuri,
+                    allow_rendaku: is_pure_kanji && allow_rendaku,
+                    lex,
+                    known_reading: known.get(&surface).map(String::as_str),
                     repeat_ends,
                 });
+            };
+
+            if kanji(c) {
+                let max_len = (kanji_end - i).min(dict::MAX_WORD_LEN);
+                for len in 1..=max_len {
+                    let end = i + len;
+                    let surface: String = chars[orig_pos..written[end - 1].0 + 1].iter().collect();
+                    let allow_okuri = end == kanji_end && has_following_hiragana;
+                    let lex = dict::lookup(&surface, allow_okuri);
+                    if len == 1
+                        || end == kanji_end
+                        || end == full_end
+                        || lex.has_surface(allow_okuri)
+                        || known.contains_key(&surface)
+                    {
+                        push_spec(end, surface, true, allow_okuri, lex);
+                    }
+                }
+                if kanji_end - i > dict::MAX_WORD_LEN {
+                    let surface: String = chars[orig_pos..written[kanji_end - 1].0 + 1]
+                        .iter()
+                        .collect();
+                    push_spec(
+                        kanji_end,
+                        surface,
+                        true,
+                        has_following_hiragana,
+                        dict::WordReadings::EMPTY,
+                    );
+                }
+                if kanji_end < full_end {
+                    let surface: String = chars[orig_pos..written[full_end - 1].0 + 1]
+                        .iter()
+                        .collect();
+                    push_spec(full_end, surface, false, false, dict::WordReadings::EMPTY);
+                }
+            } else {
+                let surface: String = chars[orig_pos..written[full_end - 1].0 + 1]
+                    .iter()
+                    .collect();
+                push_spec(full_end, surface, false, false, dict::WordReadings::EMPTY);
             }
         }
 
@@ -732,8 +791,7 @@ fn dp_align(
                     let end = spec.end;
                     let k = end - i;
                     let mut prosody = Prosody::default();
-                    let mut known_pos = 0usize;
-                    let mut known_ok = true;
+                    reading_buf.clear();
                     let mut cur = j;
                     let mut first_step = true;
                     while cur < nr
@@ -747,25 +805,10 @@ fn dp_align(
                         }
                         first_step = false;
                         prosody.push(kc[0]);
-                        if let Some(kc_exp) = &spec.known_chars {
-                            if known_pos < kc_exp.len() && kc_exp[known_pos] == kc[0] {
-                                known_pos += 1;
-                            } else {
-                                known_ok = false;
-                            }
-                        }
+                        reading_buf.push(kc[0]);
                         if klen == 2 {
                             prosody.push(kc[1]);
-                            if let Some(kc_exp) = &spec.known_chars {
-                                if known_ok
-                                    && known_pos < kc_exp.len()
-                                    && kc_exp[known_pos] == kc[1]
-                                {
-                                    known_pos += 1;
-                                } else {
-                                    known_ok = false;
-                                }
-                            }
+                            reading_buf.push(kc[1]);
                         }
                         cur = nj;
 
@@ -782,10 +825,30 @@ fn dp_align(
                         if s < k {
                             base_pen += ((k - s) as i64) * 140;
                         }
-                        if let Some(kc_exp) = &spec.known_chars
-                            && !(known_ok && known_pos == kc_exp.len())
-                        {
+                        let known_matches = spec.known_reading == Some(reading_buf.as_str());
+                        if spec.known_reading.is_some() && !known_matches {
                             base_pen += 2_500;
+                        }
+                        if spec.is_pure_kanji {
+                            // Prefer keeping attested multi-kanji words intact while
+                            // strongly penalizing unattested merges across morphemes.
+                            base_pen += 1_200;
+                            if !known_matches {
+                                match spec.lex.classify(
+                                    &reading_buf,
+                                    spec.allow_okuri,
+                                    spec.allow_rendaku,
+                                ) {
+                                    dict::Match::Exact => {}
+                                    dict::Match::Rendaku => base_pen += 300,
+                                    dict::Match::WordOtherReading if k >= 2 => {
+                                        base_pen += 1_800 * (k as i64);
+                                    }
+                                    dict::Match::WordOtherReading | dict::Match::Unlisted => {
+                                        base_pen += 3_000 * (k as i64);
+                                    }
+                                }
+                            }
                         }
 
                         let mut pen = base_pen;
@@ -1172,9 +1235,11 @@ mod tests {
             ),
             [
                 ("本能".into(), "ほんのう".into()),
-                ("従順忠実".into(), "じゅうじゅんちゅうじつ".into()),
+                ("従順".into(), "じゅうじゅん".into()),
+                ("忠実".into(), "ちゅうじつ".into()),
                 ("翻弄".into(), "ほんろう".into()),
-                ("重々承知".into(), "じゅうじゅうしょうち".into()),
+                ("重々".into(), "じゅうじゅう".into()),
+                ("承知".into(), "しょうち".into()),
             ]
         );
         assert_eq!(
@@ -1184,9 +1249,11 @@ mod tests {
             ),
             [
                 ("五臓六腑".into(), "ごぞうろっぷ".into()),
-                ("満身邁進".into(), "まんしんまいしん".into()),
+                ("満身".into(), "まんしん".into()),
+                ("邁進".into(), "まいしん".into()),
                 ("願望".into(), "がんぼう".into()),
-                ("痩身麗人".into(), "そうしんれいじん".into()),
+                ("痩身".into(), "そうしん".into()),
+                ("麗人".into(), "れいじん".into()),
             ]
         );
         assert_eq!(
@@ -1196,7 +1263,8 @@ mod tests {
             ),
             [
                 ("目標".into(), "もくひょう".into()),
-                ("下方修正".into(), "かほうしゅうせい".into()),
+                ("下方".into(), "かほう".into()),
+                ("修正".into(), "しゅうせい".into()),
             ]
         );
         assert_eq!(
@@ -1233,7 +1301,8 @@ mod tests {
             spans("素直な声響いて", "su na o na ko e hi bi i te"),
             [
                 ("素直".into(), "すなお".into()),
-                ("声響".into(), "こえひび".into()),
+                ("声".into(), "こえ".into()),
+                ("響".into(), "ひび".into()),
             ]
         );
         assert_eq!(
@@ -1246,7 +1315,8 @@ mod tests {
                 "i za ko i bi to do u shi to i wa re te mo"
             ),
             [
-                ("恋人同士".into(), "こいびとどうし".into()),
+                ("恋人".into(), "こいびと".into()),
+                ("同士".into(), "どうし".into()),
                 ("言".into(), "い".into()),
             ]
         );
@@ -1258,7 +1328,8 @@ mod tests {
             [
                 ("懐".into(), "なつ".into()),
                 ("青空".into(), "あおぞら".into()),
-                ("見上".into(), "みあ".into()),
+                ("見".into(), "み".into()),
+                ("上".into(), "あ".into()),
             ]
         );
     }
@@ -1271,8 +1342,10 @@ mod tests {
                 "da re hi to ri da re hi to ri shi a wa se ni shi na i"
             ),
             [
-                ("誰一人".into(), "だれひとり".into()),
-                ("誰一人".into(), "だれひとり".into()),
+                ("誰".into(), "だれ".into()),
+                ("一人".into(), "ひとり".into()),
+                ("誰".into(), "だれ".into()),
+                ("一人".into(), "ひとり".into()),
                 ("幸".into(), "しあわ".into()),
             ]
         );
@@ -1389,9 +1462,90 @@ mod tests {
                 "sa i ko u ke ssa ku ga ka na de ru i n pu ro"
             ),
             [
-                ("最高傑作".into(), "さいこうけっさく".into()),
+                ("最高".into(), "さいこう".into()),
+                ("傑作".into(), "けっさく".into()),
                 ("奏".into(), "かな".into()),
                 ("即興".into(), "いんぷろ".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn splits_unrelated_adjacent_kanji_and_preserves_jukujikun_and_ateji() {
+        assert_eq!(
+            spans(
+                "君が突然居なくなる夢を",
+                "ki mi ga to tsu ze n i na ku na ru yu me wo"
+            ),
+            [
+                ("君".into(), "きみ".into()),
+                ("突然".into(), "とつぜん".into()),
+                ("居".into(), "い".into()),
+                ("夢".into(), "ゆめ".into()),
+            ]
+        );
+        assert_eq!(
+            spans("突然居なくなって", "to tsu ze n i na ku na tte"),
+            [("突然".into(), "とつぜん".into()), ("居".into(), "い".into())]
+        );
+        assert_eq!(
+            spans(
+                "君と約束した優しいあの場所まで",
+                "ki mi to ya ku so ku shi ta ya sa shi i a no ba sho ma de"
+            ),
+            [
+                ("君".into(), "きみ".into()),
+                ("約束".into(), "やくそく".into()),
+                ("優".into(), "やさ".into()),
+                ("場所".into(), "ばしょ".into()),
+            ]
+        );
+        assert_eq!(
+            spans(
+                "昨日も今日も明日も大人になる",
+                "ki no u mo kyo u mo a shi ta mo o to na ni na ru"
+            ),
+            [
+                ("昨日".into(), "きのう".into()),
+                ("今日".into(), "きょう".into()),
+                ("明日".into(), "あした".into()),
+                ("大人".into(), "おとな".into()),
+            ]
+        );
+        assert_eq!(
+            spans(
+                "二十歳の紅葉と時計",
+                "ha ta chi no mo mi ji to to ke i"
+            ),
+            [
+                ("二十歳".into(), "はたち".into()),
+                ("紅葉".into(), "もみじ".into()),
+                ("時計".into(), "とけい".into()),
+            ]
+        );
+        assert_eq!(
+            spans(
+                "青い地球を見上げる未来",
+                "a o i ho shi wo mi a ge ru a shi ta"
+            ),
+            [
+                ("青".into(), "あお".into()),
+                ("地球".into(), "ほし".into()),
+                ("見".into(), "み".into()),
+                ("上".into(), "あ".into()),
+                ("未来".into(), "あした".into()),
+            ]
+        );
+        assert_eq!(
+            spans(
+                "涙溢れて風吹いて",
+                "na mi da a fu re te ka ze fu i te"
+            ),
+            [
+                ("涙".into(), "なみだ".into()),
+                ("溢".into(), "あふ".into()),
+                ("風".into(), "かぜ".into()),
+                ("吹".into(), "ふ".into()),
             ]
         );
     }
