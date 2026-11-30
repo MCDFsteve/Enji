@@ -899,6 +899,23 @@ pub mod enji {
         /// in Settings.
         pub phone: bool,
         pub appearance: Appearance,
+        /// This build carries an embedded WebUI page.
+        pub web_ui_available: bool,
+        /// The embedded WebUI server is enabled by the user.
+        pub web_ui_enabled: bool,
+        /// Port configured by the user; empty or `0` lets the system pick a free port.
+        #[content]
+        pub web_ui_port: String,
+        /// The embedded WebUI server is currently listening.
+        pub web_ui_running: bool,
+        #[content]
+        pub web_ui_local_url: String,
+        #[content]
+        pub web_ui_lan_url: String,
+        /// The host can hand `web_ui_local_url` to a local browser.
+        pub web_ui_can_open: bool,
+        #[content]
+        pub web_ui_error: String,
 
         /// A short word that something went well, such as a welcome.
         #[content]
@@ -1104,6 +1121,10 @@ pub mod enji {
         fn open_bern_homepage(&mut self) -> Result<(), CommandError>;
         fn set_speaker_lyrics(&mut self, shown: bool) -> Result<(), CommandError>;
         fn set_appearance(&mut self, appearance: Appearance) -> Result<(), CommandError>;
+        fn set_web_ui_enabled(&mut self, enabled: bool) -> Result<(), CommandError>;
+        fn set_web_ui_port(&mut self, port: String) -> Result<(), CommandError>;
+        fn open_web_ui(&mut self) -> Result<(), CommandError>;
+        fn copy_web_ui_url(&mut self, url: String) -> Result<(), CommandError>;
         fn dismiss_error(&mut self) -> Result<(), CommandError>;
         /// The songs a module lists under `source`, so the commands that
         /// take a song by its place in a list find it: today's songs, what

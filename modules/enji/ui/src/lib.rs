@@ -30,6 +30,7 @@ pub enum SettingsRoute {
     Appearance,
     Features,
     Plugins,
+    WebUi,
 }
 
 #[bern::session]
@@ -59,6 +60,8 @@ pub struct MainDraft {
     pub match_words: String,
     /// An invitation pasted to listen together.
     pub together_link: String,
+    /// Port edited for the embedded WebUI.
+    pub web_ui_port: String,
 }
 
 // MARK: - Sidebar
@@ -4018,6 +4021,19 @@ pub fn settings_page(app: enji::Client, #[session] draft: MainDraft) -> impl Vie
                                         Text(content: tr! { "zh-Hans" => "插件", "en" => "Plugins" })
                                     }
                                 }
+                                if app.web_ui_available {
+                                    Column(padding_x: 16) { Divider }
+                                    NavLink(id: settings_web_ui, route: SettingsRoute::WebUi) {
+                                        Row(gap: 12, align: center) {
+                                            Column(width: 22, align: center) {
+                                                Stack(variant: quiet) {
+                                                    Label(title: tr! { "zh-Hans" => "网页控制", "en" => "WebUI" }, icon: "globe", display: icon, font_size: 15)
+                                                }
+                                            }
+                                            Text(content: tr! { "zh-Hans" => "网页控制", "en" => "WebUI" })
+                                        }
+                                    }
+                                }
                             }
                         }
                         Stack(variant: card) {
@@ -4038,6 +4054,7 @@ pub fn settings_page(app: enji::Client, #[session] draft: MainDraft) -> impl Vie
                         SettingsRoute::Appearance => { appearance_settings(app: app) }
                         SettingsRoute::Features => { optional_settings(app: app) }
                         SettingsRoute::Plugins => { plugins_settings(app: app) }
+                        SettingsRoute::WebUi => { web_ui_settings(app: app) }
                     }
                 }
             }
@@ -4719,6 +4736,92 @@ pub fn appearance_settings(app: enji::Client) -> impl View {
                     }
                 }
             }
+        }
+    }
+}
+
+#[component]
+pub fn web_ui_settings(app: enji::Client, #[session] draft: MainDraft) -> impl View {
+    ui! {
+        Stack {
+            ScrollView {
+                Column(gap: 20, padding_x: if window.compact { 16 } else { 32 }, padding_y: if window.compact { 12 } else { 24 }) {
+                    Text(content: tr! { "zh-Hans" => "网页控制", "en" => "WebUI" }, style: large_title)
+                    Stack(variant: card) {
+                        Column(gap: 0) {
+                            Row(gap: 12, padding_x: 16, padding_y: 10, align: center) {
+                                Column(width: 22, align: center) {
+                                    Stack(variant: quiet) {
+                                        Label(title: tr! { "zh-Hans" => "网页控制", "en" => "WebUI" }, icon: "globe", display: icon, font_size: 15)
+                                    }
+                                }
+                                Text(content: tr! { "zh-Hans" => "网页控制", "en" => "WebUI" })
+                                Spacer
+                                Switch(id: web_ui_enabled, label: tr! { "zh-Hans" => "网页控制", "en" => "WebUI" }, label_hidden: true, checked: app.web_ui_enabled, style: switch) => app.set_web_ui_enabled(app.web_ui_enabled)
+                            }
+                            Column(padding_x: 16) { Divider }
+                            Row(gap: 12, padding_x: 16, padding_y: 10, align: center) {
+                                Column(width: 22, align: center) {
+                                    Stack(variant: quiet) {
+                                        Label(title: tr! { "zh-Hans" => "端口", "en" => "Port" }, icon: "server.rack", display: icon, font_size: 15)
+                                    }
+                                }
+                                Text(content: tr! { "zh-Hans" => "端口", "en" => "Port" })
+                                Spacer
+                                Column(width: 100) {
+                                    TextInput(id: web_ui_port, label: tr! { "zh-Hans" => "端口", "en" => "Port" }, label_hidden: true, value: draft.web_ui_port, prompt: tr! { "zh-Hans" => "8787", "en" => "8787" }) => app.set_web_ui_port(draft.web_ui_port)
+                                }
+                                Button(id: apply_web_ui_port, label: tr! { "zh-Hans" => "应用", "en" => "Apply" }, shape: capsule) => app.set_web_ui_port(draft.web_ui_port)
+                            }
+                        }
+                    }
+                    if app.web_ui_enabled && (app.web_ui_error != "" || app.web_ui_running) {
+                        Stack(variant: card) {
+                            Column(gap: 0) {
+                                if app.web_ui_error != "" {
+                                    Row(gap: 12, padding_x: 16, padding_y: 12, align: center) {
+                                        Text(content: app.web_ui_error, style: footnote, color: status.error, lines: 2)
+                                    }
+                                } else if app.web_ui_running {
+                                    Row(gap: 12, padding_x: 16, padding_y: 10, align: center) {
+                                        Column(width: 22, align: center) {
+                                            Stack(variant: quiet) {
+                                                Label(title: tr! { "zh-Hans" => "本机", "en" => "Local" }, icon: "house", display: icon, font_size: 15)
+                                            }
+                                        }
+                                        Column(gap: 2, align: leading) {
+                                            Text(content: tr! { "zh-Hans" => "本机", "en" => "Local" })
+                                            Text(content: app.web_ui_local_url, style: caption, emphasis: secondary, lines: 1)
+                                        }
+                                        Spacer
+                                        if app.web_ui_can_open {
+                                            Button(id: open_web_ui, label: tr! { "zh-Hans" => "打开", "en" => "Open" }, icon: "arrow.up.right.square", shape: capsule, prominence: prominent) => app.open_web_ui()
+                                        }
+                                        Button(id: copy_web_ui_local, label: tr! { "zh-Hans" => "复制", "en" => "Copy" }, icon: "square.on.square", shape: capsule) => app.copy_web_ui_url(app.web_ui_local_url)
+                                    }
+                                    if app.web_ui_lan_url != "" {
+                                        Column(padding_x: 16) { Divider }
+                                        Row(gap: 12, padding_x: 16, padding_y: 10, align: center) {
+                                            Column(width: 22, align: center) {
+                                                Stack(variant: quiet) {
+                                                    Label(title: tr! { "zh-Hans" => "局域网", "en" => "LAN" }, icon: "wifi", display: icon, font_size: 15)
+                                                }
+                                            }
+                                            Column(gap: 2, align: leading) {
+                                                Text(content: tr! { "zh-Hans" => "局域网", "en" => "LAN" })
+                                                Text(content: app.web_ui_lan_url, style: caption, emphasis: secondary, lines: 1)
+                                            }
+                                            Spacer
+                                            Button(id: copy_web_ui_lan, label: tr! { "zh-Hans" => "复制", "en" => "Copy" }, icon: "square.on.square", shape: capsule) => app.copy_web_ui_url(app.web_ui_lan_url)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Watch(value: app.web_ui_port) => draft.web_ui_port.set(app.web_ui_port)
         }
     }
 }

@@ -71,6 +71,12 @@ jobs:
             sudo apt-get install -y libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev
           fi
 
+      # Targets that embed the WebUI compile the browser page to WebAssembly.
+      - name: WebUI target
+        if: matrix.target == 'macos' || matrix.target == 'ios' || matrix.target == 'tvos' || matrix.target == 'android' || matrix.target == 'windows' || matrix.target == 'linux'
+        shell: bash
+        run: rustup target add wasm32-unknown-unknown
+
       # The simulator build, then the device build the .ipa holds.
       - name: iOS targets
         if: matrix.target == 'ios'

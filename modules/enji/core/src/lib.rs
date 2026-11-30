@@ -486,6 +486,18 @@ impl enji::Commands for EnjiEngine {
     fn set_appearance(&mut self, appearance: Appearance) -> Result<(), CommandError> {
         self.submit(Job::SetAppearance(appearance))
     }
+    fn set_web_ui_enabled(&mut self, enabled: bool) -> Result<(), CommandError> {
+        self.submit(Job::SetWebUiEnabled(enabled))
+    }
+    fn set_web_ui_port(&mut self, port: String) -> Result<(), CommandError> {
+        self.submit(Job::SetWebUiPort(port))
+    }
+    fn open_web_ui(&mut self) -> Result<(), CommandError> {
+        self.submit(Job::OpenWebUi)
+    }
+    fn copy_web_ui_url(&mut self, url: String) -> Result<(), CommandError> {
+        self.submit(Job::CopyWebUiUrl(url))
+    }
     fn toggle_like(&mut self) -> Result<(), CommandError> {
         self.submit(Job::ToggleLike)
     }

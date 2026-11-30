@@ -10,6 +10,7 @@ mod up_next;
 
 pub use desktop_style::Edit as DesktopEdit;
 const BERN_HOMEPAGE: &str = "https://bern.aimes-soft.com";
+const DEFAULT_WEB_UI_PORT: &str = "8787";
 
 use normalization::{Normalization, SourceLevel};
 use crate::{
@@ -156,6 +157,10 @@ pub enum Job {
     PluginInstalled(Result<plugins::Pack, String>),
     DownloadFailed { id: i64, message: String },
     SetAppearance(Appearance),
+    SetWebUiEnabled(bool),
+    SetWebUiPort(String),
+    OpenWebUi,
+    CopyWebUiUrl(String),
     ToggleLike,
     Shuffle(Source),
     OpenAlbum(i64),
@@ -451,6 +456,18 @@ fn state_from_settings(saved: &Value) -> State {
             "Dark" => Appearance::Dark,
             _ => Appearance::System,
         },
+        web_ui_available: false,
+        web_ui_enabled: saved["web_ui_enabled"].as_bool().unwrap_or(false),
+        web_ui_port: saved["web_ui_port"]
+            .as_str()
+            .map(str::trim)
+            .map(str::to_string)
+            .unwrap_or_else(|| DEFAULT_WEB_UI_PORT.into()),
+        web_ui_running: false,
+        web_ui_local_url: String::new(),
+        web_ui_lan_url: String::new(),
+        web_ui_can_open: false,
+        web_ui_error: String::new(),
         notice: String::new(),
         notice_key: 0,
         has_notice: false,
@@ -497,6 +514,8 @@ fn settings_value(state: &State) -> Value {
             "playback_control": p.playback_control, "audio_gain": p.audio_gain
         }))).collect::<serde_json::Map<String, Value>>(),
         "appearance": format!("{:?}", state.appearance),
+        "web_ui_enabled": state.web_ui_enabled,
+        "web_ui_port": state.web_ui_port,
         "netease": state.netease,
         "online_info": state.online_info,
         "comments_enabled": state.comments_enabled,
@@ -763,6 +782,116 @@ struct Worker {
     shown_at: Instant,
     /// The playlists opened before, by the account and the list.
     kept: Arc<Mutex<HashMap<(i64, i64), Kept>>>,
+    /// Last observed `(available, status)` from `bern::web_ui`.
+    web_ui_observed: (bool, bern::web_ui::Status),
+}
+
+fn parse_web_ui_port(raw: &str) -> Result<(u16, String), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok((0, String::new()));
+    }
+    if trimmed == "0" {
+        return Ok((0, "0".into()));
+    }
+    if !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("端口需为 1–65535 的数字，或留空自动分配".into());
+    }
+    match trimmed.parse::<u16>() {
+        Ok(0) => Ok((0, "0".into())),
+        Ok(port) => Ok((port, port.to_string())),
+        Err(_) => Err("端口需为 1–65535 的数字，或留空自动分配".into()),
+    }
+}
+
+fn lan_web_ui_url(port: u16) -> String {
+    let Ok(socket) = std::net::UdpSocket::bind("0.0.0.0:0") else {
+        return String::new();
+    };
+    if socket.connect("8.8.8.8:80").is_err() {
+        return String::new();
+    }
+    let Ok(std::net::SocketAddr::V4(addr)) = socket.local_addr() else {
+        return String::new();
+    };
+    let ip = *addr.ip();
+    if ip.is_loopback() || ip.is_unspecified() {
+        return String::new();
+    }
+    format!("http://{ip}:{port}/")
+}
+
+fn sync_web_ui_state(shared: &Shared, available: bool, status: &bern::web_ui::Status) {
+    if !available {
+        shared.update(|s| {
+            s.web_ui_available = false;
+            s.web_ui_running = false;
+            s.web_ui_local_url.clear();
+            s.web_ui_lan_url.clear();
+            s.web_ui_can_open = false;
+            s.web_ui_error.clear();
+        });
+        return;
+    }
+    match status {
+        bern::web_ui::Status::Running { port } => {
+            let local_url = format!("http://127.0.0.1:{port}/");
+            let lan_url = lan_web_ui_url(*port);
+            let can_open = bern::platform::can_open_local_http(&local_url);
+            shared.update(|s| {
+                s.web_ui_available = true;
+                s.web_ui_running = true;
+                s.web_ui_local_url = local_url;
+                s.web_ui_lan_url = lan_url;
+                s.web_ui_can_open = can_open;
+                s.web_ui_error.clear();
+            });
+        }
+        bern::web_ui::Status::Failed(err) => {
+            let err = err.clone();
+            shared.update(|s| {
+                s.web_ui_available = true;
+                s.web_ui_running = false;
+                s.web_ui_local_url.clear();
+                s.web_ui_lan_url.clear();
+                s.web_ui_can_open = false;
+                s.web_ui_error = err;
+            });
+        }
+        bern::web_ui::Status::Stopped => {
+            shared.update(|s| {
+                s.web_ui_available = true;
+                s.web_ui_running = false;
+                s.web_ui_local_url.clear();
+                s.web_ui_lan_url.clear();
+                s.web_ui_can_open = false;
+                s.web_ui_error.clear();
+            });
+        }
+    }
+}
+
+fn apply_web_ui(shared: &Shared) -> bern::web_ui::Status {
+    let available = bern::web_ui::available();
+    let (enabled, port_raw) = shared.read(|s| (s.web_ui_enabled, s.web_ui_port.clone()));
+    if enabled {
+        match parse_web_ui_port(&port_raw) {
+            Ok((port, _)) => {
+                bern::web_ui::set(Some(bern::web_ui::Options { port, routes: None }));
+            }
+            Err(err) => {
+                bern::web_ui::set(None);
+                let status = bern::web_ui::Status::Failed(err);
+                sync_web_ui_state(shared, available, &status);
+                return status;
+            }
+        }
+    } else {
+        bern::web_ui::set(None);
+    }
+    let status = bern::web_ui::status();
+    sync_web_ui_state(shared, available, &status);
+    status
 }
 
 /// Detail stacks for the base pages and a full-screen overlay (such as phone
@@ -901,11 +1030,17 @@ pub async fn run(
 ) {
     let shared = Shared { state, waker, changed };
     let opens_links = bern::platform::can_open_https(BERN_HOMEPAGE);
+    let web_ui_available = bern::web_ui::available();
     shared.update(|s| {
         s.bern_link_supported = opens_links;
         s.desktop_style_supported = bern::overlay::supported();
         s.desktop_lyrics_supported = bern::overlay::supported();
+        s.web_ui_available = web_ui_available;
     });
+    if shared.read(|s| s.web_ui_enabled) {
+        apply_web_ui(&shared);
+    }
+    let web_ui_observed = (bern::web_ui::available(), bern::web_ui::status());
     let (volume, exclusive) = shared.read(|s| (s.volume as f32, s.usb_exclusive));
     let cookie = store::cookie();
     let mut worker = Worker {
@@ -994,6 +1129,7 @@ pub async fn run(
         scan_again: false,
         shown_at: Instant::now(),
         kept: Default::default(),
+        web_ui_observed,
     };
     worker.load_history();
     if let Some(folder) = store::phone_music_dir() {
@@ -1511,6 +1647,64 @@ impl Worker {
                     let supported = bern::platform::can_open_https(BERN_HOMEPAGE);
                     self.shared.update(|s| s.bern_link_supported = supported);
                     self.shared.fail(error.message);
+                }
+            }
+            Job::SetWebUiEnabled(enabled) => {
+                self.shared.update(|s| {
+                    s.web_ui_enabled = enabled;
+                    save_settings(s);
+                });
+                let status = apply_web_ui(&self.shared);
+                self.web_ui_observed = (bern::web_ui::available(), status.clone());
+                if enabled && let bern::web_ui::Status::Failed(err) = status {
+                    self.shared.fail(format!("网页控制启动失败：{err}"));
+                }
+            }
+            Job::SetWebUiPort(raw) => match parse_web_ui_port(&raw) {
+                Ok((_, normalized)) => {
+                    let enabled = self.shared.read(|s| s.web_ui_enabled);
+                    self.shared.update(|s| {
+                        s.web_ui_port = normalized;
+                        save_settings(s);
+                    });
+                    if enabled {
+                        let status = apply_web_ui(&self.shared);
+                        self.web_ui_observed = (bern::web_ui::available(), status.clone());
+                        match status {
+                            bern::web_ui::Status::Running { port } => {
+                                self.shared.tell(format!("网页控制已在端口 {port} 启动"));
+                            }
+                            bern::web_ui::Status::Failed(err) => {
+                                self.shared.fail(format!("网页控制启动失败：{err}"));
+                            }
+                            bern::web_ui::Status::Stopped => {}
+                        }
+                    } else {
+                        self.shared.tell("端口已更新");
+                    }
+                }
+                Err(message) => self.shared.fail(message),
+            },
+            Job::OpenWebUi => {
+                let url = self.shared.read(|s| {
+                    (s.web_ui_running && !s.web_ui_local_url.is_empty())
+                        .then(|| s.web_ui_local_url.clone())
+                });
+                if let Some(url) = url
+                    && let Err(error) = bern::platform::open_local_http(&url)
+                {
+                    let can_open = bern::platform::can_open_local_http(&url);
+                    self.shared.update(|s| s.web_ui_can_open = can_open);
+                    self.shared.fail(error.message);
+                }
+            }
+            Job::CopyWebUiUrl(url) => {
+                let url = url.trim();
+                if !url.is_empty() {
+                    match bern::platform::copy_text(url) {
+                        Ok(()) => self.shared.tell("已复制地址"),
+                        Err(_) => self.shared.fail("无法复制地址"),
+                    }
                 }
             }
             Job::SetSpeakerLyrics(shown) => {
@@ -4664,6 +4858,20 @@ impl Worker {
 
     /// Where the song is, its lyric line, and the next song when it ends.
     fn tick(&mut self) {
+        let web_ui_now = (bern::web_ui::available(), bern::web_ui::status());
+        if web_ui_now != self.web_ui_observed {
+            let became_available = !self.web_ui_observed.0 && web_ui_now.0;
+            self.web_ui_observed = web_ui_now;
+            if became_available
+                && self.shared.read(|s| s.web_ui_enabled)
+                && matches!(self.web_ui_observed.1, bern::web_ui::Status::Stopped)
+            {
+                let status = apply_web_ui(&self.shared);
+                self.web_ui_observed = (bern::web_ui::available(), status);
+            } else {
+                sync_web_ui_state(&self.shared, self.web_ui_observed.0, &self.web_ui_observed.1);
+            }
+        }
         if self.desktop_save_after.is_some_and(|at| Instant::now() >= at) {
             self.flush_desktop_style();
         }
@@ -5582,6 +5790,45 @@ mod tests {
         let restored = super::state_from_settings(&super::settings_value(&state));
         assert_eq!(restored.order, SongOrder::Added);
         assert!(restored.order_reversed);
+    }
+
+    #[test]
+    fn web_ui_port_parses_valid_and_rejects_invalid_values() {
+        assert_eq!(super::parse_web_ui_port(""), Ok((0, String::new())));
+        assert_eq!(super::parse_web_ui_port("   "), Ok((0, String::new())));
+        assert_eq!(super::parse_web_ui_port("0"), Ok((0, "0".into())));
+        assert_eq!(super::parse_web_ui_port(" 000 "), Ok((0, "0".into())));
+        assert_eq!(super::parse_web_ui_port("8787"), Ok((8787, "8787".into())));
+        assert_eq!(super::parse_web_ui_port(" 08787 "), Ok((8787, "8787".into())));
+        assert_eq!(super::parse_web_ui_port("65535"), Ok((65535, "65535".into())));
+        assert!(super::parse_web_ui_port("65536").is_err());
+        assert!(super::parse_web_ui_port("-1").is_err());
+        assert!(super::parse_web_ui_port("+8787").is_err());
+        assert!(super::parse_web_ui_port("abc").is_err());
+    }
+
+    #[test]
+    fn web_ui_settings_default_and_roundtrip() {
+        let defaults = super::state_from_settings(&json!({}));
+        assert!(!defaults.web_ui_available);
+        assert!(!defaults.web_ui_enabled);
+        assert_eq!(defaults.web_ui_port, "8787");
+        assert!(!defaults.web_ui_running);
+        assert!(defaults.web_ui_local_url.is_empty());
+        assert!(defaults.web_ui_lan_url.is_empty());
+        assert!(!defaults.web_ui_can_open);
+        assert!(defaults.web_ui_error.is_empty());
+
+        let mut state = defaults;
+        state.web_ui_enabled = true;
+        state.web_ui_port = "9090".into();
+        let restored = super::state_from_settings(&super::settings_value(&state));
+        assert!(restored.web_ui_enabled);
+        assert_eq!(restored.web_ui_port, "9090");
+
+        state.web_ui_port = String::new();
+        let restored_auto = super::state_from_settings(&super::settings_value(&state));
+        assert_eq!(restored_auto.web_ui_port, "");
     }
 }
 
