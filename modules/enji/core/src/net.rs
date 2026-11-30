@@ -390,7 +390,7 @@ fn state_from_settings(saved: &Value) -> State {
         cover_pulse_soft: 0,
         cover_pulse: 0,
         cover_pulse_strong: 0,
-        volume: saved["volume"].as_f64().unwrap_or(0.8),
+        volume: (saved["volume"].as_f64().unwrap_or(0.8).clamp(0.0, 1.0) * 100.0).round() + 0.0,
         lyrics: Vec::new(),
         lyrics_near: Vec::new(),
         has_lyrics: false,
@@ -494,7 +494,7 @@ fn save_settings(state: &State) {
 
 fn settings_value(state: &State) -> Value {
     serde_json::json!({
-        "volume": state.volume,
+        "volume": state.volume / 100.0,
         "loudness_enabled": state.loudness_enabled,
         "loudness_provider": state.loudness_provider,
         "mode": format!("{:?}", state.mode),
@@ -1050,7 +1050,7 @@ pub async fn run(
         apply_web_ui(&shared);
     }
     let web_ui_observed = (bern::web_ui::available(), bern::web_ui::status());
-    let (volume, exclusive) = shared.read(|s| (s.volume as f32, s.usb_exclusive));
+    let (volume, exclusive) = shared.read(|s| (s.volume, s.usb_exclusive));
     let cookie = store::cookie();
     let mut worker = Worker {
         http: reqwest::Client::builder()
@@ -1059,7 +1059,7 @@ pub async fn run(
             .unwrap_or_default(),
         jobs,
         shared,
-        audio: Audio::start(volume, exclusive),
+        audio: Audio::start((volume / 100.0) as f32, exclusive),
         normalization: Normalization::load(),
         queue_revision: 0,
         lyrics_revision: 0,
@@ -1085,7 +1085,7 @@ pub async fn run(
         comments_generation: 0,
         details_generation: 0,
         liked: Default::default(),
-        unmuted: 0.8,
+        unmuted: if volume >= 1.0 { volume } else { 80.0 },
         library: local::Library::load(),
         downloaded: downloads::Index::load(),
         now_artwork: None,
@@ -1846,16 +1846,16 @@ impl Worker {
             }
             Job::Volume(volume) => self.set_volume(volume),
             Job::StepVolume(up) => {
-                let percent = self.shared.read(|s| (s.volume * 100.0).round());
-                self.set_volume((percent + if up { 5.0 } else { -5.0 }) / 100.0);
+                let volume = self.shared.read(|s| s.volume);
+                self.set_volume((volume + if up { 5.0 } else { -5.0 }).clamp(0.0, 100.0));
             }
             Job::ToggleMute => {
                 let volume = self.shared.read(|s| s.volume);
-                if volume > 0.0 {
+                if volume >= 1.0 {
                     self.unmuted = volume;
                     self.set_volume(0.0);
                 } else {
-                    self.set_volume(self.unmuted.max(0.05));
+                    self.set_volume(self.unmuted.max(5.0));
                 }
             }
             Job::DismissError => self.shared.update(|s| s.has_error = false),
@@ -2445,14 +2445,17 @@ impl Worker {
     }
 
     fn set_volume(&mut self, volume: f64) {
-        let volume = volume.clamp(0.0, 1.0);
+        if !volume.is_finite() {
+            return;
+        }
+        let volume = volume.clamp(0.0, 100.0).round() + 0.0;
         if self.shared.read(|s| s.volume == volume) {
             return;
         }
-        if volume > 0.0 {
+        if volume >= 1.0 {
             self.unmuted = volume;
         }
-        self.audio.volume(volume as f32);
+        self.audio.volume((volume / 100.0) as f32);
         self.shared.update(|s| {
             s.volume = volume;
             save_settings(s);

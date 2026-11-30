@@ -780,6 +780,7 @@ pub mod enji {
         pub cover_pulse: i64,
         #[stream]
         pub cover_pulse_strong: i64,
+        /// Player volume as a percentage (0–100).
         pub volume: f64,
         #[keyed(key)]
         pub lyrics: Vec<LyricLine>,
@@ -1012,6 +1013,7 @@ pub mod enji {
         fn seek(&mut self, progress: f64) -> Result<(), CommandError>;
         /// Go to where a lyric line is sung.
         fn seek_line(&mut self, key: i64) -> Result<(), CommandError>;
+        /// Set the player volume as a percentage (0–100).
         fn set_volume(&mut self, volume: f64) -> Result<(), CommandError>;
         /// Apply loudness normalization starting with the next playback.
         fn set_loudness_enabled(&mut self, on: bool) -> Result<(), CommandError>;

@@ -2179,13 +2179,16 @@ pub fn player_bar(app: enji::Client, #[session] draft: MainDraft) -> impl View {
             // A medium window, such as the unfolded iPhone Duo, leaves the
             // song too little room beside a volume: the system's own sets it.
             if !window.medium {
-                Row(gap: 6, width: 160, align: center) {
-                    if app.volume < 0.01 {
+                Row(gap: 6, width: 200, align: center) {
+                    if app.volume < 1.0 {
                         IconButton(id: unmute, icon: "speaker.slash.fill", font_size: 15, prominence: plain, label: tr! { "zh-Hans" => "取消静音", "en" => "Unmute" }) => app.toggle_mute()
                     } else {
                         IconButton(id: mute, icon: "speaker.wave.2", font_size: 15, prominence: plain, label: tr! { "zh-Hans" => "静音", "en" => "Mute" }) => app.toggle_mute()
                     }
-                    Slider(id: volume, label: tr! { "zh-Hans" => "音量", "en" => "Volume" }, label_hidden: true, current: app.volume, continuous: true, min: 0, max: 1) => app.set_volume(app.volume)
+                    Slider(id: volume, label: tr! { "zh-Hans" => "音量", "en" => "Volume" }, label_hidden: true, current: app.volume, continuous: true, min: 0, max: 100, step: 1) => app.set_volume(app.volume)
+                    Column(width: 36, align: trailing) {
+                        Text(content: tr! { "zh-Hans" => "{value}%", "en" => "{value}%"; value: app.volume }, style: caption, emphasis: secondary, lines: 1)
+                    }
                 }
             }
         }
