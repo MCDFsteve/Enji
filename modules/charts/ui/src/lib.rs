@@ -15,7 +15,7 @@ pub fn charts_page(app: enji::Client, charts: charts::Client) -> impl View {
         if app.detail != Detail::Page {
             detail_view(app: app)
         } else if window.watch {
-            ScrollView {
+            ScrollView(restore_key: "watch_charts") {
                 Column(gap: 8, variant: watch_page) {
                     Row(align: center) {
                         Spacer
@@ -30,7 +30,7 @@ pub fn charts_page(app: enji::Client, charts: charts::Client) -> impl View {
                 }
             }
         } else {
-            ScrollView {
+            ScrollView(restore_key: "charts") {
                 Column(gap: 20, padding: if window.compact { 18 } else { 32 }) {
                     Text(content: tr! { "zh-Hans" => "排行榜", "en" => "Charts" }, style: large_title)
                     Grid(min_width: 160, gap: 22, cell_ratio: 1, cell_extra: if window.tv { 124 } else { 58 }, skeleton: charts.loading, skeleton_count: 10) {

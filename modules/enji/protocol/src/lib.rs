@@ -568,6 +568,8 @@ pub mod enji {
         pub detail_overlay: bool,
         /// An open album: its songs, what it says about itself, who sang it.
         pub album: Option<Album>,
+        /// Scroll restore key (`"album:{id}"`), empty when no album is open.
+        pub album_scroll_key: String,
         #[keyed(index)]
         pub album_songs: Vec<Song>,
         #[content]
@@ -580,6 +582,8 @@ pub mod enji {
         pub album_loading: bool,
         /// An open singer: about them, their top songs and their albums.
         pub artist: Option<Artist>,
+        /// Scroll restore key (`"artist:{id}"`), empty when no artist is open.
+        pub artist_scroll_key: String,
         #[keyed(index)]
         pub artist_songs: Vec<Song>,
         #[keyed(id)]
@@ -590,6 +594,8 @@ pub mod enji {
 
         /// The playlist open in the main area, its songs and its description.
         pub opened: Option<Playlist>,
+        /// Scroll restore key (`"playlist:{id}"`), empty when no playlist is open.
+        pub opened_scroll_key: String,
         #[keyed(index)]
         pub opened_songs: Vec<Song>,
         #[content]
@@ -675,6 +681,8 @@ pub mod enji {
         pub preview: bool,
         /// The account page's profile, once read.
         pub profile: Option<Profile>,
+        /// Scroll restore key (`"account:{uid}"`), empty when signed out.
+        pub account_scroll_key: String,
         /// The account's years of listening, the latest first.
         #[keyed(year)]
         pub listen_years: Vec<ListenYear>,

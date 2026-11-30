@@ -243,7 +243,7 @@ pub fn sign_in_steps(app: enji::Client) -> impl View {
 #[component]
 pub fn library_page(app: enji::Client) -> impl View {
     ui! {
-        ScrollView {
+        ScrollView(restore_key: "library") {
             Column(gap: 20, padding: if window.compact { 18 } else { 32 }) {
                 Row(gap: 12, align: center) {
                     Text(content: tr! { "zh-Hans" => "我的歌单", "en" => "My Playlists" }, style: large_title)
@@ -314,7 +314,7 @@ pub fn mine_page(app: enji::Client, #[session] draft: MainDraft) -> impl View {
                 if window.watch {
                     watch_mine_page(app: app)
                 } else {
-                    ScrollView {
+                    ScrollView(restore_key: "mine") {
                         Column(gap: 22, padding: 18) {
                             Text(content: tr! { "zh-Hans" => "我的", "en" => "Mine" }, style: large_title)
                             Stack(variant: card) {
@@ -398,7 +398,7 @@ pub fn mine_page(app: enji::Client, #[session] draft: MainDraft) -> impl View {
 #[component]
 pub fn watch_mine_page(app: enji::Client, #[session] draft: MainDraft) -> impl View {
     ui! {
-        ScrollView {
+        ScrollView(restore_key: "watch_mine") {
             Column(gap: 6, variant: watch_page) {
                 Row(align: center) {
                     Spacer
@@ -631,7 +631,7 @@ pub fn local_page(app: enji::Client, #[session] draft: MainDraft) -> impl View {
         if window.watch {
             watch_local_page(app: app)
         } else {
-            ScrollView {
+            ScrollView(restore_key: "local") {
                 Column(gap: 0, padding_x: if window.compact { 8 } else { 24 }, padding_y: if window.compact { 4 } else { 20 }) {
                     shelf_room()
                     Row(gap: 12, padding_x: 8, padding_y: 12, align: center) {
@@ -714,7 +714,7 @@ pub fn local_page(app: enji::Client, #[session] draft: MainDraft) -> impl View {
 #[component]
 pub fn watch_local_page(app: enji::Client) -> impl View {
     ui! {
-        ScrollView {
+        ScrollView(restore_key: "watch_local") {
             Column(gap: 6, variant: watch_page) {
                 Row(gap: 6, padding_x: 2, align: center) {
                     shelf_room()
@@ -751,7 +751,7 @@ pub fn history_page(app: enji::Client) -> impl View {
         if window.watch {
             watch_history_page(app: app)
         } else {
-            ScrollView {
+            ScrollView(restore_key: "history") {
                 Column(gap: 0, padding_x: if window.compact { 8 } else { 24 }, padding_y: if window.compact { 4 } else { 20 }) {
                     shelf_room()
                     Row(gap: 12, padding_x: 8, padding_y: 12, align: center) {
@@ -793,7 +793,7 @@ pub fn history_page(app: enji::Client) -> impl View {
 #[component]
 pub fn watch_history_page(app: enji::Client) -> impl View {
     ui! {
-        ScrollView {
+        ScrollView(restore_key: "watch_history") {
             Column(gap: 6, variant: watch_page) {
                 Row(gap: 6, padding_x: 2, align: center) {
                     shelf_room()
@@ -935,21 +935,21 @@ pub fn detail_layer(app: enji::Client, detail: Detail, active: bool) -> impl Vie
             match detail {
                 Detail::Album => {
                     if let Some(album) = app.album {
-                        album_page(app: app, album: album)
+                        album_page(app: app, album: album, active: active)
                     }
                 }
                 Detail::Artist => {
                     if let Some(artist) = app.artist {
-                        artist_page(app: app, artist: artist)
+                        artist_page(app: app, artist: artist, active: active)
                     }
                 }
                 Detail::Playlist => {
                     if let Some(list) = app.opened {
-                        playlist_page(app: app, list: list)
+                        playlist_page(app: app, list: list, active: active)
                     }
                 }
                 Detail::Account => {
-                    account_page(app: app)
+                    account_page(app: app, active: active)
                 }
                 Detail::Page => {}
             }
@@ -1174,12 +1174,12 @@ pub fn watch_account_top_header(app: enji::Client) -> impl View {
 /// The signed-in account: who it is, what NetEase counted of it, its years
 /// of listening with their annual reports, and what it played most.
 #[component]
-pub fn account_page(app: enji::Client) -> impl View {
+pub fn account_page(app: enji::Client, active: bool) -> impl View {
     ui! {
         if window.watch {
-            watch_account_page(app: app)
+            watch_account_page(app: app, active: active)
         } else {
-            ScrollView {
+            ScrollView(restore_key: if active { app.account_scroll_key } else { "" }) {
                 Column(gap: 18, padding_x: if window.compact { 8 } else { 12 }) {
                     if window.tv {
                         back_row(app: app)
@@ -1316,9 +1316,9 @@ pub fn account_page(app: enji::Client) -> impl View {
 }
 
 #[component]
-pub fn watch_account_page(app: enji::Client) -> impl View {
+pub fn watch_account_page(app: enji::Client, active: bool) -> impl View {
     ui! {
-        ScrollView {
+        ScrollView(restore_key: if active { "watch_account" } else { "" }) {
             Column(gap: 10, variant: watch_page) {
                 back_row(app: app)
                 Column(gap: 6, align: center) {
@@ -1340,9 +1340,9 @@ pub fn watch_account_page(app: enji::Client) -> impl View {
 /// An open album: its cover beside its name, singer and year, then its
 /// songs.
 #[component]
-pub fn album_page(app: enji::Client, album: enji::Album) -> impl View {
+pub fn album_page(app: enji::Client, album: enji::Album, active: bool) -> impl View {
     ui! {
-        ScrollView {
+        ScrollView(restore_key: if active { app.album_scroll_key } else { "" }) {
             if window.watch {
                 Column(gap: 0, variant: watch_page) {
                     back_row(app: app)
@@ -1446,9 +1446,9 @@ pub fn watch_album_actions(app: enji::Client) -> impl View {
 /// An open singer: their picture beside their name and what they made,
 /// their top songs, then their albums.
 #[component]
-pub fn artist_page(app: enji::Client, artist: enji::Artist) -> impl View {
+pub fn artist_page(app: enji::Client, artist: enji::Artist, active: bool) -> impl View {
     ui! {
-        ScrollView {
+        ScrollView(restore_key: if active { app.artist_scroll_key } else { "" }) {
             if window.watch {
                 Column(gap: 0, variant: watch_page) {
                     back_row(app: app)
@@ -1561,9 +1561,9 @@ pub fn watch_artist_actions(app: enji::Client) -> impl View {
 /// An open playlist: its cover beside its name, who made it and what it
 /// holds, then its songs.
 #[component]
-pub fn playlist_page(app: enji::Client, list: enji::Playlist) -> impl View {
+pub fn playlist_page(app: enji::Client, list: enji::Playlist, active: bool) -> impl View {
     ui! {
-        ScrollView {
+        ScrollView(restore_key: if active { app.opened_scroll_key } else { "" }) {
             if window.watch {
                 Column(gap: 0, variant: watch_page) {
                     back_row(app: app)
@@ -3945,7 +3945,7 @@ pub fn settings_page(app: enji::Client, #[session] draft: MainDraft) -> impl Vie
             watch_settings_list(app: app)
         } else {
             Navigation(id: settings_navigation, path: draft.settings_path) {
-                ScrollView {
+                ScrollView(restore_key: "settings") {
                     Column(gap: 20, padding_x: if window.compact { 16 } else { 32 }, padding_y: if window.compact { 12 } else { 24 }) {
                         Text(content: tr! { "zh-Hans" => "设置", "en" => "Settings" }, style: large_title)
                         if app.netease {
@@ -4158,7 +4158,7 @@ pub fn desktop_lyric_type(app: enji::Client) -> impl View {
 #[component]
 pub fn desktop_lyrics_settings(app: enji::Client) -> impl View {
     ui! {
-        ScrollView {
+        ScrollView(restore_key: "settings:desktop_lyrics") {
             Column(gap: 20, padding_x: if window.compact { 16 } else { 32 }, padding_y: if window.compact { 12 } else { 24 }) {
                 Text(content: tr! { "zh-Hans" => "桌面歌词", "en" => "Desktop Lyrics" }, style: large_title)
                 if app.desktop_lyrics_supported {
@@ -4246,7 +4246,7 @@ pub fn desktop_lyrics_window(app: enji::Client) -> impl View {
 pub fn plugins_settings(app: enji::Client, #[session] draft: MainDraft) -> impl View {
     ui! {
         Stack {
-            ScrollView {
+            ScrollView(restore_key: "settings:plugins") {
                 Column(gap: 20, padding_x: if window.compact { 16 } else { 32 }, padding_y: if window.compact { 12 } else { 24 }) {
                     Row(gap: 12, align: center) {
                         Text(content: tr! { "zh-Hans" => "插件", "en" => "Plugins" }, style: large_title)
@@ -4332,7 +4332,7 @@ pub fn plugins_settings(app: enji::Client, #[session] draft: MainDraft) -> impl 
 #[component]
 pub fn optional_settings(app: enji::Client) -> impl View {
     ui! {
-        ScrollView {
+        ScrollView(restore_key: "settings:features") {
             Column(gap: 20, padding_x: if window.compact { 16 } else { 32 }, padding_y: if window.compact { 12 } else { 24 }) {
                 Text(content: tr! { "zh-Hans" => "可选功能", "en" => "Optional Features" }, style: large_title)
                 Stack(variant: card) {
@@ -4429,7 +4429,7 @@ pub fn optional_settings(app: enji::Client) -> impl View {
 #[component]
 pub fn playback_settings(app: enji::Client) -> impl View {
     ui! {
-        ScrollView {
+        ScrollView(restore_key: "settings:playback") {
             Column(gap: 20, padding_x: if window.compact { 16 } else { 32 }, padding_y: if window.compact { 12 } else { 24 }) {
                 Text(content: tr! { "zh-Hans" => "播放与音频", "en" => "Playback & Audio" }, style: large_title)
                 Stack(variant: card) {
@@ -4552,7 +4552,7 @@ pub fn playback_settings(app: enji::Client) -> impl View {
 #[component]
 pub fn local_music_settings(app: enji::Client, #[session] draft: MainDraft) -> impl View {
     ui! {
-        ScrollView {
+        ScrollView(restore_key: "settings:local_music") {
             Column(gap: 20, padding_x: if window.compact { 16 } else { 32 }, padding_y: if window.compact { 12 } else { 24 }) {
                 Row(gap: 12, align: center) {
                     Text(content: tr! { "zh-Hans" => "本地音乐", "en" => "Local Music" }, style: large_title)
@@ -4612,7 +4612,7 @@ pub fn local_music_settings(app: enji::Client, #[session] draft: MainDraft) -> i
 #[component]
 pub fn lyrics_settings(app: enji::Client) -> impl View {
     ui! {
-        ScrollView {
+        ScrollView(restore_key: "settings:lyrics") {
             Column(gap: 20, padding_x: if window.compact { 16 } else { 32 }, padding_y: if window.compact { 12 } else { 24 }) {
                 Text(content: tr! { "zh-Hans" => "歌词", "en" => "Lyrics" }, style: large_title)
                 Stack(variant: card) {
@@ -4702,7 +4702,7 @@ pub fn lyrics_settings(app: enji::Client) -> impl View {
 #[component]
 pub fn appearance_settings(app: enji::Client) -> impl View {
     ui! {
-        ScrollView {
+        ScrollView(restore_key: "settings:appearance") {
             Column(gap: 20, padding_x: if window.compact { 16 } else { 32 }, padding_y: if window.compact { 12 } else { 24 }) {
                 Text(content: tr! { "zh-Hans" => "外观与语言", "en" => "Appearance & Language" }, style: large_title)
                 Stack(variant: card) {
@@ -4761,7 +4761,7 @@ pub fn appearance_settings(app: enji::Client) -> impl View {
 pub fn web_ui_settings(app: enji::Client, #[session] draft: MainDraft) -> impl View {
     ui! {
         Stack {
-            ScrollView {
+            ScrollView(restore_key: "settings:web_ui") {
                 Column(gap: 20, padding_x: if window.compact { 16 } else { 32 }, padding_y: if window.compact { 12 } else { 24 }) {
                     Text(content: tr! { "zh-Hans" => "网页控制", "en" => "WebUI" }, style: large_title)
                     Stack(variant: card) {

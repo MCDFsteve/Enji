@@ -280,17 +280,20 @@ fn state_from_settings(saved: &Value) -> State {
         overlay_detail: Detail::Page,
         detail_overlay: false,
         album: None,
+        album_scroll_key: String::new(),
         album_songs: Vec::new(),
         album_description: String::new(),
         album_artist: String::new(),
         album_meta: String::new(),
         album_loading: false,
         artist: None,
+        artist_scroll_key: String::new(),
         artist_songs: Vec::new(),
         artist_albums: Vec::new(),
         artist_description: String::new(),
         artist_loading: false,
         opened: None,
+        opened_scroll_key: String::new(),
         opened_songs: Vec::new(),
         opened_description: String::new(),
         opened_loading: false,
@@ -350,6 +353,7 @@ fn state_from_settings(saved: &Value) -> State {
         buffering: false,
         preview: false,
         profile: None,
+        account_scroll_key: String::new(),
         listen_years: Vec::new(),
         has_listen_years: false,
         top_songs: Vec::new(),
@@ -1274,6 +1278,7 @@ impl Worker {
                     s.nickname.clear();
                     s.avatar = MediaSource::new("");
                     s.profile = None;
+                    s.account_scroll_key.clear();
                     s.listen_years.clear();
                     s.has_listen_years = false;
                     s.top_songs.clear();
@@ -1298,6 +1303,7 @@ impl Worker {
             }
             Job::Account(uid) => {
                 self.uid = uid;
+                self.shared.update(|s| s.account_scroll_key = scroll_key("account", uid));
                 if std::mem::take(&mut self.fm_on_start_due) && self.shared.read(|s| s.fm_on_start && s.netease) {
                     self.shared.update(|s| s.fm_opened += 1);
                     self.start_fm();
@@ -1406,12 +1412,15 @@ impl Worker {
                     s.overlay_detail = Detail::Page;
                     s.detail_overlay = overlay_active;
                     s.opened = None;
+                    s.opened_scroll_key.clear();
                     s.opened_loading = false;
                     s.opened_more = false;
                     s.opened_loaded = 0;
                     s.opened_total = 0;
                     s.album = None;
+                    s.album_scroll_key.clear();
                     s.artist = None;
+                    s.artist_scroll_key.clear();
                 });
             }
             Job::Play(source, index) => {
@@ -2045,8 +2054,9 @@ impl Worker {
                 self.top_all = read.top_all;
                 self.top_week = read.top_week;
                 self.shared.update(|s| {
-                    if read.profile.is_some() {
-                        s.profile = read.profile;
+                    if let Some(profile) = read.profile {
+                        s.account_scroll_key = scroll_key("account", profile.id);
+                        s.profile = Some(profile);
                     }
                     s.has_listen_years = !read.years.is_empty();
                     s.listen_years = read.years;
@@ -2417,6 +2427,7 @@ impl Worker {
                     s.netease = on;
                     if !on {
                         s.opened = None;
+                        s.opened_scroll_key.clear();
                         s.opened_loading = false;
                         s.opened_more = false;
                         s.opened_loaded = 0;
@@ -3404,10 +3415,25 @@ impl Worker {
     /// `kind` `id` opened over what is open; opened already on top, nothing
     /// more.
     fn push(&mut self, kind: Detail, id: i64) {
-        self.details.push(kind, id);
+        self.details.push(kind.clone(), id);
         let base = self.details.base_detail();
         let overlay = self.details.overlay_detail();
         self.shared.update(|s| {
+            match kind {
+                Detail::Playlist if s.opened.as_ref().map(|list| list.id) != Some(id) => {
+                    s.opened_scroll_key.clear();
+                }
+                Detail::Album if s.album.as_ref().map(|album| album.id) != Some(id) => {
+                    s.album_scroll_key.clear();
+                }
+                Detail::Artist if s.artist.as_ref().map(|artist| artist.id) != Some(id) => {
+                    s.artist_scroll_key.clear();
+                }
+                Detail::Account => {
+                    s.account_scroll_key = scroll_key("account", id);
+                }
+                _ => {}
+            }
             s.detail = base;
             s.overlay_detail = overlay;
         });
@@ -3427,12 +3453,15 @@ impl Worker {
                 s.overlay_detail = Detail::Page;
                 s.detail_overlay = overlay_active;
                 s.opened = None;
+                s.opened_scroll_key.clear();
                 s.opened_loading = false;
                 s.opened_more = false;
                 s.opened_loaded = 0;
                 s.opened_total = 0;
                 s.album = None;
+                s.album_scroll_key.clear();
                 s.artist = None;
+                s.artist_scroll_key.clear();
             });
         };
         if kind != Detail::Playlist {
@@ -3446,6 +3475,14 @@ impl Worker {
             Detail::Page => None,
         });
         self.shared.update(|s| {
+            if shown != Some(id) {
+                match kind {
+                    Detail::Playlist => s.opened_scroll_key.clear(),
+                    Detail::Album => s.album_scroll_key.clear(),
+                    Detail::Artist => s.artist_scroll_key.clear(),
+                    Detail::Account | Detail::Page => {}
+                }
+            }
             s.detail = base;
             s.overlay_detail = overlay;
             s.detail_overlay = overlay_active;
@@ -3518,6 +3555,7 @@ impl Worker {
                 detail: String::new(),
                 artist_id: 0,
             });
+            s.album_scroll_key = scroll_key("album", id);
             s.album_songs.clear();
             s.album_description.clear();
             s.album_artist.clear();
@@ -3534,6 +3572,7 @@ impl Worker {
                     }
                     let info = &r.body["album"];
                     s.album = Some(convert::album(info));
+                    s.album_scroll_key = scroll_key("album", id);
                     s.album_artist = info["artist"]["name"].as_str().unwrap_or("").to_string();
                     s.album_meta = convert::album_meta(info);
                     s.album_description = info["description"].as_str().unwrap_or("").trim().to_string();
@@ -3558,6 +3597,7 @@ impl Worker {
                 picture: MediaSource::new(""),
                 detail: String::new(),
             });
+            s.artist_scroll_key = scroll_key("artist", id);
             s.artist_songs.clear();
             s.artist_albums.clear();
             s.artist_description.clear();
@@ -3575,6 +3615,7 @@ impl Worker {
                     }
                     let info = &r.body["artist"];
                     s.artist = Some(convert::artist(info));
+                    s.artist_scroll_key = scroll_key("artist", id);
                     s.artist_description = info["briefDesc"].as_str().unwrap_or("").trim().to_string();
                     s.artist_songs = convert::songs(&r.body["hotSongs"], &Value::Null);
                     enji_kit::dress_all(&mut s.artist_songs);
@@ -3685,6 +3726,7 @@ impl Worker {
                         sort_playlists(s);
                         if s.opened.as_ref().is_some_and(|one| one.id == list.id) {
                             s.opened = None;
+                            s.opened_scroll_key.clear();
                             s.opened_loading = false;
                             s.opened_more = false;
                             s.opened_loaded = 0;
@@ -3786,6 +3828,7 @@ impl Worker {
                 owned: false,
                 liked: false,
             }));
+            s.opened_scroll_key = scroll_key("playlist", id);
             s.opened_owned = false;
             s.opened_songs.clear();
             s.opened_description.clear();
@@ -5939,9 +5982,20 @@ async fn songs_of(client: &ApiClient, ids: &[i64]) -> Vec<Song> {
     renumbered(ids.iter().filter_map(|id| found.remove(id)))
 }
 
+/// Namespaced scroll restore key for a detail view (`"{prefix}:{id}"`), or
+/// empty when no valid id is open (which disables persistence in Bern).
+fn scroll_key(prefix: &str, id: i64) -> String {
+    if id > 0 {
+        format!("{prefix}:{id}")
+    } else {
+        String::new()
+    }
+}
+
 /// The header metadata of the open playlist `id`.
 fn show_opened_meta(s: &mut State, id: i64, info: &Value, uid: i64) {
     s.opened = Some(convert::playlist(info));
+    s.opened_scroll_key = scroll_key("playlist", id);
     s.opened_description = info["description"].as_str().unwrap_or("").trim().to_string();
     s.opened_owner = info["creator"]["nickname"].as_str().unwrap_or("").to_string();
     s.opened_owner_avatar = convert::cover(info["creator"]["avatarUrl"].as_str().unwrap_or(""), 64);

@@ -53,7 +53,7 @@ pub fn watch_search_page(
     #[session] draft: SearchDraft,
 ) -> impl View {
     ui! {
-        ScrollView {
+        ScrollView(restore_key: if draft.query == "" || (search.searched == "" && !search.searching) { "watch_search:home" } else if search.kind == SearchKind::Songs { "watch_search:songs" } else if search.kind == SearchKind::Albums { "watch_search:albums" } else if search.kind == SearchKind::Artists { "watch_search:artists" } else { "watch_search:playlists" }) {
             Column(gap: 6, variant: watch_page) {
                 Row(align: center) {
                     Spacer
@@ -243,7 +243,7 @@ pub fn search_home(search: search::Client) -> impl View {
         if window.watch {
             watch_search_home(search: search)
         } else {
-            ScrollView {
+            ScrollView(restore_key: "search:home") {
                 Column(gap: 28, padding_x: if window.compact { 18 } else { 32 }, padding_y: 8) {
                     if search.has_recent {
                         Column(gap: 12) {
@@ -397,7 +397,7 @@ pub fn watch_search_results_content(app: enji::Client, search: search::Client) -
 #[component]
 pub fn watch_search_home(search: search::Client) -> impl View {
     ui! {
-        ScrollView {
+        ScrollView(restore_key: "watch_search:home") {
             Column(gap: 12, padding_x: 14, padding_y: 8) {
                 if search.has_recent {
                     Column(gap: 8) {
@@ -447,7 +447,7 @@ pub fn search_results(app: enji::Client, search: search::Client) -> impl View {
     ui! {
         match search.kind {
             SearchKind::Songs => {
-                ScrollView {
+                ScrollView(restore_key: "search:songs") {
                     Column(gap: 0, padding_x: if window.watch { 12 } else if window.compact { 8 } else { 24 }, padding_y: 4) {
                         if search.has_local_results {
                             Column(padding_x: 12, padding_y: 8) {
@@ -481,7 +481,7 @@ pub fn search_results(app: enji::Client, search: search::Client) -> impl View {
                 }
             }
             SearchKind::Albums => {
-                ScrollView {
+                ScrollView(restore_key: "search:albums") {
                     if window.watch {
                         Column(gap: 4, padding_x: 14, padding_y: 6, skeleton: search.searching) {
                             ForEach(items: search.album_results, key: id) |album| {
@@ -500,7 +500,7 @@ pub fn search_results(app: enji::Client, search: search::Client) -> impl View {
                 }
             }
             SearchKind::Artists => {
-                ScrollView {
+                ScrollView(restore_key: "search:artists") {
                     if window.watch {
                         Column(gap: 4, padding_x: 14, padding_y: 6, skeleton: search.searching) {
                             ForEach(items: search.artist_results, key: id) |artist| {
@@ -519,7 +519,7 @@ pub fn search_results(app: enji::Client, search: search::Client) -> impl View {
                 }
             }
             SearchKind::Playlists => {
-                ScrollView {
+                ScrollView(restore_key: "search:playlists") {
                     if window.watch {
                         Column(gap: 4, padding_x: 14, padding_y: 6, skeleton: search.searching) {
                             ForEach(items: search.playlist_results, key: id) |list| {
