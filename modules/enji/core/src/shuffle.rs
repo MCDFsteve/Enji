@@ -112,6 +112,33 @@ impl Shuffle {
         to
     }
 
+    /// Insert newly appended queue indices (`old_len..new_len`) into the
+    /// remaining unplayed portion of the shuffle round without disturbing
+    /// playback history, the current song, or `protected_after` pending Play
+    /// Next requests immediately after it.
+    pub fn extend_after(&mut self, old_len: usize, new_len: usize, current: usize, protected_after: usize) {
+        if new_len <= old_len || new_len <= 1 {
+            return;
+        }
+        if self.order.len() != old_len {
+            self.generate(new_len, current);
+            return;
+        }
+        self.sync(old_len, current);
+        if self.order.len() != old_len {
+            self.generate(new_len, current);
+            return;
+        }
+        let split = (self.position + 1 + protected_after).min(self.order.len());
+        self.order.extend(old_len..new_len);
+        let tail = &mut self.order[split..];
+        let mut random = rand::thread_rng();
+        for i in (1..tail.len()).rev() {
+            let j = random.gen_range(0..=i);
+            tail.swap(i, j);
+        }
+    }
+
     /// The song after `current`, a new order once this one is through
     /// (`_getRandomIndex`).
     pub fn next(&mut self, len: usize, current: usize) -> usize {
@@ -279,5 +306,14 @@ mod tests {
         assert_eq!(shuffle.order, [0, 1]);
         shuffle.insert_next(0, 0, 0);
         assert!(shuffle.order.is_empty());
+    }
+
+    #[test]
+    fn extending_shuffle_preserves_history_current_and_play_next_requests() {
+        let mut shuffle = Shuffle { order: vec![2, 0, 3, 1], position: 1 };
+        shuffle.extend_after(4, 7, 0, 1);
+        assert_eq!(shuffle.position, 1);
+        assert_eq!(&shuffle.order[..3], &[2, 0, 3]);
+        assert_eq!(sorted(&shuffle.order), (0..7).collect::<Vec<_>>());
     }
 }

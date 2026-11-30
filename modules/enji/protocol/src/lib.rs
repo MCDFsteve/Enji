@@ -595,6 +595,10 @@ pub mod enji {
         #[content]
         pub opened_description: String,
         pub opened_loading: bool,
+        /// More songs of the open playlist are still loading in the background.
+        pub opened_more: bool,
+        pub opened_loaded: i64,
+        pub opened_total: i64,
         /// Who made the open playlist, and how many songs and plays it has.
         #[content]
         pub opened_owner: String,

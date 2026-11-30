@@ -1579,6 +1579,13 @@ pub fn playlist_page(app: enji::Client, list: enji::Playlist) -> impl View {
                             song_row(app: app, song: song, source: Source::Playlist, full: true, removable: app.opened_owned)
                         }
                     }
+                    if app.opened_more {
+                        Row(padding_y: 8) {
+                            Spacer
+                            Progress(label: tr! { "zh-Hans" => "已加载 {done} / {total}", "en" => "Loaded {done} of {total}"; done: app.opened_loaded, total: app.opened_total })
+                            Spacer
+                        }
+                    }
                 }
             } else {
                 Column(gap: 0, padding_x: if window.compact { 8 } else { 24 }, padding_y: if window.compact { 4 } else { 12 }) {
@@ -1623,6 +1630,13 @@ pub fn playlist_page(app: enji::Client, list: enji::Playlist) -> impl View {
                     Column(gap: 2, skeleton: app.opened_loading) {
                         ForEach(items: app.opened_songs, key: index) |song| {
                             song_row(app: app, song: song, source: Source::Playlist, full: true, removable: app.opened_owned)
+                        }
+                    }
+                    if app.opened_more {
+                        Row(padding_y: 12) {
+                            Spacer
+                            Progress(label: tr! { "zh-Hans" => "已加载 {done} / {total}", "en" => "Loaded {done} of {total}"; done: app.opened_loaded, total: app.opened_total })
+                            Spacer
                         }
                     }
                 }

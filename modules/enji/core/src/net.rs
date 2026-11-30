@@ -5,6 +5,7 @@
 
 mod desktop_style;
 mod normalization;
+mod playlist;
 mod plugin_api;
 mod up_next;
 
@@ -213,6 +214,18 @@ pub enum Job {
     Artwork { token: u64, path: PathBuf },
     /// The open playlist's songs arrived.
     Opened(i64),
+    /// The open playlist was restored from disk cache while `outline()` validates it.
+    PlaylistCached { id: i64, generation: u64, entry: Box<playlist::CachedPlaylist> },
+    /// Playlist metadata from `outline()`, shown before track details arrive.
+    PlaylistOutline { id: i64, generation: u64, info: Value, total: usize },
+    /// A batch of songs for the open playlist (first screen, stream chunk, or diff).
+    PlaylistBatch(Box<PlaylistBatch>),
+    /// Cached playlist matched `trackUpdateTime`; only metadata refreshed.
+    PlaylistUnchanged { id: i64, generation: u64, info: Value, changed: i64 },
+    /// Background validation ended without replacing already-shown cached data.
+    PlaylistLoadEnded { id: i64, generation: u64 },
+    /// Cold playlist load failed before any songs could be shown.
+    PlaylistFailed { id: i64, generation: u64, message: String },
     /// Play counts changed: the lists show them again.
     Counted,
     /// Lyrics and a cover found on NetEase for a local song.
@@ -281,6 +294,9 @@ fn state_from_settings(saved: &Value) -> State {
         opened_songs: Vec::new(),
         opened_description: String::new(),
         opened_loading: false,
+        opened_more: false,
+        opened_loaded: 0,
+        opened_total: 0,
         opened_owner: String::new(),
         opened_owner_avatar: MediaSource::new(""),
         opened_meta: String::new(),
@@ -790,9 +806,33 @@ struct Worker {
     /// When the library was last shown while a scan reads.
     shown_at: Instant,
     /// The playlists opened before, by the account and the list.
-    kept: Arc<Mutex<HashMap<(i64, i64), Kept>>>,
+    kept: Arc<Mutex<HashMap<(i64, i64), playlist::CachedPlaylist>>>,
+    /// Active background task loading the open playlist, aborted on switch or close.
+    open_task: Option<JoinHandle<()>>,
+    /// Generation counter for playlist opens so late messages from aborted tasks are dropped.
+    open_generation: u64,
+    /// Playlist whose background load was interrupted before completion, reloaded if returned to.
+    open_incomplete: Option<i64>,
+    /// Playlists whose cached tracks changed locally and must diff on next open.
+    dirty_playlists: std::collections::HashSet<(i64, i64)>,
     /// Last observed `(available, status)` from `bern::web_ui`.
     web_ui_observed: (bool, bern::web_ui::Status),
+}
+
+pub struct PlaylistBatch {
+    id: i64,
+    generation: u64,
+    info: Value,
+    songs: Vec<Song>,
+    total: usize,
+    replace_all: bool,
+    first_screen: bool,
+    finished: bool,
+    presorted: bool,
+    start_order: SongOrder,
+    start_reversed: bool,
+    canonical: Option<Vec<Song>>,
+    changed: i64,
 }
 
 fn parse_web_ui_port(raw: &str) -> Result<(u16, String), String> {
@@ -998,16 +1038,6 @@ const LOG_PAGE: &str = "https://music.163.com";
 /// How soon listening reports that could not be sent are tried again.
 const REPORT_AGAIN: Duration = Duration::from_secs(300);
 
-/// A playlist as it was when last opened, shown at once when it opens
-/// again.
-#[derive(Clone)]
-struct Kept {
-    /// When NetEase says its songs last changed.
-    changed: i64,
-    info: Value,
-    songs: Vec<Song>,
-}
-
 fn now_ms() -> i64 {
     chrono::Local::now().timestamp_millis()
 }
@@ -1139,6 +1169,10 @@ pub async fn run(
         scan_again: false,
         shown_at: Instant::now(),
         kept: Default::default(),
+        open_task: None,
+        open_generation: 0,
+        open_incomplete: None,
+        dirty_playlists: Default::default(),
         web_ui_observed,
     };
     worker.load_history();
@@ -1221,6 +1255,8 @@ impl Worker {
             }
             Job::SaveCode => self.save_code(),
             Job::SignOut => {
+                self.cancel_open();
+                self.open_incomplete = None;
                 store::forget_cookie();
                 enji_kit::set_cookie(None);
                 self.leave_room();
@@ -1319,6 +1355,7 @@ impl Worker {
                 let list = self.list_of(&source);
                 if !list.is_empty() {
                     self.failures = 0;
+                    self.queue_list = if source == Source::Playlist { self.shared.read(|s| s.opened.as_ref().map_or(0, |list| list.id)) } else { 0 };
                     self.shared.update(|s| {
                         s.mode = PlayMode::Shuffle;
                         save_settings(s);
@@ -1340,10 +1377,12 @@ impl Worker {
                 self.open(list.id, Some(list));
             }
             Job::OpenAlbum(id) => {
+                self.cancel_open_for_leave();
                 self.push(Detail::Album, id);
                 self.load_album(id);
             }
             Job::OpenArtist(id) => {
+                self.cancel_open_for_leave();
                 self.push(Detail::Artist, id);
                 self.load_artist(id);
             }
@@ -1358,6 +1397,8 @@ impl Worker {
                 }
             }
             Job::Close => {
+                self.cancel_open();
+                self.open_incomplete = None;
                 self.details.clear();
                 let overlay_active = self.details.overlay_active;
                 self.shared.update(|s| {
@@ -1365,6 +1406,10 @@ impl Worker {
                     s.overlay_detail = Detail::Page;
                     s.detail_overlay = overlay_active;
                     s.opened = None;
+                    s.opened_loading = false;
+                    s.opened_more = false;
+                    s.opened_loaded = 0;
+                    s.opened_total = 0;
                     s.album = None;
                     s.artist = None;
                 });
@@ -1991,6 +2036,7 @@ impl Worker {
                 if self.uid <= 0 {
                     return self.shared.fail("登录后才能看账号");
                 }
+                self.cancel_open_for_leave();
                 self.push(Detail::Account, self.uid);
                 self.load_profile();
             }
@@ -2281,11 +2327,100 @@ impl Worker {
                     let _ = self.jobs.send(Job::Play(Source::Playlist, 0));
                 }
             }
+            Job::PlaylistCached { id, generation, entry } => {
+                if generation != self.open_generation {
+                    return;
+                }
+                let entry = *entry;
+                self.kept.lock().unwrap_or_else(|e| e.into_inner()).insert((self.uid, id), entry.clone());
+                let uid = self.uid;
+                let mut shown = false;
+                self.shared.update(|s| {
+                    if s.opened.as_ref().is_some_and(|p| p.id == id) {
+                        show_opened(s, id, &entry.info, entry.songs, uid);
+                        shown = true;
+                    }
+                });
+                if shown {
+                    let _ = self.jobs.send(Job::Opened(id));
+                }
+            }
+            Job::PlaylistOutline { id, generation, info, total } => {
+                if generation != self.open_generation {
+                    return;
+                }
+                let uid = self.uid;
+                self.shared.update(|s| {
+                    if s.opened.as_ref().is_some_and(|p| p.id == id) {
+                        show_opened_meta(s, id, &info, uid);
+                        if s.opened_loading {
+                            s.opened_total = total as i64;
+                        }
+                    }
+                });
+            }
+            Job::PlaylistBatch(batch) => self.handle_playlist_batch(*batch),
+            Job::PlaylistUnchanged { id, generation, info, changed } => {
+                if generation != self.open_generation {
+                    return;
+                }
+                self.open_task = None;
+                self.open_incomplete = None;
+                if let Some(entry) = self.kept.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&(self.uid, id)) {
+                    entry.changed = changed;
+                    entry.info = info.clone();
+                }
+                let uid = self.uid;
+                self.shared.update(|s| {
+                    if s.opened.as_ref().is_some_and(|p| p.id == id) {
+                        show_opened_meta(s, id, &info, uid);
+                        s.opened_loading = false;
+                        s.opened_more = false;
+                        s.opened_loaded = s.opened_songs.len() as i64;
+                        s.opened_total = s.opened_songs.len() as i64;
+                    }
+                });
+            }
+            Job::PlaylistLoadEnded { id, generation } => {
+                if generation != self.open_generation {
+                    return;
+                }
+                self.open_task = None;
+                self.open_incomplete = None;
+                self.shared.update(|s| {
+                    if s.opened.as_ref().is_some_and(|p| p.id == id) {
+                        s.opened_loading = false;
+                        s.opened_more = false;
+                    }
+                });
+            }
+            Job::PlaylistFailed { id, generation, message } => {
+                if generation != self.open_generation {
+                    return;
+                }
+                self.open_task = None;
+                self.open_incomplete = None;
+                self.shared.update(|s| {
+                    if s.opened.as_ref().is_some_and(|p| p.id == id) {
+                        s.opened_loading = false;
+                        s.opened_more = false;
+                    }
+                });
+                self.shared.fail(format!("歌单加载失败：{message}"));
+            }
             Job::SetNetease(on) => {
+                if !on {
+                    self.cancel_open();
+                    self.open_incomplete = None;
+                }
                 self.shared.update(|s| {
                     s.netease = on;
                     if !on {
                         s.opened = None;
+                        s.opened_loading = false;
+                        s.opened_more = false;
+                        s.opened_loaded = 0;
+                        s.opened_total = 0;
                     }
                     save_settings(s);
                 });
@@ -3280,20 +3415,29 @@ impl Worker {
 
     /// Publish both detail layers and load the active top entry again when
     /// what it shows was replaced by another of its kind.
-    fn sync_details(&self) {
+    fn sync_details(&mut self) {
         let base = self.details.base_detail();
         let overlay = self.details.overlay_detail();
         let overlay_active = self.details.overlay_active;
         let Some((kind, id)) = self.details.active_top() else {
+            self.cancel_open();
+            self.open_incomplete = None;
             return self.shared.update(|s| {
                 s.detail = Detail::Page;
                 s.overlay_detail = Detail::Page;
                 s.detail_overlay = overlay_active;
                 s.opened = None;
+                s.opened_loading = false;
+                s.opened_more = false;
+                s.opened_loaded = 0;
+                s.opened_total = 0;
                 s.album = None;
                 s.artist = None;
             });
         };
+        if kind != Detail::Playlist {
+            self.cancel_open_for_leave();
+        }
         let shown = self.shared.read(|s| match kind {
             Detail::Playlist => s.opened.as_ref().map(|list| list.id),
             Detail::Album => s.album.as_ref().map(|album| album.id),
@@ -3306,7 +3450,8 @@ impl Worker {
             s.overlay_detail = overlay;
             s.detail_overlay = overlay_active;
         });
-        if shown != Some(id) {
+        let reload_playlist = kind == Detail::Playlist && self.open_incomplete == Some(id);
+        if shown != Some(id) || reload_playlist {
             match kind {
                 Detail::Playlist => self.open(id, None),
                 Detail::Album => self.load_album(id),
@@ -3449,10 +3594,10 @@ impl Worker {
     // MARK: Playlists of the account
 
     /// Add the song being chosen for to the playlist `id`.
-    fn add_to_playlist(&self, id: i64) {
+    fn add_to_playlist(&mut self, id: i64) {
         let Some(song) = self.shared.read(|s| s.adding.clone()) else { return };
-        self.forget(id);
-        let name =self.shared.read(|s| s.mine.iter().find(|list| list.id == id).map(|list| list.name.clone()).unwrap_or_default());
+        self.mark_playlist_dirty(id);
+        let name = self.shared.read(|s| s.mine.iter().find(|list| list.id == id).map(|list| list.name.clone()).unwrap_or_default());
         self.shared.update(|s| s.adding = None);
         let (client, shared, jobs) = (enji_kit::client(), self.shared.clone(), self.jobs.clone());
         tokio::spawn(async move {
@@ -3469,23 +3614,33 @@ impl Worker {
     }
 
     /// Take the song at `index` out of the open playlist, the account's own.
-    fn remove_from_playlist(&self, index: usize) {
+    fn remove_from_playlist(&mut self, index: usize) {
         let found = self.shared.read(|s| {
             let list = s.opened.as_ref().filter(|_| s.opened_owned)?;
             Some((list.id, s.opened_songs.get(index)?.clone()))
         });
         let Some((id, song)) = found else { return };
-        self.forget(id);
-        let (client, shared) = (enji_kit::client(), self.shared.clone());
+        self.mark_playlist_dirty(id);
+        let (client, shared, kept, uid) = (enji_kit::client(), self.shared.clone(), self.kept.clone(), self.uid);
         tokio::spawn(async move {
             let query = Query::new().param("op", "del").param("pid", &param(id)).param("tracks", &param(song.id));
             match client.playlist_tracks(&query).await {
-                Ok(r) if r.body["code"].as_i64().or(r.body["body"]["code"].as_i64()) == Some(200) => shared.update(|s| {
-                    if s.opened.as_ref().is_some_and(|list| list.id == id) {
-                        let kept = s.opened_songs.iter().filter(|one| one.id != song.id).cloned();
-                        s.opened_songs = renumbered(kept.collect::<Vec<_>>());
+                Ok(r) if r.body["code"].as_i64().or(r.body["body"]["code"].as_i64()) == Some(200) => {
+                    if let Some(entry) = kept.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&(uid, id)) {
+                        entry.songs.retain(|one| one.id != song.id);
+                        entry.changed = 0;
                     }
-                }),
+                    shared.update(|s| {
+                        if s.opened.as_ref().is_some_and(|list| list.id == id) {
+                            let kept = s.opened_songs.iter().filter(|one| one.id != song.id).cloned();
+                            s.opened_songs = renumbered(kept.collect::<Vec<_>>());
+                            s.opened_loaded = s.opened_songs.len() as i64;
+                            if !s.opened_more {
+                                s.opened_total = s.opened_songs.len() as i64;
+                            }
+                        }
+                    });
+                }
                 Ok(r) => shared.fail(refusal(&r.body, "没能从歌单中删除")),
                 Err(e) => shared.fail(format!("没能从歌单中删除：{e}")),
             }
@@ -3511,18 +3666,29 @@ impl Worker {
     }
 
     /// Delete the playlist that was asked about.
-    fn delete_playlist(&self) {
+    fn delete_playlist(&mut self) {
         let Some(list) = self.shared.read(|s| s.deleting.clone()) else { return };
         self.shared.update(|s| s.deleting = None);
-        let (client, shared) = (enji_kit::client(), self.shared.clone());
+        if self.shared.read(|s| s.opened.as_ref().is_some_and(|one| one.id == list.id)) {
+            self.cancel_open();
+            self.open_incomplete = None;
+        }
+        let (client, shared, kept, uid) = (enji_kit::client(), self.shared.clone(), self.kept.clone(), self.uid);
         tokio::spawn(async move {
             match client.playlist_delete(&Query::new().param("id", &param(list.id))).await {
                 Ok(r) if r.body["code"].as_i64() == Some(200) => {
+                    kept.lock().unwrap_or_else(|e| e.into_inner()).remove(&(uid, list.id));
+                    let list_id = list.id;
+                    tokio::task::spawn_blocking(move || playlist::remove_cache(uid, list_id));
                     shared.update(|s| {
                         s.mine.retain(|one| one.id != list.id);
                         sort_playlists(s);
                         if s.opened.as_ref().is_some_and(|one| one.id == list.id) {
                             s.opened = None;
+                            s.opened_loading = false;
+                            s.opened_more = false;
+                            s.opened_loaded = 0;
+                            s.opened_total = 0;
                         }
                     });
                     shared.tell(format!("已删除歌单「{}」", list.name));
@@ -3570,14 +3736,47 @@ impl Worker {
         });
     }
 
-    /// Open the playlist `id`, as it was when last opened or with what is
-    /// `known` of it, until it arrives.
-    fn open(&self, id: i64, known: Option<Playlist>) {
+    fn cancel_open(&mut self) {
+        self.open_generation = self.open_generation.wrapping_add(1);
+        if let Some(task) = self.open_task.take() {
+            task.abort();
+        }
+    }
+
+    fn cancel_open_for_leave(&mut self) {
+        if self.open_task.is_some() {
+            self.cancel_open();
+            self.open_incomplete = self.shared.read(|s| s.opened.as_ref().map(|p| p.id));
+            self.shared.update(|s| {
+                s.opened_loading = false;
+                s.opened_more = false;
+            });
+        }
+    }
+
+    /// Mark cached playlist `id` as stale so the next open runs an incremental
+    /// `trackIds` diff instead of discarding all cached tracks.
+    fn mark_playlist_dirty(&mut self, id: i64) {
+        if let Some(entry) = self.kept.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&(self.uid, id)) {
+            entry.changed = 0;
+        }
+        self.dirty_playlists.insert((self.uid, id));
+    }
+
+    /// Open the playlist `id`, restoring memory/disk cache immediately when
+    /// available, otherwise showing metadata + the first screen first and
+    /// streaming the remaining tracks concurrently in the background.
+    fn open(&mut self, id: i64, known: Option<Playlist>) {
+        self.cancel_open();
+        let generation = self.open_generation;
+        self.open_incomplete = Some(id);
         let client = enji_kit::client();
-        let (shared, kept) = (self.shared.clone(), self.kept.clone());
         let (jobs, uid) = (self.jobs.clone(), self.uid);
-        let before = kept.lock().unwrap_or_else(|e| e.into_inner()).get(&(uid, id)).cloned();
-        shared.update(|s| {
+        let before_mem = self.kept.lock().unwrap_or_else(|e| e.into_inner()).get(&(uid, id)).cloned();
+        let is_dirty = self.dirty_playlists.remove(&(uid, id));
+        let (start_order, start_reversed) = self.shared.read(|s| (s.order.clone(), s.order_reversed));
+
+        self.shared.update(|s| {
             let known = known.or_else(|| s.mine.iter().find(|p| p.id == id).cloned());
             s.opened = Some(known.unwrap_or(Playlist {
                 id,
@@ -3594,50 +3793,354 @@ impl Worker {
             s.opened_owner_avatar = MediaSource::new("");
             s.opened_meta.clear();
             s.opened_loading = true;
-            if let Some(before) = &before {
+            s.opened_more = false;
+            s.opened_loaded = 0;
+            s.opened_total = 0;
+            if let Some(before) = &before_mem {
                 show_opened(s, id, &before.info, before.songs.clone(), uid);
             }
         });
-        if before.is_some() {
+        if before_mem.is_some() {
             let _ = jobs.send(Job::Opened(id));
         }
-        tokio::spawn(async move {
-            let still_open = |s: &State| s.opened.as_ref().is_some_and(|p| p.id == id);
-            let fresh = match outline(&client, id).await {
-                Ok(info) => {
-                    let changed = info["trackUpdateTime"].as_i64().unwrap_or(0);
-                    match before.as_ref().filter(|before| changed != 0 && before.changed == changed) {
-                        Some(before) => Ok(Kept { changed, info, songs: before.songs.clone() }),
-                        None => songs_in(&client, &info).await.map(|songs| Kept { changed, info, songs }),
+
+        self.open_task = Some(tokio::spawn(async move {
+            let (before, had_cached) = match before_mem {
+                Some(entry) => (Some(entry), true),
+                None => match tokio::task::spawn_blocking(move || playlist::load_cache(uid, id)).await.ok().flatten() {
+                    Some(disk) => {
+                        let _ = jobs.send(Job::PlaylistCached { id, generation, entry: Box::new(disk.clone()) });
+                        (Some(disk), true)
                     }
-                }
-                Err(e) => Err(e),
+                    None => (None, false),
+                },
             };
-            match fresh {
-                Ok(fresh) => {
-                    shared.update(|s| {
-                        if still_open(s) {
-                            show_opened(s, id, &fresh.info, fresh.songs.clone(), uid);
-                        }
-                    });
-                    kept.lock().unwrap_or_else(|e| e.into_inner()).insert((uid, id), fresh);
-                    if before.is_none() {
-                        let _ = jobs.send(Job::Opened(id));
+
+            let info = match playlist::fetch_outline(&client, id).await {
+                Ok(info) => info,
+                Err(message) => {
+                    if had_cached {
+                        let _ = jobs.send(Job::PlaylistLoadEnded { id, generation });
+                    } else {
+                        let _ = jobs.send(Job::PlaylistFailed { id, generation, message });
+                    }
+                    return;
+                }
+            };
+
+            let changed = info["trackUpdateTime"].as_i64().unwrap_or(0);
+            let tracks = playlist::parse_track_ids(&info);
+            let slim = playlist::slim_info(&info);
+            let _ = jobs.send(Job::PlaylistOutline { id, generation, info: slim.clone(), total: tracks.len() });
+
+            // Cache hit with matching `trackUpdateTime`: zero extra song_detail requests.
+            if let Some(cached) = &before
+                && !is_dirty
+                && changed != 0
+                && cached.changed == changed
+                && cached.songs.len() == tracks.len()
+            {
+                let _ = jobs.send(Job::PlaylistUnchanged { id, generation, info: slim, changed });
+                return;
+            }
+
+            // Cache hit with track updates: reuse cached songs and fetch only the diff.
+            if let Some(cached) = &before
+                && !cached.songs.is_empty()
+                && !tracks.is_empty()
+            {
+                let mut pool: HashMap<i64, Song> = cached.songs.iter().map(|song| (song.id, song.clone())).collect();
+                let missing: Vec<playlist::TrackEntry> = tracks.iter().copied().filter(|entry| !pool.contains_key(&entry.id)).collect();
+                let (fetched, all_ok) = playlist::fetch_missing_map(&client, &missing).await;
+                pool.extend(fetched);
+                let canonical = playlist::assemble_diff(&tracks, &pool);
+                let _ = jobs.send(Job::PlaylistBatch(Box::new(PlaylistBatch {
+                    id,
+                    generation,
+                    info: slim,
+                    songs: canonical.clone(),
+                    total: tracks.len(),
+                    replace_all: true,
+                    first_screen: false,
+                    finished: true,
+                    presorted: false,
+                    start_order,
+                    start_reversed,
+                    canonical: all_ok.then_some(canonical),
+                    changed,
+                })));
+                return;
+            }
+
+            if tracks.is_empty() {
+                let _ = jobs.send(Job::PlaylistBatch(Box::new(PlaylistBatch {
+                    id,
+                    generation,
+                    info: slim,
+                    songs: Vec::new(),
+                    total: 0,
+                    replace_all: true,
+                    first_screen: !had_cached,
+                    finished: true,
+                    presorted: true,
+                    start_order,
+                    start_reversed,
+                    canonical: Some(Vec::new()),
+                    changed,
+                })));
+                return;
+            }
+
+            // Cold load: pre-sort when possible, fetch the first screen immediately,
+            // then stream the rest through a sliding-window concurrent pool.
+            let (planned, presorted) = playlist::plan_tracks(&tracks, &start_order, start_reversed);
+            let total = planned.len();
+            let first_len = total.min(playlist::FIRST_SCREEN);
+            let first_slice = &planned[..first_len];
+            let rest_slice = &planned[first_len..];
+
+            let first_songs = match playlist::fetch_batch(&client, first_slice).await {
+                Ok(songs) => songs,
+                Err(message) => {
+                    if had_cached {
+                        let _ = jobs.send(Job::PlaylistLoadEnded { id, generation });
+                    } else {
+                        let _ = jobs.send(Job::PlaylistFailed { id, generation, message });
+                    }
+                    return;
+                }
+            };
+
+            if rest_slice.is_empty() {
+                let mut canonical = first_songs.clone();
+                canonical.sort_by_key(|song| song.place);
+                let canonical = renumbered(canonical);
+                let _ = jobs.send(Job::PlaylistBatch(Box::new(PlaylistBatch {
+                    id,
+                    generation,
+                    info: slim,
+                    songs: first_songs,
+                    total,
+                    replace_all: true,
+                    first_screen: !had_cached,
+                    finished: true,
+                    presorted,
+                    start_order,
+                    start_reversed,
+                    canonical: Some(canonical),
+                    changed,
+                })));
+                return;
+            }
+
+            let mut all_loaded = first_songs.clone();
+            let _ = jobs.send(Job::PlaylistBatch(Box::new(PlaylistBatch {
+                id,
+                generation,
+                info: slim.clone(),
+                songs: first_songs,
+                total,
+                replace_all: true,
+                first_screen: !had_cached,
+                finished: false,
+                presorted,
+                start_order: start_order.clone(),
+                start_reversed,
+                canonical: None,
+                changed,
+            })));
+
+            let chunks: Vec<Vec<playlist::TrackEntry>> = rest_slice.chunks(playlist::PAGE).map(|chunk| chunk.to_vec()).collect();
+            let num_chunks = chunks.len();
+            let mut slots: Vec<Option<Vec<Song>>> = vec![None; num_chunks];
+            let mut next_spawn = 0usize;
+            let mut next_commit = 0usize;
+            let mut pending_emit: Vec<Song> = Vec::new();
+            let mut any_failed = false;
+            let mut set: tokio::task::JoinSet<(usize, Option<Vec<Song>>)> = tokio::task::JoinSet::new();
+
+            while next_spawn < num_chunks && set.len() < playlist::CONCURRENCY {
+                let idx = next_spawn;
+                let chunk = chunks[idx].clone();
+                let client = client.clone();
+                next_spawn += 1;
+                set.spawn(async move { (idx, playlist::fetch_batch(&client, &chunk).await.ok()) });
+            }
+
+            while let Some(joined) = set.join_next().await {
+                match joined {
+                    Ok((idx, Some(batch))) => slots[idx] = Some(batch),
+                    Ok((idx, None)) => {
+                        any_failed = true;
+                        slots[idx] = Some(Vec::new());
+                    }
+                    Err(_) => {
+                        any_failed = true;
                     }
                 }
-                // What it was last time stays.
-                Err(_) if before.is_some() => {}
-                Err(e) => {
-                    shared.update(|s| s.opened_loading = false);
-                    shared.fail(format!("歌单加载失败：{e}"));
+                if next_spawn < num_chunks {
+                    let idx = next_spawn;
+                    let chunk = chunks[idx].clone();
+                    let client = client.clone();
+                    next_spawn += 1;
+                    set.spawn(async move { (idx, playlist::fetch_batch(&client, &chunk).await.ok()) });
+                }
+                while next_commit < num_chunks && slots[next_commit].is_some() {
+                    let mut ready = slots[next_commit].take().unwrap_or_default();
+                    all_loaded.extend(ready.iter().cloned());
+                    pending_emit.append(&mut ready);
+                    next_commit += 1;
+                }
+                if next_commit < num_chunks && pending_emit.len() >= playlist::PAGE {
+                    let _ = jobs.send(Job::PlaylistBatch(Box::new(PlaylistBatch {
+                        id,
+                        generation,
+                        info: slim.clone(),
+                        songs: std::mem::take(&mut pending_emit),
+                        total,
+                        replace_all: false,
+                        first_screen: false,
+                        finished: false,
+                        presorted,
+                        start_order: start_order.clone(),
+                        start_reversed,
+                        canonical: None,
+                        changed,
+                    })));
                 }
             }
-        });
+
+            while next_commit < num_chunks {
+                if let Some(mut ready) = slots[next_commit].take() {
+                    all_loaded.extend(ready.iter().cloned());
+                    pending_emit.append(&mut ready);
+                }
+                next_commit += 1;
+            }
+
+            let canonical = (!any_failed).then(|| {
+                all_loaded.sort_by_key(|song| song.place);
+                renumbered(all_loaded)
+            });
+            let _ = jobs.send(Job::PlaylistBatch(Box::new(PlaylistBatch {
+                id,
+                generation,
+                info: slim,
+                songs: pending_emit,
+                total,
+                replace_all: false,
+                first_screen: false,
+                finished: true,
+                presorted,
+                start_order,
+                start_reversed,
+                canonical,
+                changed,
+            })));
+        }));
     }
 
-    /// Open the playlist `id` afresh the next time, after its songs changed.
-    fn forget(&self, id: i64) {
-        self.kept.lock().unwrap_or_else(|e| e.into_inner()).remove(&(self.uid, id));
+    fn handle_playlist_batch(&mut self, batch: PlaylistBatch) {
+        if batch.generation != self.open_generation {
+            return;
+        }
+        if batch.finished {
+            self.open_task = None;
+            self.open_incomplete = None;
+            if let Some(canonical) = batch.canonical {
+                let entry = playlist::CachedPlaylist {
+                    changed: batch.changed,
+                    info: batch.info.clone(),
+                    songs: canonical,
+                };
+                self.kept.lock().unwrap_or_else(|e| e.into_inner()).insert((self.uid, batch.id), entry.clone());
+                self.dirty_playlists.remove(&(self.uid, batch.id));
+                let (uid, id) = (self.uid, batch.id);
+                tokio::task::spawn_blocking(move || playlist::save_cache(uid, id, &entry));
+            }
+        }
+        let still_open = self.shared.read(|s| s.opened.as_ref().is_some_and(|p| p.id == batch.id));
+        if !still_open {
+            return;
+        }
+        let added_for_queue = (!batch.first_screen && self.queue_list == batch.id).then(|| batch.songs.clone());
+        let uid = self.uid;
+        self.shared.update(|s| {
+            show_opened_meta(s, batch.id, &batch.info, uid);
+            let same_order = s.order == batch.start_order && s.order_reversed == batch.start_reversed;
+            if batch.replace_all {
+                let mut songs = batch.songs;
+                if batch.finished {
+                    if !(batch.presorted && same_order) {
+                        arrange(&mut songs, &s.order, s.order_reversed);
+                    } else {
+                        number_songs(&mut songs, 0);
+                    }
+                } else if !same_order && matches!(s.order, SongOrder::Default | SongOrder::Added | SongOrder::Plays) {
+                    arrange(&mut songs, &s.order, s.order_reversed);
+                } else {
+                    number_songs(&mut songs, 0);
+                }
+                s.opened_songs = songs;
+            } else {
+                let start = s.opened_songs.len();
+                s.opened_songs.extend(batch.songs);
+                if batch.finished && !(batch.presorted && same_order) {
+                    let order = s.order.clone();
+                    let reversed = s.order_reversed;
+                    arrange(&mut s.opened_songs, &order, reversed);
+                } else {
+                    number_songs(&mut s.opened_songs[start..], start);
+                }
+            }
+            s.opened_loading = false;
+            s.opened_loaded = s.opened_songs.len() as i64;
+            s.opened_total = if batch.finished {
+                s.opened_songs.len() as i64
+            } else {
+                batch.total.max(s.opened_songs.len()) as i64
+            };
+            s.opened_more = !batch.finished;
+        });
+        if batch.first_screen {
+            let _ = self.jobs.send(Job::Opened(batch.id));
+        }
+        if let Some(more) = added_for_queue {
+            self.sync_playlist_queue(batch.id, more, batch.finished);
+        }
+    }
+
+    /// Append newly streamed songs from the open playlist to the active queue
+    /// when playback was started from that playlist before all batches finished.
+    fn sync_playlist_queue(&mut self, id: i64, songs: Vec<Song>, finished: bool) {
+        if self.in_fm() || self.room.is_some() {
+            return;
+        }
+        if self.in_heart_mode() {
+            if let Some((saved_queue, saved_list)) = &mut self.before_heart
+                && *saved_list == id
+            {
+                let existing: std::collections::HashSet<i64> = saved_queue.iter().map(|s| s.id).collect();
+                saved_queue.extend(songs.into_iter().filter(|s| !existing.contains(&s.id)));
+            }
+            return;
+        }
+        if self.queue_list != id || self.queue.is_empty() {
+            return;
+        }
+        let existing: std::collections::HashSet<i64> = self.queue.iter().map(|s| s.id).collect();
+        let old_len = self.queue.len();
+        self.queue.extend(songs.into_iter().filter(|s| !existing.contains(&s.id)));
+        let new_len = self.queue.len();
+        if new_len > old_len {
+            if self.shuffling() {
+                self.shuffle.extend_after(old_len, new_len, self.at, self.play_next_count);
+            }
+            self.publish_queue();
+        }
+        if finished {
+            self.resume.update(&self.queue, self.at, self.position, self.play_next_count);
+        }
     }
 
     // MARK: Account
@@ -5241,17 +5744,6 @@ fn shown_lines(lines: &[lyrics::Line]) -> Vec<LyricLine> {
         .collect()
 }
 
-/// `songs` numbered as a list of their own.
-/// The account's playlists apart: the songs it likes, the lists it made and
-/// those it saved from others.
-/// The playlist `id` and the ids of its songs. `playlist_detail` sends the
-/// first thousand songs too, which take most of its time.
-async fn outline(client: &ApiClient, id: i64) -> Result<Value, NcmError> {
-    let option = RequestOption { crypto: CryptoType::Eapi, ..Default::default() };
-    let r = client.request("/api/v6/playlist/detail", json!({ "id": param(id), "n": 0, "s": 8 }), option).await?;
-    Ok(r.body["playlist"].clone())
-}
-
 /// The first year NetEase keeps a report of at this address.
 const FIRST_REPORT: i32 = 2023;
 
@@ -5447,70 +5939,37 @@ async fn songs_of(client: &ApiClient, ids: &[i64]) -> Vec<Song> {
     renumbered(ids.iter().filter_map(|id| found.remove(id)))
 }
 
-/// The songs of the playlist `info`, in its order, with when each went in.
-async fn songs_in(client: &ApiClient, info: &Value) -> Result<Vec<Song>, NcmError> {
-    // A page of 250 comes back in half the time of a thousand, and a few
-    // go at once.
-    const PAGE: usize = 250;
-    const AT_ONCE: usize = 6;
-    let listed: Vec<(i64, i64)> = info["trackIds"]
-        .as_array()
-        .map(|ids| ids.iter().filter_map(|one| Some((one["id"].as_i64()?, one["at"].as_i64().unwrap_or(0)))).collect())
-        .unwrap_or_default();
-    let ids: Vec<i64> = listed.iter().map(|(id, _)| *id).collect();
-    let mut found = HashMap::new();
-    let mut privileges = HashMap::new();
-    let mut failure = None;
-    for pages in ids.chunks(PAGE * AT_ONCE) {
-        let asked: Vec<_> = pages
-            .chunks(PAGE)
-            .map(|page| {
-                let ids = page.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
-                let client = client.clone();
-                tokio::spawn(async move { client.song_detail(&Query::new().param("ids", &ids)).await })
-            })
-            .collect();
-        for answer in asked {
-            match answer.await {
-                Ok(Ok(r)) => {
-                    for (into, key) in [(&mut found, "songs"), (&mut privileges, "privileges")] {
-                        for one in r.body[key].as_array().into_iter().flatten() {
-                            if let Some(id) = one["id"].as_i64() {
-                                into.insert(id, one.clone());
-                            }
-                        }
-                    }
-                }
-                Ok(Err(e)) => failure = Some(e),
-                Err(_) => {}
-            }
-        }
-    }
-    if let Some(e) = failure.filter(|_| found.is_empty()) {
-        return Err(e);
-    }
-    let songs = listed
-        .iter()
-        .filter_map(|(id, at)| Some((found.get(id)?, privileges.get(id), *at)))
-        .enumerate()
-        .map(|(i, (one, privilege, at))| Song { added: at, ..convert::song(one, i, privilege) })
-        .collect();
-    Ok(songs)
-}
-
-/// The open playlist `id` showing `info` and its `songs`.
-fn show_opened(s: &mut State, id: i64, info: &Value, mut songs: Vec<Song>, uid: i64) {
+/// The header metadata of the open playlist `id`.
+fn show_opened_meta(s: &mut State, id: i64, info: &Value, uid: i64) {
     s.opened = Some(convert::playlist(info));
     s.opened_description = info["description"].as_str().unwrap_or("").trim().to_string();
     s.opened_owner = info["creator"]["nickname"].as_str().unwrap_or("").to_string();
     s.opened_owner_avatar = convert::cover(info["creator"]["avatarUrl"].as_str().unwrap_or(""), 64);
     s.opened_meta = convert::playlist_meta(info);
     s.opened_owned = uid != 0 && info["creator"]["userId"].as_i64() == Some(uid);
+    s.opened_is_default = s.default_playlist == id;
+}
+
+/// Number `songs` sequentially starting at `start` (`index` from `start`, `rank` from `start + 1`).
+fn number_songs(songs: &mut [Song], start: usize) {
+    for (offset, song) in songs.iter_mut().enumerate() {
+        let index = (start + offset) as i64;
+        song.index = index;
+        song.rank = index + 1;
+    }
+}
+
+/// The open playlist `id` showing `info` and its `songs`.
+fn show_opened(s: &mut State, id: i64, info: &Value, mut songs: Vec<Song>, uid: i64) {
+    show_opened_meta(s, id, info, uid);
     enji_kit::dress_all(&mut songs);
     arrange(&mut songs, &s.order, s.order_reversed);
+    let len = songs.len() as i64;
     s.opened_songs = songs;
-    s.opened_is_default = s.default_playlist == id;
     s.opened_loading = false;
+    s.opened_more = false;
+    s.opened_loaded = len;
+    s.opened_total = len;
 }
 
 /// Publish the successful file before a library scan can finish.
