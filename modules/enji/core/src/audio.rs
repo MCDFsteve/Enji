@@ -6,6 +6,8 @@
 pub(crate) mod loudness;
 
 use crate::beats::{Beat, Beats};
+#[cfg(target_os = "android")]
+use crate::android_audio;
 #[cfg(target_os = "ios")]
 use crate::ios_audio::Output;
 #[cfg(target_os = "tvos")]
@@ -74,7 +76,7 @@ pub fn levels() -> (f32, f32) {
 }
 
 /// The system's audio output, as rodio plays through it.
-#[cfg(not(any(target_os = "ios", target_os = "tvos", target_os = "watchos")))]
+#[cfg(not(any(target_os = "android", target_os = "ios", target_os = "tvos", target_os = "watchos")))]
 struct Shared {
     _stream: rodio::OutputStream,
     handle: rodio::OutputStreamHandle,
@@ -84,6 +86,9 @@ struct Shared {
 /// output, which would keep it mixing.
 #[cfg(not(any(target_os = "ios", target_os = "tvos", target_os = "watchos")))]
 struct Output {
+    #[cfg(target_os = "android")]
+    shared: Option<android_audio::Shared>,
+    #[cfg(not(target_os = "android"))]
     shared: Option<Shared>,
     /// A USB DAC is to be used alone.
     #[cfg(target_os = "android")]
@@ -110,7 +115,10 @@ impl Output {
         output.share()?;
         Ok(output)
     }
+}
 
+#[cfg(not(any(target_os = "android", target_os = "ios", target_os = "tvos", target_os = "watchos")))]
+impl Output {
     /// The shared output, opened if it is not.
     fn share(&mut self) -> Result<&rodio::OutputStreamHandle, String> {
         if self.shared.is_none() {
@@ -120,14 +128,8 @@ impl Output {
         Ok(&self.shared.as_ref().expect("opened above").handle)
     }
 
-    /// A sink for a song of `rate`: on the DAC if it can take that rate.
-    fn sink(&mut self, rate: u32) -> Result<Sink, String> {
-        #[cfg(target_os = "android")]
-        if let Some(sink) = self.exclusive_sink(rate) {
-            return Ok(sink);
-        }
-        #[cfg(not(target_os = "android"))]
-        let _ = rate;
+    /// A sink for a song of `rate`.
+    fn sink(&mut self, _rate: u32) -> Result<Sink, String> {
         Sink::try_new(self.share()?).map_err(|e| e.to_string())
     }
 }
@@ -154,6 +156,22 @@ impl Output {
 
 #[cfg(target_os = "android")]
 impl Output {
+    /// The shared output, opened if it is not.
+    fn share(&mut self) -> Result<&android_audio::Shared, String> {
+        if self.shared.is_none() {
+            self.shared = Some(android_audio::Shared::open()?);
+        }
+        Ok(self.shared.as_ref().expect("opened above"))
+    }
+
+    /// A sink for a song of `rate`: on the DAC if it can take that rate.
+    fn sink(&mut self, rate: u32) -> Result<Sink, String> {
+        if let Some(sink) = self.exclusive_sink(rate) {
+            return Ok(sink);
+        }
+        Ok(self.share()?.sink())
+    }
+
     fn exclusive_sink(&mut self, rate: u32) -> Option<Sink> {
         if self.exclusive.as_ref().is_some_and(|open| open.lost() || open.rate() != rate) {
             self.exclusive = None;
@@ -196,14 +214,20 @@ impl Output {
 
     fn rest(&self) {
         self.exclusive.iter().for_each(Exclusive::rest);
+        self.shared.iter().for_each(android_audio::Shared::rest);
     }
 
     fn wake(&self) -> bool {
-        self.exclusive.iter().for_each(Exclusive::wake);
-        true
+        if let Some(exclusive) = &self.exclusive {
+            exclusive.wake();
+            return true;
+        }
+        self.shared.as_ref().is_none_or(android_audio::Shared::wake)
     }
 
-    fn mute(&self, _: bool) {}
+    fn mute(&self, on: bool) {
+        self.shared.iter().for_each(|shared| shared.mute(on));
+    }
 
     fn report(&self, status: &mut Status, playing: bool) {
         status.usb_plugged = self.usb.is_some();
@@ -682,11 +706,19 @@ fn moved_on(output: &mut Output, old: Sink, stream: &Stream, volume: f32, gain_d
     drop(old);
     let sink = start(output, stream, volume, gain_db)?;
     sink.pause();
-    let _ = sink.try_seek(at);
     if paused {
-        output.rest();
-    } else {
-        sink.play();
+        output.mute(true);
+    }
+    if output.wake() {
+        let _ = sink.try_seek(at);
+        if paused {
+            output.rest();
+        } else {
+            sink.play();
+        }
+    }
+    if paused {
+        output.mute(false);
     }
     Ok(sink)
 }

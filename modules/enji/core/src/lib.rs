@@ -17,6 +17,9 @@ mod resume;
 mod shuffle;
 mod store;
 mod together;
+#[cfg(any(target_os = "android", test))]
+#[cfg_attr(test, allow(dead_code))]
+mod android_audio;
 #[cfg(target_os = "ios")]
 mod ios_audio;
 #[cfg(target_os = "tvos")]
