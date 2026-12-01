@@ -1441,7 +1441,7 @@ fn apply_backdrop(hwnd: HWND, dark: bool, blur: bool) {
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_WINDOW_CORNER_PREFERENCE,
-            (&corner as *const _).cast::<c_void>(),
+            (&raw const corner).cast::<c_void>(),
             size_of_val(&corner) as u32,
         );
     }
@@ -1451,7 +1451,7 @@ fn apply_backdrop(hwnd: HWND, dark: bool, blur: bool) {
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_USE_IMMERSIVE_DARK_MODE,
-            (&dark_mode as *const _).cast::<c_void>(),
+            (&raw const dark_mode).cast::<c_void>(),
             size_of_val(&dark_mode) as u32,
         );
     }
@@ -1465,7 +1465,7 @@ fn apply_backdrop(hwnd: HWND, dark: bool, blur: bool) {
         DwmSetWindowAttribute(
             hwnd,
             DWMWA_SYSTEMBACKDROP_TYPE,
-            (&backdrop as *const _).cast::<c_void>(),
+            (&raw const backdrop).cast::<c_void>(),
             size_of_val(&backdrop) as u32,
         )
     };
