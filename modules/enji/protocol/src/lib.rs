@@ -245,6 +245,16 @@ pub mod enji {
         Dark,
     }
 
+    #[value]
+    pub enum MiniWindowTheme {
+        #[label(tr! { "zh-Hans" => "跟随外观", "en" => "Follow App" })]
+        Follow,
+        #[label(tr! { "zh-Hans" => "浅色", "en" => "Light" })]
+        Light,
+        #[label(tr! { "zh-Hans" => "深色", "en" => "Dark" })]
+        Dark,
+    }
+
     /// Whether visual effects and lyric animations run in low performance mode:
     /// `Auto` follows `window.low_ram`, while `Off` and `On` override it.
     #[value]
@@ -902,6 +912,14 @@ pub mod enji {
         pub desktop_lyrics_supported: bool,
         pub desktop_style_supported: bool,
         pub desktop_style: DesktopLyricStyle,
+        /// The compact always-on-top mini player window is shown.
+        pub mini_window: bool,
+        /// This system supports the compact always-on-top mini player window.
+        pub mini_window_supported: bool,
+        /// Use frosted glass (Acrylic) background on the mini player window.
+        pub mini_window_blur: bool,
+        /// Light/dark color theme of the mini player window (or follow app appearance).
+        pub mini_window_theme: MiniWindowTheme,
         /// Show "Proudly built with Bern" below the app version.
         pub bern_credit: bool,
         pub bern_link_supported: bool,
@@ -1131,6 +1149,11 @@ pub mod enji {
         fn set_desktop_lyric_value(&mut self, field: DesktopLyricValue, value: f64) -> Result<(), CommandError>;
         fn set_desktop_lyric_color(&mut self, primary: bool, rgb: i64) -> Result<(), CommandError>;
         fn set_desktop_lyric_effect(&mut self, effect: DesktopLyricEffect) -> Result<(), CommandError>;
+        fn set_mini_window(&mut self, shown: bool) -> Result<(), CommandError>;
+        fn toggle_mini_window(&mut self) -> Result<(), CommandError>;
+        fn set_mini_window_blur(&mut self, enabled: bool) -> Result<(), CommandError>;
+        fn set_mini_window_theme(&mut self, theme: MiniWindowTheme) -> Result<(), CommandError>;
+        fn restore_from_mini(&mut self) -> Result<(), CommandError>;
         fn set_bern_credit(&mut self, on: bool) -> Result<(), CommandError>;
         fn open_bern_homepage(&mut self) -> Result<(), CommandError>;
         fn set_speaker_lyrics(&mut self, shown: bool) -> Result<(), CommandError>;

@@ -28,6 +28,7 @@ pub enum SettingsRoute {
     DesktopLyrics,
     LocalMusic,
     Appearance,
+    MiniWindow,
     Features,
     Plugins,
     WebUi,
@@ -2205,6 +2206,9 @@ pub fn player_bar(app: enji::Client, #[session] draft: MainDraft) -> impl View {
                     }
                 }
             }
+            if app.mini_window_supported {
+                IconButton(id: bar_mini, icon: "pip.enter", font_size: 16, prominence: plain, label: tr! { "zh-Hans" => "Mini 窗口", "en" => "Mini Window" }) => app.toggle_mini_window()
+            }
         }
     }
 }
@@ -4013,6 +4017,19 @@ pub fn settings_page(app: enji::Client, #[session] draft: MainDraft) -> impl Vie
                                         Text(content: tr! { "zh-Hans" => "外观与语言", "en" => "Appearance & Language" })
                                     }
                                 }
+                                if app.mini_window_supported {
+                                    Column(padding_x: 16) { Divider }
+                                    NavLink(id: settings_mini_window, route: SettingsRoute::MiniWindow) {
+                                        Row(gap: 12, align: center) {
+                                            Column(width: 22, align: center) {
+                                                Stack(variant: quiet) {
+                                                    Label(title: tr! { "zh-Hans" => "Mini 窗口", "en" => "Mini Window" }, icon: "pip.enter", display: icon, font_size: 15)
+                                                }
+                                            }
+                                            Text(content: tr! { "zh-Hans" => "Mini 窗口", "en" => "Mini Window" })
+                                        }
+                                    }
+                                }
                             }
                         }
                         Stack(variant: card) {
@@ -4069,6 +4086,11 @@ pub fn settings_page(app: enji::Client, #[session] draft: MainDraft) -> impl Vie
                             }
                         }
                         SettingsRoute::Appearance => { appearance_settings(app: app) }
+                        SettingsRoute::MiniWindow => {
+                            if app.mini_window_supported {
+                                mini_window_settings(app: app)
+                            }
+                        }
                         SettingsRoute::Features => { optional_settings(app: app) }
                         SettingsRoute::Plugins => { plugins_settings(app: app) }
                         SettingsRoute::WebUi => { web_ui_settings(app: app) }
@@ -4752,6 +4774,54 @@ pub fn appearance_settings(app: enji::Client) -> impl View {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn mini_window_settings(app: enji::Client) -> impl View {
+    ui! {
+        ScrollView(restore_key: "settings:mini_window") {
+            Column(gap: 20, padding_x: if window.compact { 16 } else { 32 }, padding_y: if window.compact { 12 } else { 24 }) {
+                Text(content: tr! { "zh-Hans" => "Mini 窗口", "en" => "Mini Window" }, style: large_title)
+                Stack(variant: card) {
+                    Column(gap: 0) {
+                        Row(gap: 12, padding_x: 16, padding_y: 10, align: center) {
+                            Column(width: 22, align: center) {
+                                Stack(variant: quiet) {
+                                    Label(title: tr! { "zh-Hans" => "显示 Mini 窗口", "en" => "Show Mini Window" }, icon: "pip.enter", display: icon, font_size: 15)
+                                }
+                            }
+                            Text(content: tr! { "zh-Hans" => "显示 Mini 窗口", "en" => "Show Mini Window" })
+                            Spacer
+                            Switch(id: mini_window_toggle, label: tr! { "zh-Hans" => "显示 Mini 窗口", "en" => "Show Mini Window" }, label_hidden: true, checked: app.mini_window, style: switch) => app.set_mini_window(app.mini_window)
+                        }
+                        Column(padding_x: 16) { Divider }
+                        Row(gap: 12, padding_x: 16, padding_y: 10, align: center) {
+                            Column(width: 22, align: center) {
+                                Stack(variant: quiet) {
+                                    Label(title: tr! { "zh-Hans" => "毛玻璃背景", "en" => "Frosted Glass Background" }, icon: "sparkles", display: icon, font_size: 15)
+                                }
+                            }
+                            Text(content: tr! { "zh-Hans" => "毛玻璃背景", "en" => "Frosted Glass Background" })
+                            Spacer
+                            Switch(id: mini_window_blur, label: tr! { "zh-Hans" => "毛玻璃背景", "en" => "Frosted Glass Background" }, label_hidden: true, checked: app.mini_window_blur, style: switch) => app.set_mini_window_blur(app.mini_window_blur)
+                        }
+                        Column(padding_x: 16) { Divider }
+                        Row(gap: 12, padding_x: 16, padding_y: 10, align: center) {
+                            Column(width: 22, align: center) {
+                                Stack(variant: quiet) {
+                                    Label(title: tr! { "zh-Hans" => "外观", "en" => "Appearance" }, icon: "paintpalette", display: icon, font_size: 15)
+                                }
+                            }
+                            Text(content: tr! { "zh-Hans" => "外观", "en" => "Appearance" })
+                            Spacer
+                            Picker(id: mini_window_theme, label: tr! { "zh-Hans" => "外观", "en" => "Appearance" }, label_hidden: true, selected: app.mini_window_theme, style: segmented) => app.set_mini_window_theme(app.mini_window_theme)
+                        }
+                    }
+                }
+                Text(content: tr! { "zh-Hans" => "鼠标移到 Mini 窗口上时，歌词会从上方拉出，歌曲与歌手信息从下方拉出；歌词字体、颜色与效果自动跟随「桌面歌词」设置。", "en" => "Hovering the Mini window pulls lyrics out above the bar and track details below it. Lyric typography, color, and effects follow Desktop Lyrics settings." }, style: caption, emphasis: secondary)
             }
         }
     }
