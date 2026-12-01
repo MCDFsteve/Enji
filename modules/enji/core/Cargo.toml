@@ -31,8 +31,26 @@ rand = "0.8"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 
 # File ID and change time from the actual handle; std's Windows accessors are unstable.
+# Direct2D / DirectWrite / DWM power the native Windows Mini player window.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
+windows-numerics = "0.3"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 # A USB DAC to itself: asked of the system's audio service, through Java.
 [target.'cfg(target_os = "android")'.dependencies]

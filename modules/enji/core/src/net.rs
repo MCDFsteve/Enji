@@ -16,16 +16,16 @@ const DEFAULT_WEB_UI_PORT: &str = "8787";
 use normalization::{Normalization, SourceLevel};
 use crate::{
     audio::{self, loudness, Audio, Stream},
-    convert, downloads,
+    convert, covers, downloads,
     listens,
-    local, lyrics, plugins, resume,
+    local, lyrics, mini_window, plugins, resume,
     shuffle::Shuffle,
     store, together,
 };
 use bern::{media::MediaSource, wake::Waker};
 use enji_kit::{list, renumbered};
 use enji_protocol::enji::{
-    Appearance, Detail, Download, Folder, Login, LowPowerMode, Offer, Plugin, LyricLine, Panel, PlayMode, Played, Playlist, Quality, Song,
+    Appearance, DesktopLyricEffect, Detail, Download, Folder, Login, LowPowerMode, MiniWindowTheme, Offer, Plugin, LyricLine, Panel, PlayMode, Played, Playlist, Quality, Song,
     CloseAction, ListenYear, Medal, Profile, SongOrder, Source, State, TogetherUser, TopRange,
 };
 use ncm_api_rs::{ApiClient, ApiResponse, CryptoType, NcmError, Query, RequestOption, util::config::choose_user_agent};
@@ -121,6 +121,13 @@ pub enum Job {
     SetDesktopLyrics(bool),
     SetDesktopLyricsLocked(bool),
     EditDesktopStyle(DesktopEdit),
+    SetMiniWindow(bool),
+    ToggleMiniWindow,
+    SetMiniWindowBlur(bool),
+    SetMiniWindowTheme(MiniWindowTheme),
+    SetMiniWindowLyricEffect(DesktopLyricEffect),
+    RestoreFromMini,
+    MiniAction(mini_window::MiniAction),
     SetBernCredit(bool),
     OpenBernHomepage,
     SetSpeakerLyrics(bool),
@@ -474,6 +481,19 @@ fn state_from_settings(saved: &Value) -> State {
         desktop_lyrics_supported: bern::overlay::supported(),
         desktop_style_supported: bern::overlay::supported(),
         desktop_style: desktop_style::load(&saved["desktop_style"]),
+        mini_window: false,
+        mini_window_supported: mini_window::supported(),
+        mini_window_blur: saved["mini_window_blur"].as_bool().unwrap_or(true),
+        mini_window_theme: match pick("mini_window_theme").as_str() {
+            "Light" => MiniWindowTheme::Light,
+            "Dark" => MiniWindowTheme::Dark,
+            _ => MiniWindowTheme::Follow,
+        },
+        mini_window_lyric_effect: match saved["mini_window_lyric_effect"].as_str() {
+            Some("none") => DesktopLyricEffect::None,
+            Some("outline") => DesktopLyricEffect::Outline,
+            _ => DesktopLyricEffect::Shadow,
+        },
         bern_credit: saved["bern_credit"].as_bool().unwrap_or(true),
         bern_link_supported: false,
         speaker_lyrics: saved["speaker_lyrics"].as_bool().unwrap_or(true),
@@ -534,6 +554,13 @@ fn settings_value(state: &State) -> Value {
         "desktop_lyrics": state.desktop_lyrics,
         "desktop_lyrics_locked": state.desktop_lyrics_locked,
         "desktop_style": desktop_style::save(&state.desktop_style),
+        "mini_window_blur": state.mini_window_blur,
+        "mini_window_theme": format!("{:?}", state.mini_window_theme),
+        "mini_window_lyric_effect": match state.mini_window_lyric_effect {
+            DesktopLyricEffect::None => "none",
+            DesktopLyricEffect::Shadow => "shadow",
+            DesktopLyricEffect::Outline => "outline",
+        },
         "bern_credit": state.bern_credit,
         "speaker_lyrics": state.speaker_lyrics,
         "plugins": state.plugins.iter().filter(|plugin| plugin.enabled).map(|plugin| plugin.id.clone()).collect::<Vec<_>>(),
@@ -730,6 +757,10 @@ struct Worker {
     enabled_plugins: Vec<String>,
     /// Debounce disk writes while dragging sliders in desktop lyrics style controls.
     desktop_save_after: Option<Instant>,
+    /// Last persisted placement of the Mini player window.
+    mini_placement: Option<mini_window::MiniPlacement>,
+    /// Last snapshot pushed to the Mini window, to skip redundant repaints.
+    mini_last: Option<mini_window::MiniSnapshot>,
     /// What the plugin market lists.
     listings: Vec<plugins::Listing>,
     /// The overlays plugins put up, to take down with them.
@@ -1130,6 +1161,8 @@ pub async fn run(
             .map(|ids| ids.iter().filter_map(|id| id.as_str().map(String::from)).collect())
             .unwrap_or_default(),
         desktop_save_after: None,
+        mini_placement: mini_window::load_placement(),
+        mini_last: None,
         listings: Vec::new(),
         plugin_overlays: std::collections::HashSet::new(),
         desktop_lyric_colors: Vec::new(),
@@ -1195,6 +1228,11 @@ pub async fn run(
         worker.set_mode(PlayMode::RepeatAll);
     }
     worker.refresh();
+    let mini_jobs = worker.jobs.clone();
+    mini_window::set_action_sink(move |action| {
+        let _ = mini_jobs.send(Job::MiniAction(action));
+    });
+    mini_window::warm_up();
     let mut tick = tokio::time::interval(Duration::from_millis(200));
     // Plugins hear the music's loudness and answer more often than that:
     // often enough for a pulse to land on the beat.
@@ -1204,7 +1242,10 @@ pub async fn run(
         tokio::select! {
             job = receive.recv() => match job {
                 Some(job) => worker.handle(job),
-                None => break,
+                None => {
+                    mini_window::shutdown();
+                    break;
+                }
             },
             _ = tick.tick() => worker.tick(),
             _ = quick.tick(), if !worker.plugins.is_empty() => worker.plugin_tick(),
@@ -1721,6 +1762,74 @@ impl Worker {
                 self.desktop_lyrics();
             }
             Job::EditDesktopStyle(edit) => self.edit_desktop_style(edit),
+            Job::SetMiniWindow(shown) => {
+                if !mini_window::supported() {
+                    return;
+                }
+                self.shared.update(|s| s.mini_window = shown);
+                if shown {
+                    self.mini_last = None;
+                    self.sync_mini_window();
+                    bern::window::close("main");
+                } else {
+                    self.mini_last = None;
+                    mini_window::hide();
+                }
+            }
+            Job::ToggleMiniWindow => {
+                let shown = self.shared.read(|s| s.mini_window);
+                self.handle(Job::SetMiniWindow(!shown));
+            }
+            Job::SetMiniWindowBlur(enabled) => {
+                self.shared.update(|s| {
+                    s.mini_window_blur = enabled;
+                    save_settings(s);
+                });
+                self.sync_mini_window();
+            }
+            Job::SetMiniWindowTheme(theme) => {
+                self.shared.update(|s| {
+                    s.mini_window_theme = theme;
+                    save_settings(s);
+                });
+                self.sync_mini_window();
+            }
+            Job::SetMiniWindowLyricEffect(effect) => {
+                self.shared.update(|s| {
+                    s.mini_window_lyric_effect = effect;
+                    save_settings(s);
+                });
+                self.sync_mini_window();
+            }
+            Job::RestoreFromMini => {
+                self.shared.update(|s| s.mini_window = false);
+                self.mini_last = None;
+                mini_window::hide();
+                bern::window::open("main");
+            }
+            Job::MiniAction(action) => {
+                use mini_window::MiniAction;
+                match action {
+                    MiniAction::Previous => self.handle(Job::Previous),
+                    MiniAction::TogglePlay => self.toggle(),
+                    MiniAction::Next => self.handle(Job::Next),
+                    MiniAction::ToggleLike => self.handle(Job::ToggleLike),
+                    MiniAction::SetVolume(volume) => self.handle(Job::Volume(volume)),
+                    MiniAction::StepVolume(up) => self.handle(Job::StepVolume(up)),
+                    MiniAction::ToggleMute => self.handle(Job::ToggleMute),
+                    MiniAction::PlayQueued(index) if index >= 0 => {
+                        self.handle(Job::PlayQueued(index as usize));
+                    }
+                    MiniAction::PlayQueued(_) => {}
+                    MiniAction::RestoreMain => self.handle(Job::RestoreFromMini),
+                    MiniAction::HideMini => self.handle(Job::SetMiniWindow(false)),
+                    MiniAction::PlacementChanged(placement) => {
+                        self.mini_placement = Some(placement);
+                        mini_window::save_placement(placement);
+                    }
+                }
+                self.sync_mini_window();
+            }
             Job::SetBernCredit(on) => self.shared.update(|s| {
                 s.bern_credit = on;
                 save_settings(s);
@@ -1853,10 +1962,13 @@ impl Worker {
                 });
                 self.shared.fail(message);
             }
-            Job::SetAppearance(appearance) => self.shared.update(|s| {
-                s.appearance = appearance;
-                save_settings(s);
-            }),
+            Job::SetAppearance(appearance) => {
+                self.shared.update(|s| {
+                    s.appearance = appearance;
+                    save_settings(s);
+                });
+                self.sync_mini_window();
+            }
             Job::Seek(progress) => {
                 let length = self.shared.read(|s| s.current.as_ref().map_or(0.0, |song| song.seconds));
                 if self.left_at.is_some() {
@@ -2827,6 +2939,75 @@ impl Worker {
         self.shared.update(|s| edit.apply(&mut s.desktop_style));
         self.desktop_save_after = Some(Instant::now() + Duration::from_millis(400));
         self.show_desktop_lyrics();
+        self.sync_mini_window();
+    }
+
+    /// Push the latest playback, lyrics, queue, and style snapshot to the native Mini window.
+    fn sync_mini_window(&mut self) {
+        if !mini_window::supported() {
+            return;
+        }
+        let (shown, current_song, snapshot) = self.shared.read(|s| {
+            if !s.mini_window {
+                return (false, None, None);
+            }
+            let cover_path = s.current.as_ref().and_then(|song| {
+                mini_window::decode_file_url(&song.cover.url)
+                    .or_else(|| covers::cached_path(&song.cover.url))
+                    .or_else(|| mini_window::decode_file_url(&song.artwork.url))
+                    .or_else(|| covers::cached_path(&song.artwork.url))
+            });
+            let needs_prefetch = cover_path.is_none()
+                && s.current.as_ref().is_some_and(|song| {
+                    song.cover.url.starts_with("http") || song.artwork.url.starts_with("http")
+                });
+            let prefetch_song = needs_prefetch.then(|| s.current.clone()).flatten();
+            let queue = s
+                .queue
+                .iter()
+                .map(|song| mini_window::MiniTrack {
+                    index: song.index,
+                    name: song.name.clone(),
+                    artists: song.artists.clone(),
+                    duration: song.duration.clone(),
+                })
+                .collect();
+            let snap = mini_window::MiniSnapshot {
+                title: s.current.as_ref().map_or_else(String::new, |song| song.name.clone()),
+                artists: s.current.as_ref().map_or_else(String::new, |song| song.artists.clone()),
+                cover_path,
+                lyric_now: s.lyric_now.clone(),
+                playing: s.playing,
+                has_song: s.current.is_some(),
+                liked: s.current_liked,
+                can_like: s.login == Login::In && s.current_id != 0,
+                volume: s.volume,
+                queue,
+                queue_at: s.queue_at,
+                appearance: match s.mini_window_theme {
+                    MiniWindowTheme::Follow => s.appearance.clone(),
+                    MiniWindowTheme::Light => Appearance::Light,
+                    MiniWindowTheme::Dark => Appearance::Dark,
+                },
+                blur: s.mini_window_blur,
+                lyric_effect: s.mini_window_lyric_effect.clone(),
+                desktop_style: s.desktop_style.clone(),
+                placement: self.mini_placement,
+            };
+            (true, prefetch_song, Some(snap))
+        });
+        if !shown {
+            return;
+        }
+        if let Some(song) = current_song {
+            covers::prefetch(&self.http, std::slice::from_ref(&song));
+        }
+        if let Some(snapshot) = snapshot {
+            if self.mini_last.as_ref() != Some(&snapshot) {
+                self.mini_last = Some(snapshot.clone());
+                mini_window::show(snapshot);
+            }
+        }
     }
 
     /// The sung line, or the song's name before singing starts, on a
@@ -5442,6 +5623,7 @@ impl Worker {
         self.report_to_room(false);
         self.show_now_playing(None);
         self.show_desktop_lyrics();
+        self.sync_mini_window();
         self.speaker_lyrics();
         self.tell_playback();
         // Playing on ends browsing the lyrics.
@@ -5485,6 +5667,7 @@ impl Worker {
         if self.desktop_save_after.is_some_and(|at| Instant::now() >= at) {
             self.flush_desktop_style();
         }
+        self.sync_mini_window();
         // Media keys, headphones, Control Center and the like.
         for command in bern::now_playing::take_commands() {
             use bern::now_playing::Command;

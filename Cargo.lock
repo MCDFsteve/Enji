@@ -1203,6 +1203,8 @@ dependencies = [
  "sha1 0.11.0",
  "symphonia",
  "tokio",
+ "windows 0.62.2",
+ "windows-numerics",
  "windows-sys 0.61.2",
  "zip",
 ]

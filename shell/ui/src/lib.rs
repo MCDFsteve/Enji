@@ -209,11 +209,19 @@ pub fn app(
                     Divider
                     CommandItem(id: menu_mode, label: tr! { "zh-Hans" => "切换播放方式", "en" => "Next Play Mode" }, shortcut: "cmd+r") => app.next_mode()
                     CommandItem(id: menu_like, label: tr! { "zh-Hans" => "喜欢 / 取消喜欢", "en" => "Like / Unlike" }, shortcut: "cmd+l", enabled: app.login == Login::In) => app.toggle_like()
+                    if app.mini_window_supported {
+                        Divider
+                        CommandItem(id: menu_mini, label: tr! { "zh-Hans" => "Mini 窗口", "en" => "Mini Window" }, shortcut: "cmd+shift+m", checked: app.mini_window) => app.toggle_mini_window()
+                    }
                 }
             }
             // Set to stay in the background, closing the window leaves
             // Enji playing here.
-            StatusItem(shown: app.on_close == CloseAction::Background, image: "assets/tray.svg", label: tr! { "zh-Hans" => "Enji Music", "en" => "Enji Music" }) {
+            StatusItem(shown: app.on_close == CloseAction::Background || app.mini_window_supported, image: "assets/tray.svg", label: tr! { "zh-Hans" => "Enji Music", "en" => "Enji Music" }) {
+                if app.mini_window_supported {
+                    CommandItem(id: tray_mini, label: tr! { "zh-Hans" => "Mini 窗口", "en" => "Mini Window" }, checked: app.mini_window) => app.toggle_mini_window()
+                    Divider
+                }
                 CommandItem(id: tray_toggle, label: tr! { "zh-Hans" => "播放 / 暂停", "en" => "Play / Pause" }) => app.toggle()
                 CommandItem(id: tray_previous, label: tr! { "zh-Hans" => "上一首", "en" => "Previous" }) => app.previous_song()
                 CommandItem(id: tray_next, label: tr! { "zh-Hans" => "下一首", "en" => "Next" }) => app.next_song()
@@ -245,6 +253,9 @@ pub fn main_window(
                 Shortcut(key: "-") => app.step_volume(false)
                 Shortcut(key: "cmd+r") => app.next_mode()
                 Shortcut(key: "cmd+l", enabled: app.login == Login::In) => app.toggle_like()
+                if app.mini_window_supported {
+                    Shortcut(key: "cmd+shift+m") => app.toggle_mini_window()
+                }
             }
             // While a song plays, its cover blurred behind the whole window,
             // under the title bar too, washed so the pages stay easy to read;

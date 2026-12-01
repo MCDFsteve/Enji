@@ -26,6 +26,15 @@ fn path_of(url: &str) -> PathBuf {
     dir().join(format!("{name}.jpg"))
 }
 
+/// Local cached cover file for `url`, if already downloaded.
+pub fn cached_path(url: &str) -> Option<PathBuf> {
+    if !url.starts_with("http") {
+        return None;
+    }
+    let path = path_of(url);
+    path.is_file().then_some(path)
+}
+
 /// `song` with each cover fetched already read from this device.
 pub fn localized(mut song: Song) -> Song {
     for picture in [&mut song.cover, &mut song.artwork] {

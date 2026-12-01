@@ -11,6 +11,7 @@ mod k20;
 mod listens;
 mod local;
 mod lyrics;
+mod mini_window;
 mod net;
 mod plugins;
 mod resume;
@@ -32,7 +33,7 @@ mod watch_audio;
 
 use bern::{media::MediaSource, CommandError};
 use enji_kit::{convert, plays};
-use enji_protocol::enji::{self, Appearance, CloseAction, Login, Panel, TopRange, Playlist, Quality, Song, SongOrder, Source, State};
+use enji_protocol::enji::{self, Appearance, CloseAction, Login, MiniWindowTheme, Panel, TopRange, Playlist, Quality, Song, SongOrder, Source, State};
 use net::Job;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -476,6 +477,24 @@ impl enji::Commands for EnjiEngine {
     }
     fn set_desktop_lyric_effect(&mut self, effect: enji::DesktopLyricEffect) -> Result<(), CommandError> {
         self.submit(Job::EditDesktopStyle(net::DesktopEdit::Effect(effect)))
+    }
+    fn set_mini_window(&mut self, shown: bool) -> Result<(), CommandError> {
+        self.submit(Job::SetMiniWindow(shown))
+    }
+    fn toggle_mini_window(&mut self) -> Result<(), CommandError> {
+        self.submit(Job::ToggleMiniWindow)
+    }
+    fn set_mini_window_blur(&mut self, enabled: bool) -> Result<(), CommandError> {
+        self.submit(Job::SetMiniWindowBlur(enabled))
+    }
+    fn set_mini_window_theme(&mut self, theme: MiniWindowTheme) -> Result<(), CommandError> {
+        self.submit(Job::SetMiniWindowTheme(theme))
+    }
+    fn set_mini_window_lyric_effect(&mut self, effect: enji::DesktopLyricEffect) -> Result<(), CommandError> {
+        self.submit(Job::SetMiniWindowLyricEffect(effect))
+    }
+    fn restore_from_mini(&mut self) -> Result<(), CommandError> {
+        self.submit(Job::RestoreFromMini)
     }
     fn set_bern_credit(&mut self, on: bool) -> Result<(), CommandError> {
         self.submit(Job::SetBernCredit(on))
