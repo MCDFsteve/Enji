@@ -41,6 +41,22 @@ fn lookup_slot(kind: &SearchKind) -> usize {
     }
 }
 
+/// Namespaced scroll restore key for search results (`"search:{tick}:{kind}"`),
+/// empty before a search is submitted so a new keyword never reuses an older
+/// keyword's offset while returning from detail views restores the current one.
+fn results_scroll_key(searched: &str, search_tick: i64, kind: &SearchKind) -> String {
+    if searched.is_empty() || search_tick <= 0 {
+        return String::new();
+    }
+    let category = match kind {
+        SearchKind::Songs => "songs",
+        SearchKind::Albums => "albums",
+        SearchKind::Artists => "artists",
+        SearchKind::Playlists => "playlists",
+    };
+    format!("search:{search_tick}:{category}")
+}
+
 pub struct SearchEngine {
     state: State,
     /// What NetEase answered, each with the number of the search it
@@ -68,6 +84,7 @@ impl Default for SearchEngine {
                 kind: SearchKind::Songs,
                 searched: String::new(),
                 search_tick: 0,
+                results_scroll_key: String::new(),
                 searching: false,
                 search_failed: false,
                 results: Vec::new(),
@@ -195,7 +212,13 @@ impl SearchEngine {
         self.state.playlist_results.clear();
     }
 
+    fn update_results_scroll_key(&mut self) {
+        self.state.results_scroll_key =
+            results_scroll_key(&self.state.searched, self.state.search_tick, &self.state.kind);
+    }
+
     fn update_status(&mut self) {
+        self.update_results_scroll_key();
         let lookup = self.lookups[lookup_slot(&self.state.kind)];
         self.state.searching = lookup == Lookup::Loading;
         self.state.search_failed = lookup == Lookup::Failed;
@@ -483,5 +506,38 @@ mod tests {
         assert!(engine.prepare_kind().is_some());
         assert!(engine.state.searching);
         assert!(!engine.state.no_results);
+    }
+
+    #[test]
+    fn results_scroll_key_advances_per_search_and_stays_stable_within_one_search() {
+        let mut engine = SearchEngine { started: true, wants_hot: false, ..Default::default() };
+        engine.state.netease = true;
+        assert_eq!(engine.state.results_scroll_key, "");
+
+        engine.state.searched = "alpha".into();
+        engine.state.search_tick = 1;
+        engine.lookups.fill(Lookup::Ready);
+        engine.update_status();
+        assert_eq!(engine.state.results_scroll_key, "search:1:songs");
+
+        engine.set_kind(SearchKind::Albums).unwrap();
+        assert_eq!(engine.state.results_scroll_key, "search:1:albums");
+        engine.set_kind(SearchKind::Artists).unwrap();
+        assert_eq!(engine.state.results_scroll_key, "search:1:artists");
+        engine.set_kind(SearchKind::Playlists).unwrap();
+        assert_eq!(engine.state.results_scroll_key, "search:1:playlists");
+        // Switching back to an earlier category in the same search reuses its key.
+        engine.set_kind(SearchKind::Albums).unwrap();
+        assert_eq!(engine.state.results_scroll_key, "search:1:albums");
+
+        // Submitting a new search advances `search_tick`, yielding fresh scroll keys.
+        engine.state.searched = "beta".into();
+        engine.state.search_tick = 2;
+        engine.update_status();
+        assert_eq!(engine.state.results_scroll_key, "search:2:albums");
+
+        // Disabling NetEase falls back to Songs while preserving the new search tick.
+        engine.netease_changed(false).unwrap();
+        assert_eq!(engine.state.results_scroll_key, "search:2:songs");
     }
 }

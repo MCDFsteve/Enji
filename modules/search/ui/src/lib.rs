@@ -39,6 +39,9 @@ pub fn search_page(
                     Text(content: tr! { "zh-Hans" => "搜索", "en" => "Search" }, style: large_title)
                     Search(id: search_box, value: draft.query, prompt: tr! { "zh-Hans" => "歌曲、歌手、专辑", "en" => "Songs, singers, albums" }, height: 40, font_size: 15) => search.search(draft.query)
                 }
+                if draft.query != "" && (search.searched != "" || search.searching) {
+                    search_kinds(search: search)
+                }
                 search_body(app: app, search: search)
                 Watch(value: search.search_tick) => draft.query.set(search.searched)
             }
@@ -53,7 +56,7 @@ pub fn watch_search_page(
     #[session] draft: SearchDraft,
 ) -> impl View {
     ui! {
-        ScrollView(restore_key: if draft.query == "" || (search.searched == "" && !search.searching) { "watch_search:home" } else if search.kind == SearchKind::Songs { "watch_search:songs" } else if search.kind == SearchKind::Albums { "watch_search:albums" } else if search.kind == SearchKind::Artists { "watch_search:artists" } else { "watch_search:playlists" }) {
+        ScrollView(restore_key: if draft.query == "" || (search.searched == "" && !search.searching) { "watch_search:home" } else { search.results_scroll_key }) {
             Column(gap: 6, variant: watch_page) {
                 Row(align: center) {
                     Spacer
@@ -120,6 +123,9 @@ pub fn phone_search(
                             Search(id: phone_search_box, value: draft.query, prompt: tr! { "zh-Hans" => "歌曲、歌手、专辑", "en" => "Songs, singers, albums" }) => search.search(draft.query)
                             Button(id: close_search, label: tr! { "zh-Hans" => "取消", "en" => "Cancel" }, prominence: plain) => draft.finding.set(false)
                         }
+                        if draft.query != "" && (search.searched != "" || search.searching) {
+                            search_kinds(search: search)
+                        }
                         search_body(app: app, search: search)
                     }
                 }
@@ -151,30 +157,23 @@ pub fn search_body(
     #[session] draft: SearchDraft,
 ) -> impl View {
     ui! {
-        if draft.query == "" {
+        if draft.query == "" || (search.searched == "" && !search.searching) {
             search_home(search: search)
-        } else if search.searched == "" && !search.searching {
-            search_home(search: search)
-        } else {
-            Column(gap: 0) {
-                search_kinds(search: search)
-                if search.search_failed && search.kind != SearchKind::Songs {
-                    retry_search(search: search)
-                } else if !search.searching && search.no_results {
-                    Row {
-                        Spacer
-                        Column(gap: 12, padding_y: 96, align: center) {
-                            Stack(variant: quiet) {
-                                Label(title: tr! { "zh-Hans" => "没有结果", "en" => "No Results" }, icon: "magnifyingglass", display: icon, font_size: 40)
-                            }
-                            Text(content: tr! { "zh-Hans" => "没有找到“{text}”相关的结果", "en" => "Nothing found for “{text}”"; text: search.searched }, style: headline)
-                        }
-                        Spacer
+        } else if search.search_failed && search.kind != SearchKind::Songs {
+            retry_search(search: search)
+        } else if !search.searching && search.no_results {
+            Row {
+                Spacer
+                Column(gap: 12, padding_y: 96, align: center) {
+                    Stack(variant: quiet) {
+                        Label(title: tr! { "zh-Hans" => "没有结果", "en" => "No Results" }, icon: "magnifyingglass", display: icon, font_size: 40)
                     }
-                } else {
-                    search_results(app: app, search: search)
+                    Text(content: tr! { "zh-Hans" => "没有找到“{text}”相关的结果", "en" => "Nothing found for “{text}”"; text: search.searched }, style: headline)
                 }
+                Spacer
             }
+        } else {
+            search_results(app: app, search: search)
         }
     }
 }
@@ -447,7 +446,7 @@ pub fn search_results(app: enji::Client, search: search::Client) -> impl View {
     ui! {
         match search.kind {
             SearchKind::Songs => {
-                ScrollView(restore_key: "search:songs") {
+                ScrollView(restore_key: search.results_scroll_key) {
                     Column(gap: 0, padding_x: if window.watch { 12 } else if window.compact { 8 } else { 24 }, padding_y: 4) {
                         if search.has_local_results {
                             Column(padding_x: 12, padding_y: 8) {
@@ -481,7 +480,7 @@ pub fn search_results(app: enji::Client, search: search::Client) -> impl View {
                 }
             }
             SearchKind::Albums => {
-                ScrollView(restore_key: "search:albums") {
+                ScrollView(restore_key: search.results_scroll_key) {
                     if window.watch {
                         Column(gap: 4, padding_x: 14, padding_y: 6, skeleton: search.searching) {
                             ForEach(items: search.album_results, key: id) |album| {
@@ -500,7 +499,7 @@ pub fn search_results(app: enji::Client, search: search::Client) -> impl View {
                 }
             }
             SearchKind::Artists => {
-                ScrollView(restore_key: "search:artists") {
+                ScrollView(restore_key: search.results_scroll_key) {
                     if window.watch {
                         Column(gap: 4, padding_x: 14, padding_y: 6, skeleton: search.searching) {
                             ForEach(items: search.artist_results, key: id) |artist| {
@@ -519,7 +518,7 @@ pub fn search_results(app: enji::Client, search: search::Client) -> impl View {
                 }
             }
             SearchKind::Playlists => {
-                ScrollView(restore_key: "search:playlists") {
+                ScrollView(restore_key: search.results_scroll_key) {
                     if window.watch {
                         Column(gap: 4, padding_x: 14, padding_y: 6, skeleton: search.searching) {
                             ForEach(items: search.playlist_results, key: id) |list| {

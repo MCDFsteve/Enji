@@ -45,6 +45,9 @@ pub mod search {
         #[content]
         pub searched: String,
         pub search_tick: i64,
+        /// Scroll restore key for the active search result list
+        /// (`"search:{search_tick}:{kind}"`), empty until a search is submitted.
+        pub results_scroll_key: String,
         pub searching: bool,
         /// The songs, albums, singers or playlists NetEase found.
         #[keyed(index)]
