@@ -22,7 +22,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.3.25"
+version = "0.3.26"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
@@ -36,8 +36,8 @@ opt-level = 3
 
 [workspace.dependencies]
 # Framework and build tool use the same immutable source commit.
-bern = { git = "https://github.com/AimesSoft/Bern.git", rev = "3d23a04bfaa714861d662130d4b1b7bba38ed7c1" }
-bern-script = { git = "https://github.com/AimesSoft/Bern.git", rev = "3d23a04bfaa714861d662130d4b1b7bba38ed7c1" }
+bern = { git = "https://github.com/AimesSoft/Bern.git", rev = "2fd6058b5a32e7dec500b7c354528f3d8722d03a" }
+bern-script = { git = "https://github.com/AimesSoft/Bern.git", rev = "2fd6058b5a32e7dec500b7c354528f3d8722d03a" }
 enji-protocol = { path = "modules/enji/protocol" }
 enji-kit = { path = "modules/enji/kit" }
 enji-ui = { path = "modules/enji/ui" }
