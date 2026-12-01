@@ -426,9 +426,13 @@ mod android {
             unsafe { AAudioStream_requestPause(self.stream) };
         }
 
-        pub fn wake(&self) {
+        pub fn wake(&self) -> bool {
             // SAFETY: the stream is open until this is dropped.
-            unsafe { AAudioStream_requestStart(self.stream) };
+            if unsafe { AAudioStream_requestStart(self.stream) } != 0 {
+                self.lost.store(true, Ordering::Relaxed);
+                return false;
+            }
+            true
         }
 
         /// How the DAC is playing, as a person reads it.

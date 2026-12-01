@@ -219,8 +219,7 @@ impl Output {
 
     fn wake(&self) -> bool {
         if let Some(exclusive) = &self.exclusive {
-            exclusive.wake();
-            return true;
+            return exclusive.wake();
         }
         self.shared.as_ref().is_none_or(android_audio::Shared::wake)
     }
@@ -750,10 +749,13 @@ fn run(commands: mpsc::Receiver<Command>, status: Arc<Mutex<Status>>, mut volume
                 gain_db = requested;
                 match start(&mut output, &stream, volume, gain_db) {
                     Ok(next) => {
-                        let _ = output.wake();
+                        let woke = output.wake();
                         sink = Some(next);
                         current = Some(token);
                         song = Some(stream);
+                        if !woke {
+                            moving = output.moved();
+                        }
                     }
                     Err(message) => {
                         output.rest();
@@ -767,8 +769,11 @@ fn run(commands: mpsc::Receiver<Command>, status: Arc<Mutex<Status>>, mut volume
             }
             Ok(Command::Resume) => {
                 if let Some(sink) = &sink {
-                    let _ = output.wake();
+                    let woke = output.wake();
                     sink.play();
+                    if !woke {
+                        moving = output.moved();
+                    }
                 }
             }
             Ok(Command::Seek(seconds)) => {
@@ -778,7 +783,8 @@ fn run(commands: mpsc::Receiver<Command>, status: Arc<Mutex<Status>>, mut volume
                     if paused {
                         output.mute(true);
                     }
-                    if output.wake() {
+                    let woke = output.wake();
+                    if woke {
                         let _ = sink.try_seek(Duration::from_secs_f64(seconds.max(0.0)));
                         if paused {
                             output.rest();
@@ -786,6 +792,9 @@ fn run(commands: mpsc::Receiver<Command>, status: Arc<Mutex<Status>>, mut volume
                     }
                     if paused {
                         output.mute(false);
+                    }
+                    if !woke {
+                        moving = output.moved();
                     }
                 }
             }
