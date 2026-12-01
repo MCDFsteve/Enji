@@ -97,6 +97,87 @@ impl PanelState {
     }
 }
 
+/// Smooth animation progress (`0.0..=1.0`) for the hover pull-out strips.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AnimState {
+    /// Progress of the top pull-out live lyric bar (`0.0` hidden .. `1.0` open).
+    pub top_lyric: f32,
+    /// Progress of the bottom pull-out `<Song> - <Artist>` strip (`0.0` hidden .. `1.0` open).
+    pub bottom_info: f32,
+}
+
+impl AnimState {
+    pub const fn fully_open_for(panels: PanelState) -> Self {
+        Self {
+            top_lyric: if panels.shows_top_lyric() { 1.0 } else { 0.0 },
+            bottom_info: if panels.shows_bottom_info() { 1.0 } else { 0.0 },
+        }
+    }
+
+    pub fn targets(panels: PanelState) -> (f32, f32) {
+        (
+            if panels.shows_top_lyric() { 1.0 } else { 0.0 },
+            if panels.shows_bottom_info() { 1.0 } else { 0.0 },
+        )
+    }
+
+    /// Advance animation linearly by `dt_secs` toward targets over `duration_secs`.
+    /// Returns `true` if any value changed.
+    pub fn step(&mut self, panels: PanelState, dt_secs: f32, duration_secs: f32) -> bool {
+        let (target_top, target_bottom) = Self::targets(panels);
+        let delta = if duration_secs > 0.0 {
+            (dt_secs / duration_secs).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let mut changed = false;
+
+        let next_top = move_toward(self.top_lyric, target_top, delta);
+        if (next_top - self.top_lyric).abs() > 0.0001 {
+            self.top_lyric = next_top;
+            changed = true;
+        }
+
+        // Never animate bottom info while playlist or volume panel is open.
+        let next_bottom = if panels.playlist_open || panels.volume_open {
+            0.0
+        } else {
+            move_toward(self.bottom_info, target_bottom, delta)
+        };
+        if (next_bottom - self.bottom_info).abs() > 0.0001 {
+            self.bottom_info = next_bottom;
+            changed = true;
+        }
+
+        changed
+    }
+
+    pub fn is_settled(&self, panels: PanelState) -> bool {
+        let (target_top, target_bottom) = Self::targets(panels);
+        (self.top_lyric - target_top).abs() <= 0.001
+            && (self.bottom_info - target_bottom).abs() <= 0.001
+    }
+}
+
+#[inline]
+fn move_toward(current: f32, target: f32, max_delta: f32) -> f32 {
+    if (target - current).abs() <= max_delta {
+        target
+    } else if target > current {
+        current + max_delta
+    } else {
+        current - max_delta
+    }
+}
+
+/// Smooth cubic ease-out curve (`0.0..=1.0`).
+#[inline]
+pub fn ease_out_cubic(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    let inv = 1.0 - t;
+    1.0 - inv * inv * inv
+}
+
 /// Full computed logical geometry of every region & interactive control in the Mini window.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MiniLayout {
@@ -149,17 +230,18 @@ pub enum HitZone {
 }
 
 impl MiniLayout {
-    /// Compute the exact logical layout for a given width and expansion state.
+    /// Compute the exact logical layout for a given width and expansion state (fully settled).
     pub fn compute(width: f32, panels: PanelState) -> Self {
+        Self::compute_animated(width, panels, AnimState::fully_open_for(panels))
+    }
+
+    /// Compute the logical layout for a given width, expansion state, and in-flight animation.
+    pub fn compute_animated(width: f32, panels: PanelState, anim: AnimState) -> Self {
         let width = width.clamp(MIN_WIDTH, MAX_WIDTH);
 
-        let top_h = if panels.shows_top_lyric() {
-            TOP_LYRIC_HEIGHT
-        } else {
-            0.0
-        };
+        let top_h = (TOP_LYRIC_HEIGHT * ease_out_cubic(anim.top_lyric)).round();
         let main_bar_y = top_h;
-        let top_lyric_rect = (top_h > 0.0).then(|| RectF::from_xywh(0.0, 0.0, width, top_h));
+        let top_lyric_rect = (top_h >= 1.0).then(|| RectF::from_xywh(0.0, 0.0, width, top_h));
         let main_bar_rect = RectF::from_xywh(0.0, main_bar_y, width, MAIN_BAR_HEIGHT);
 
         let cover_rect = RectF::from_xywh(
@@ -207,8 +289,14 @@ impl MiniLayout {
 
         let mut cursor_y = main_bar_rect.bottom;
 
-        let bottom_info_rect = if panels.shows_bottom_info() {
-            let r = RectF::from_xywh(0.0, cursor_y, width, BOTTOM_INFO_HEIGHT);
+        // Strictly suppress bottom song info strip whenever playlist or volume is open.
+        let bottom_info_h = if panels.playlist_open || panels.volume_open {
+            0.0
+        } else {
+            (BOTTOM_INFO_HEIGHT * ease_out_cubic(anim.bottom_info)).round()
+        };
+        let bottom_info_rect = if bottom_info_h >= 1.0 {
+            let r = RectF::from_xywh(0.0, cursor_y, width, bottom_info_h);
             cursor_y = r.bottom;
             Some(r)
         } else {
@@ -534,11 +622,16 @@ impl MiniPalette {
 
 /// Resolved lyric typography derived from Enji's `DesktopLyricStyle` settings,
 /// scaled cleanly into the compact Mini window bar & top pull-out strip.
+///
+/// Foreground color is fixed to crisp theme-adaptive white (dark mode) or deep
+/// charcoal black (light mode), with dark shadow/outline in dark mode and a
+/// frosted white glow/emboss halo in light mode so black text never turns muddy.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MiniLyricStyle {
     pub font_size: f32,
     pub color: Rgba,
     pub effect: DesktopLyricEffect,
+    pub effect_color: Rgba,
     pub effect_alpha: f32,
 }
 
@@ -548,33 +641,31 @@ impl MiniLyricStyle {
         let t = ((style.primary_size.clamp(10.0, 72.0) - 10.0) / 62.0) as f32;
         let font_size = 11.5 + t * 4.0;
 
-        let opacity = (style.opacity.clamp(25.0, 100.0) / 100.0) as f32;
-        let raw = style.primary_rgb.clamp(0, 0xffffff) as u32;
-        let [_, r_u8, g_u8, b_u8] = raw.to_be_bytes();
-        let (mut r, mut g, mut b) = (
-            r_u8 as f32 / 255.0,
-            g_u8 as f32 / 255.0,
-            b_u8 as f32 / 255.0,
-        );
+        let opacity = (style.opacity.clamp(35.0, 100.0) / 100.0) as f32;
 
-        // Guard against unreadable pure-white default desktop lyrics on a light solid surface.
-        let luma = 0.299 * r + 0.587 * g + 0.114 * b;
-        if !dark && luma > 0.88 && matches!(style.effect, DesktopLyricEffect::None) {
-            r = 0.12;
-            g = 0.13;
-            b = 0.16;
-        }
-
-        let effect_alpha = match style.effect {
-            DesktopLyricEffect::None => 0.0,
-            DesktopLyricEffect::Shadow => 0.58 * opacity,
-            DesktopLyricEffect::Outline => 0.72 * opacity,
+        let (color, effect_rgb, effect_alpha) = if dark {
+            let ea = match style.effect {
+                DesktopLyricEffect::None => 0.0,
+                DesktopLyricEffect::Shadow => 0.48 * opacity,
+                DesktopLyricEffect::Outline => 0.68 * opacity,
+            };
+            ([0.97, 0.98, 1.0, opacity], [0.0, 0.0, 0.0], ea)
+        } else {
+            // Light mode: crisp deep charcoal black text paired with a soft
+            // frosted white emboss/halo so text pops cleanly over light Acrylic.
+            let ea = match style.effect {
+                DesktopLyricEffect::None => 0.0,
+                DesktopLyricEffect::Shadow => 0.78 * opacity,
+                DesktopLyricEffect::Outline => 0.86 * opacity,
+            };
+            ([0.09, 0.10, 0.13, opacity], [1.0, 1.0, 1.0], ea)
         };
 
         Self {
             font_size,
-            color: [r, g, b, opacity],
+            color,
             effect: style.effect.clone(),
+            effect_color: [effect_rgb[0], effect_rgb[1], effect_rgb[2], effect_alpha],
             effect_alpha,
         }
     }
@@ -672,10 +763,30 @@ mod tests {
             opacity: 80.0,
             effect: DesktopLyricEffect::Outline,
         };
-        let resolved = MiniLyricStyle::from_desktop(&style, true);
-        assert!(resolved.font_size >= 11.5 && resolved.font_size <= 15.5);
-        assert!((resolved.color[1] - 1.0).abs() < 0.01);
-        assert!((resolved.color[3] - 0.8).abs() < 0.01);
-        assert!(resolved.effect_alpha > 0.5);
+        let dark_resolved = MiniLyricStyle::from_desktop(&style, true);
+        assert!(dark_resolved.font_size >= 11.5 && dark_resolved.font_size <= 15.5);
+        assert!(dark_resolved.color[0] > 0.9 && dark_resolved.color[1] > 0.9);
+        assert!((dark_resolved.color[3] - 0.8).abs() < 0.01);
+        assert_eq!(dark_resolved.effect_color[0], 0.0);
+
+        let light_resolved = MiniLyricStyle::from_desktop(&style, false);
+        assert!(light_resolved.color[0] < 0.15 && light_resolved.color[1] < 0.15);
+        assert_eq!(light_resolved.effect_color[0], 1.0);
+        assert!(light_resolved.effect_alpha > 0.5);
+    }
+
+    #[test]
+    fn animation_steps_smoothly_and_suppresses_bottom_info_when_playlist_open() {
+        let hover = PanelState { hovered: true, playlist_open: false, volume_open: false };
+        let mut anim = AnimState::default();
+        assert!(anim.step(hover, 0.075, 0.15));
+        assert!((anim.top_lyric - 0.5).abs() < 0.01);
+        assert!((anim.bottom_info - 0.5).abs() < 0.01);
+
+        let with_playlist = PanelState { hovered: true, playlist_open: true, volume_open: false };
+        anim.step(with_playlist, 0.016, 0.15);
+        assert_eq!(anim.bottom_info, 0.0);
+        let layout = MiniLayout::compute_animated(DEFAULT_WIDTH, with_playlist, anim);
+        assert!(layout.bottom_info_rect.is_none());
     }
 }

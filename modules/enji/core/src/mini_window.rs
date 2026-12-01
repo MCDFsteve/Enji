@@ -112,6 +112,13 @@ pub fn supported() -> bool {
     cfg!(target_os = "windows")
 }
 
+/// Pre-warm the background Win32 thread and Direct2D/DirectWrite factories at
+/// startup so the first Mini window open is instantaneous.
+pub fn warm_up() {
+    #[cfg(target_os = "windows")]
+    windows::warm_up();
+}
+
 /// Show or update the Mini window with the latest snapshot.
 pub fn show(snapshot: MiniSnapshot) {
     #[cfg(target_os = "windows")]

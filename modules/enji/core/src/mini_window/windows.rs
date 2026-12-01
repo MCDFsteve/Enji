@@ -1,13 +1,15 @@
 //! Native Windows Win32 host thread, frameless Acrylic/Solid DWM window,
-//! anchored hover/panel expansion, and mouse/DPI/theme event handling for the
-//! Enji Mini player window.
+//! anchored hover/panel expansion, smooth pull-out animation, native OS
+//! dragging, and mouse/DPI/theme event handling for the Enji Mini player window.
 
 use std::{
     cell::RefCell,
     ffi::c_void,
     mem::{size_of, size_of_val},
+    path::PathBuf,
     sync::{Mutex, OnceLock, mpsc},
     thread,
+    time::{Duration, Instant},
 };
 
 use enji_protocol::enji::Appearance;
@@ -22,7 +24,7 @@ use windows::{
             },
             Gdi::{
                 BeginPaint, EndPaint, GetMonitorInfoW, InvalidateRect, MONITOR_DEFAULTTONEAREST,
-                MONITORINFO, MonitorFromPoint, PAINTSTRUCT, ScreenToClient,
+                MONITORINFO, MonitorFromPoint, PAINTSTRUCT, ScreenToClient, ValidateRect,
             },
         },
         System::{
@@ -42,13 +44,14 @@ use windows::{
             WindowsAndMessaging::{
                 CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow,
                 DispatchMessageW, GetClientRect, GetCursorPos, GetMessageW, GetWindowRect,
-                HTCLIENT, HWND_MESSAGE, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_SIZEWE, KillTimer,
-                LoadCursorW, MSG, PostMessageW, PostQuitMessage, RegisterClassExW, SW_HIDE,
-                SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SetCursor, SetTimer, SetWindowPos, ShowWindow,
-                TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CAPTURECHANGED,
-                WM_CLOSE, WM_DPICHANGED, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP,
-                WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_SETCURSOR, WM_SETTINGCHANGE, WM_TIMER,
-                WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+                HTCAPTION, HTCLIENT, HWND_MESSAGE, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_SIZEWE,
+                KillTimer, LoadCursorW, MSG, PostMessageW, PostQuitMessage, RegisterClassExW,
+                SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOCOPYBITS, SendMessageW,
+                SetCursor, SetTimer, SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE,
+                WINDOW_STYLE, WM_APP, WM_CAPTURECHANGED, WM_CLOSE, WM_DPICHANGED, WM_ENTERSIZEMOVE,
+                WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+                WM_MOUSEWHEEL, WM_NCLBUTTONDOWN, WM_PAINT, WM_SETCURSOR, WM_SETTINGCHANGE,
+                WM_TIMER, WNDCLASSEXW, WS_CLIPCHILDREN, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
             },
         },
     },
@@ -58,25 +61,39 @@ use windows::{
 use super::{
     MiniAction, MiniPlacement, MiniSnapshot,
     layout::{
-        DEFAULT_WIDTH, HitZone, MAIN_BAR_HEIGHT, MAX_WIDTH, MIN_WIDTH, MiniLayout,
+        AnimState, DEFAULT_WIDTH, HitZone, MAIN_BAR_HEIGHT, MAX_WIDTH, MIN_WIDTH, MiniLayout,
         PLAYLIST_ROW_HEIGHT, PanelState, anchored_window_rect, scroll_to_reveal,
     },
-    render::{RenderState, Renderer},
+    render::{DecodedCover, RenderState, Renderer, decode_rounded_cover},
 };
 
 const WM_APP_WAKE: u32 = WM_APP + 1;
+const WM_APP_COVER_READY: u32 = WM_APP + 2;
 /// `WM_MOUSELEAVE` numeric constant (0x02A3), kept local to avoid Win32 metadata
 /// module splits between `UI::Controls` and `UI::WindowsAndMessaging`.
 const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
 
 const TIMER_LEAVE_ID: usize = 1;
+const TIMER_ANIM_ID: usize = 2;
 const LEAVE_DEBOUNCE_MS: u32 = 140;
+const ANIM_FRAME_MS: u32 = 16;
+const ANIM_DURATION_SECS: f32 = 0.15;
+const RESIZE_THROTTLE_MS: u64 = 16;
 const DRAG_THRESHOLD_PX: i32 = 4;
 
+type CoverResult = (u64, Option<PathBuf>, Option<DecodedCover>);
+
 enum HostMsg {
+    WarmUp,
     Show(MiniSnapshot),
     Hide,
     Shutdown,
+}
+
+enum MoveOutcome {
+    None,
+    Emit(MiniAction),
+    StartNativeMove,
 }
 
 struct Channel {
@@ -94,26 +111,43 @@ thread_local! {
     static HOST: RefCell<Option<HostState>> = const { RefCell::new(None) };
 }
 
-/// Show or update the native Mini window with the latest snapshot.
-pub fn show(snapshot: MiniSnapshot) {
+fn ensure_thread_and_send(msg: HostMsg) {
     let Ok(mut guard) = channel_cell().lock() else {
         return;
     };
 
-    if let Some(ch) = guard.as_ref() {
-        if ch.tx.send(HostMsg::Show(snapshot.clone())).is_ok() {
-            post_wake(ch.wake_hwnd);
-            return;
+    let msg = if let Some(ch) = guard.as_ref() {
+        match ch.tx.send(msg) {
+            Ok(()) => {
+                post_wake(ch.wake_hwnd);
+                return;
+            }
+            Err(mpsc::SendError(returned)) => {
+                *guard = None;
+                returned
+            }
         }
-        *guard = None;
-    }
+    } else {
+        msg
+    };
 
     if let Some(ch) = spawn_host_thread() {
         let wake_hwnd = ch.wake_hwnd;
-        let _ = ch.tx.send(HostMsg::Show(snapshot));
+        let _ = ch.tx.send(msg);
         *guard = Some(ch);
         post_wake(wake_hwnd);
     }
+}
+
+/// Pre-warm the background Win32 thread, hidden HWND, DWM frame, and Direct2D /
+/// DirectWrite factories so the very first Mini window open is instantaneous.
+pub fn warm_up() {
+    ensure_thread_and_send(HostMsg::WarmUp);
+}
+
+/// Show or update the native Mini window with the latest snapshot.
+pub fn show(snapshot: MiniSnapshot) {
+    ensure_thread_and_send(HostMsg::Show(snapshot));
 }
 
 /// Hide the native Mini window while keeping its host thread ready.
@@ -206,11 +240,12 @@ fn run_host_thread(rx: mpsc::Receiver<HostMsg>, ready_tx: mpsc::SyncSender<Optio
         }
     };
 
+    let wake_hwnd_raw = wake_hwnd.0 as isize;
     HOST.with(|cell| {
-        *cell.borrow_mut() = Some(HostState::new(rx, hinstance));
+        *cell.borrow_mut() = Some(HostState::new(rx, hinstance, wake_hwnd_raw));
     });
 
-    let _ = ready_tx.send(Some(wake_hwnd.0 as isize));
+    let _ = ready_tx.send(Some(wake_hwnd_raw));
 
     let mut msg = MSG::default();
     while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
@@ -267,9 +302,6 @@ enum DragMode {
     Move {
         start_screen_x: i32,
         start_screen_y: i32,
-        start_anchor_x: i32,
-        start_anchor_bar_y: i32,
-        moved: bool,
     },
     ResizeLeft {
         start_screen_x: i32,
@@ -291,12 +323,19 @@ enum DragMode {
 struct HostState {
     rx: mpsc::Receiver<HostMsg>,
     hinstance: HINSTANCE,
+    wake_hwnd_raw: isize,
     hwnd: Option<HWND>,
     visible: bool,
     renderer: Option<Renderer>,
 
+    cover_tx: mpsc::Sender<CoverResult>,
+    cover_rx: mpsc::Receiver<CoverResult>,
+    cover_path_requested: Option<PathBuf>,
+    cover_gen: u64,
+
     snapshot: Option<MiniSnapshot>,
     panels: PanelState,
+    anim: AnimState,
     layout: MiniLayout,
     hot: HitZone,
     pressed_zone: HitZone,
@@ -312,24 +351,40 @@ struct HostState {
     dark: bool,
     blur: bool,
     backdrop_applied: bool,
+    win10_acrylic_active: bool,
+    win10_acrylic_downgraded: bool,
 
     tracking_mouse: bool,
     leave_timer_active: bool,
+    anim_timer_active: bool,
+    last_anim_tick: Instant,
     drag: DragMode,
+    native_moving: bool,
+    in_size_move: bool,
+    pre_move_main_bar_y_px: i32,
+    last_resize_at: Option<Instant>,
 }
 
 impl HostState {
-    fn new(rx: mpsc::Receiver<HostMsg>, hinstance: HINSTANCE) -> Self {
+    fn new(rx: mpsc::Receiver<HostMsg>, hinstance: HINSTANCE, wake_hwnd_raw: isize) -> Self {
         let panels = PanelState::default();
+        let anim = AnimState::default();
+        let (cover_tx, cover_rx) = mpsc::channel();
         Self {
             rx,
             hinstance,
+            wake_hwnd_raw,
             hwnd: None,
             visible: false,
             renderer: None,
+            cover_tx,
+            cover_rx,
+            cover_path_requested: None,
+            cover_gen: 0,
             snapshot: None,
             panels,
-            layout: MiniLayout::compute(DEFAULT_WIDTH, panels),
+            anim,
+            layout: MiniLayout::compute_animated(DEFAULT_WIDTH, panels, anim),
             hot: HitZone::None,
             pressed_zone: HitZone::None,
             scroll_offset: 0.0,
@@ -342,20 +397,38 @@ impl HostState {
             dark: true,
             blur: true,
             backdrop_applied: false,
+            win10_acrylic_active: false,
+            win10_acrylic_downgraded: false,
             tracking_mouse: false,
             leave_timer_active: false,
+            anim_timer_active: false,
+            last_anim_tick: Instant::now(),
             drag: DragMode::None,
+            native_moving: false,
+            in_size_move: false,
+            pre_move_main_bar_y_px: 0,
+            last_resize_at: None,
         }
     }
 
     fn teardown(&mut self) {
         self.cancel_leave_timer();
+        self.stop_anim_timer();
         if !matches!(self.drag, DragMode::None) {
             unsafe {
                 let _ = ReleaseCapture();
             }
             self.drag = DragMode::None;
         }
+        if let Some(hwnd) = self.hwnd {
+            self.restore_win10_acrylic(hwnd);
+        }
+        self.native_moving = false;
+        self.in_size_move = false;
+        self.last_resize_at = None;
+        self.anim = AnimState::default();
+        self.cover_path_requested = None;
+        self.cover_gen = self.cover_gen.wrapping_add(1);
         self.renderer = None;
         if let Some(hwnd) = self.hwnd.take() {
             unsafe {
@@ -368,11 +441,15 @@ impl HostState {
 
     fn handle_wake(&mut self) {
         let mut latest_show: Option<MiniSnapshot> = None;
+        let mut want_warmup = false;
         let mut want_hide = false;
         let mut want_shutdown = false;
 
         loop {
             match self.rx.try_recv() {
+                Ok(HostMsg::WarmUp) => {
+                    want_warmup = true;
+                }
                 Ok(HostMsg::Show(snap)) => {
                     latest_show = Some(snap);
                     want_hide = false;
@@ -402,7 +479,33 @@ impl HostState {
 
         if let Some(snap) = latest_show {
             self.apply_show(snap);
+            return;
         }
+
+        if want_warmup {
+            self.apply_warm_up();
+        }
+    }
+
+    fn handle_cover_ready(&mut self) {
+        let mut updated = false;
+        while let Ok((generation, path, decoded)) = self.cover_rx.try_recv() {
+            if generation == self.cover_gen {
+                if let Some(renderer) = self.renderer.as_mut() {
+                    renderer.set_decoded_cover(path, decoded);
+                    updated = true;
+                }
+            }
+        }
+        if updated && self.visible {
+            if let Some(hwnd) = self.hwnd {
+                self.paint_now(hwnd);
+            }
+        }
+    }
+
+    fn apply_warm_up(&mut self) {
+        let _ = self.ensure_window();
     }
 
     fn ensure_window(&mut self) -> Option<HWND> {
@@ -433,9 +536,50 @@ impl HostState {
         if self.renderer.is_none() {
             self.renderer = Renderer::new().ok();
         }
+        prewarm_dwm_frame(hwnd);
         self.backdrop_applied = false;
+        self.win10_acrylic_active = false;
+        self.win10_acrylic_downgraded = false;
         self.last_rect = None;
         Some(hwnd)
+    }
+
+    fn request_cover_async(&mut self, cover_path: Option<PathBuf>) {
+        if cover_path == self.cover_path_requested {
+            return;
+        }
+
+        self.cover_gen = self.cover_gen.wrapping_add(1);
+        self.cover_path_requested = cover_path.clone();
+
+        match cover_path {
+            None => {
+                if let Some(renderer) = self.renderer.as_mut() {
+                    renderer.set_decoded_cover(None, None);
+                }
+            }
+            Some(path) => {
+                let generation = self.cover_gen;
+                let tx = self.cover_tx.clone();
+                let wake_raw = self.wake_hwnd_raw;
+                let _ = thread::Builder::new()
+                    .name("enji-mini-cover".to_string())
+                    .spawn(move || {
+                        let decoded = decode_rounded_cover(&path);
+                        if tx.send((generation, Some(path), decoded)).is_ok() && wake_raw != 0 {
+                            let wake_hwnd = HWND(wake_raw as *mut c_void);
+                            unsafe {
+                                let _ = PostMessageW(
+                                    Some(wake_hwnd),
+                                    WM_APP_COVER_READY,
+                                    WPARAM(0),
+                                    LPARAM(0),
+                                );
+                            }
+                        }
+                    });
+            }
+        }
     }
 
     fn apply_show(&mut self, snap: MiniSnapshot) {
@@ -464,19 +608,22 @@ impl HostState {
         if dark != self.dark || blur != self.blur || !self.backdrop_applied {
             self.dark = dark;
             self.blur = blur;
-            apply_backdrop(hwnd, self.dark, self.blur);
+            self.win10_acrylic_downgraded = false;
+            self.win10_acrylic_active = apply_backdrop(hwnd, self.dark, self.blur);
             self.backdrop_applied = true;
         }
 
+        self.request_cover_async(snap.cover_path.clone());
+
         let track_count = snap.queue.len();
         self.snapshot = Some(snap);
-        self.layout = MiniLayout::compute(self.logical_width, self.panels);
+        self.layout = MiniLayout::compute_animated(self.logical_width, self.panels, self.anim);
         self.scroll_offset = self
             .scroll_offset
             .clamp(0.0, self.layout.max_scroll(track_count));
 
         if !self.visible {
-            self.sync_geometry();
+            let _ = self.sync_geometry_only();
             unsafe {
                 let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             }
@@ -484,28 +631,36 @@ impl HostState {
             let new_scale = window_scale(hwnd);
             if (new_scale - self.scale).abs() > 0.001 {
                 self.scale = new_scale;
-                self.sync_geometry();
+                self.last_rect = None;
+                let _ = self.sync_geometry_only();
             }
+            self.paint_now(hwnd);
         } else {
-            self.sync_geometry();
+            self.sync_geometry_and_paint(hwnd);
         }
-
-        self.invalidate();
     }
 
     fn apply_hide(&mut self) {
         self.cancel_leave_timer();
+        self.stop_anim_timer();
         if !matches!(self.drag, DragMode::None) {
             unsafe {
                 let _ = ReleaseCapture();
             }
             self.drag = DragMode::None;
         }
+        if let Some(hwnd) = self.hwnd {
+            self.restore_win10_acrylic(hwnd);
+        }
+        self.native_moving = false;
+        self.in_size_move = false;
+        self.last_resize_at = None;
         self.panels.hovered = false;
+        self.anim = AnimState::default();
         self.hot = HitZone::None;
         self.pressed_zone = HitZone::None;
         self.tracking_mouse = false;
-        self.layout = MiniLayout::compute(self.logical_width, self.panels);
+        self.layout = MiniLayout::compute_animated(self.logical_width, self.panels, self.anim);
         self.last_rect = None;
 
         if let Some(hwnd) = self.hwnd {
@@ -516,15 +671,19 @@ impl HostState {
         self.visible = false;
     }
 
-    fn sync_geometry(&mut self) {
+    fn sync_geometry_only(&mut self) -> bool {
         let Some(hwnd) = self.hwnd else {
-            return;
+            return false;
         };
-        self.layout = MiniLayout::compute(self.logical_width, self.panels);
+        self.layout = MiniLayout::compute_animated(self.logical_width, self.panels, self.anim);
         if let Some(snap) = &self.snapshot {
             self.scroll_offset = self
                 .scroll_offset
                 .clamp(0.0, self.layout.max_scroll(snap.queue.len()));
+        }
+
+        if self.in_size_move {
+            return false;
         }
 
         let probe_x = self.anchor_x + (self.layout.width * self.scale * 0.5).round() as i32;
@@ -549,8 +708,34 @@ impl HostState {
             self.last_rect = Some(rect);
             let (x, y, w, h) = rect;
             unsafe {
-                let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE);
+                let _ = SetWindowPos(
+                    hwnd,
+                    Some(HWND_TOPMOST),
+                    x,
+                    y,
+                    w,
+                    h,
+                    SWP_NOACTIVATE | SWP_NOCOPYBITS,
+                );
             }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn sync_geometry(&mut self) {
+        if self.sync_geometry_only() && self.visible {
+            if let Some(hwnd) = self.hwnd {
+                self.paint_now(hwnd);
+            }
+        }
+    }
+
+    fn sync_geometry_and_paint(&mut self, hwnd: HWND) {
+        let _ = self.sync_geometry_only();
+        if self.visible {
+            self.paint_now(hwnd);
         }
     }
 
@@ -558,6 +743,56 @@ impl HostState {
         if let Some(hwnd) = self.hwnd {
             unsafe {
                 let _ = InvalidateRect(Some(hwnd), None, false);
+            }
+        }
+    }
+
+    fn render_frame(&mut self, hwnd: HWND) {
+        let mut rc = RECT::default();
+        let _ = unsafe { GetClientRect(hwnd, &mut rc) };
+        let width_px = (rc.right - rc.left).max(1) as u32;
+        let height_px = (rc.bottom - rc.top).max(1) as u32;
+
+        if let (Some(renderer), Some(snapshot)) = (self.renderer.as_mut(), self.snapshot.as_ref()) {
+            let state = RenderState {
+                snapshot,
+                layout: &self.layout,
+                panels: self.panels,
+                anim: self.anim,
+                hot: self.hot,
+                dark: self.dark,
+                scale: self.scale,
+                scroll_offset: self.scroll_offset,
+            };
+            if renderer.paint(hwnd, width_px, height_px, &state).is_err() {
+                renderer.reset_target();
+                let _ = renderer.paint(hwnd, width_px, height_px, &state);
+            }
+        }
+    }
+
+    fn paint_now(&mut self, hwnd: HWND) {
+        if !self.visible {
+            return;
+        }
+        self.render_frame(hwnd);
+        unsafe {
+            let _ = ValidateRect(Some(hwnd), None);
+        }
+    }
+
+    fn downgrade_win10_acrylic(&mut self, hwnd: HWND) {
+        if self.win10_acrylic_active && self.blur && !self.win10_acrylic_downgraded {
+            apply_win10_accent(hwnd, ACCENT_ENABLE_BLURBEHIND);
+            self.win10_acrylic_downgraded = true;
+        }
+    }
+
+    fn restore_win10_acrylic(&mut self, hwnd: HWND) {
+        if self.win10_acrylic_downgraded {
+            self.win10_acrylic_downgraded = false;
+            if self.win10_acrylic_active && self.blur {
+                apply_win10_accent(hwnd, ACCENT_ENABLE_ACRYLICBLURBEHIND);
             }
         }
     }
@@ -599,9 +834,36 @@ impl HostState {
         }
     }
 
+    fn ensure_anim_running(&mut self, hwnd: HWND) {
+        if !self.anim.is_settled(self.panels) {
+            if !self.anim_timer_active {
+                let timer = unsafe { SetTimer(Some(hwnd), TIMER_ANIM_ID, ANIM_FRAME_MS, None) };
+                if timer != 0 {
+                    self.anim_timer_active = true;
+                    self.last_anim_tick = Instant::now();
+                }
+            }
+        } else {
+            self.stop_anim_timer();
+        }
+    }
+
+    fn stop_anim_timer(&mut self) {
+        if self.anim_timer_active {
+            if let Some(hwnd) = self.hwnd {
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), TIMER_ANIM_ID);
+                }
+            }
+            self.anim_timer_active = false;
+        }
+    }
+
     fn client_logical_from_cursor(&self, hwnd: HWND, fallback: (f32, f32)) -> (f32, f32) {
         let mut pt = POINT::default();
-        if unsafe { GetCursorPos(&mut pt) }.is_ok() && unsafe { ScreenToClient(hwnd, &mut pt) }.as_bool() {
+        if unsafe { GetCursorPos(&mut pt) }.is_ok()
+            && unsafe { ScreenToClient(hwnd, &mut pt) }.as_bool()
+        {
             (pt.x as f32 / self.scale, pt.y as f32 / self.scale)
         } else {
             fallback
@@ -645,87 +907,87 @@ impl HostState {
         }
     }
 
+    fn compute_resize_left(
+        &self,
+        cursor_x: i32,
+        start_screen_x: i32,
+        start_right_px: i32,
+        start_width: f32,
+    ) -> (f32, i32) {
+        let probe_y = self.anchor_bar_y + (MAIN_BAR_HEIGHT * self.scale * 0.5).round() as i32;
+        let work = monitor_work_area(POINT {
+            x: start_right_px - 1,
+            y: probe_y,
+        });
+        let max_width_from_left = ((start_right_px - work.left) as f32 / self.scale).max(MIN_WIDTH);
+        let effective_max_width = MAX_WIDTH.min(max_width_from_left);
+        let dx_px = cursor_x - start_screen_x;
+        let new_width =
+            (start_width - dx_px as f32 / self.scale).clamp(MIN_WIDTH, effective_max_width);
+        let new_w_px = (new_width * self.scale).round() as i32;
+        let new_anchor_x = (start_right_px - new_w_px).max(work.left);
+        (new_width, new_anchor_x)
+    }
+
     fn handle_paint(&mut self, hwnd: HWND) {
         let mut ps = PAINTSTRUCT::default();
         let _hdc = unsafe { BeginPaint(hwnd, &mut ps) };
-
-        let mut rc = RECT::default();
-        let _ = unsafe { GetClientRect(hwnd, &mut rc) };
-        let width_px = (rc.right - rc.left).max(1) as u32;
-        let height_px = (rc.bottom - rc.top).max(1) as u32;
-
-        if let (Some(renderer), Some(snapshot)) = (self.renderer.as_mut(), self.snapshot.as_ref()) {
-            let state = RenderState {
-                snapshot,
-                layout: &self.layout,
-                panels: self.panels,
-                hot: self.hot,
-                dark: self.dark,
-                scale: self.scale,
-                scroll_offset: self.scroll_offset,
-            };
-            if renderer.paint(hwnd, width_px, height_px, &state).is_err() {
-                renderer.reset_target();
-                let _ = renderer.paint(hwnd, width_px, height_px, &state);
-            }
-        }
-
+        self.render_frame(hwnd);
         unsafe {
             let _ = EndPaint(hwnd, &ps);
         }
     }
 
-    fn handle_mouse_move(&mut self, hwnd: HWND, lparam: LPARAM) -> Option<MiniAction> {
+    fn handle_mouse_move(&mut self, hwnd: HWND, lparam: LPARAM) -> MoveOutcome {
         let mut lx = get_x_lparam(lparam) as f32 / self.scale;
         let mut ly = get_y_lparam(lparam) as f32 / self.scale;
 
         self.cancel_leave_timer();
         self.arm_mouse_leave(hwnd);
 
+        let mut need_sync_paint = false;
         let mut need_repaint = false;
         if !self.panels.hovered {
             self.panels.hovered = true;
-            self.sync_geometry();
-            // Client origin shifted upward by TOP_LYRIC_HEIGHT; refresh logical pointer.
-            let (nx, ny) =
-                self.client_logical_from_cursor(hwnd, (lx, ly + self.layout.main_bar_y));
+            self.anim.step(self.panels, 0.016, ANIM_DURATION_SECS);
+            self.last_anim_tick = Instant::now();
+            self.ensure_anim_running(hwnd);
+            let _ = self.sync_geometry_only();
+            // Client origin shifted upward as top_lyric_rect opened; refresh logical pointer.
+            let (nx, ny) = self.client_logical_from_cursor(hwnd, (lx, ly + self.layout.main_bar_y));
             lx = nx;
             ly = ny;
-            need_repaint = true;
+            need_sync_paint = true;
         }
 
         match self.drag {
             DragMode::Move {
                 start_screen_x,
                 start_screen_y,
-                start_anchor_x,
-                start_anchor_bar_y,
-                mut moved,
             } => {
                 let mut pt = POINT::default();
                 if unsafe { GetCursorPos(&mut pt) }.is_ok() {
                     let dx = pt.x - start_screen_x;
                     let dy = pt.y - start_screen_y;
-                    if !moved && (dx.abs() >= DRAG_THRESHOLD_PX || dy.abs() >= DRAG_THRESHOLD_PX) {
-                        moved = true;
-                    }
-                    self.drag = DragMode::Move {
-                        start_screen_x,
-                        start_screen_y,
-                        start_anchor_x,
-                        start_anchor_bar_y,
-                        moved,
-                    };
-                    if moved {
-                        self.anchor_x = start_anchor_x + dx;
-                        self.anchor_bar_y = start_anchor_bar_y + dy;
-                        self.sync_geometry();
+                    if dx.abs() >= DRAG_THRESHOLD_PX || dy.abs() >= DRAG_THRESHOLD_PX {
+                        unsafe {
+                            let _ = ReleaseCapture();
+                        }
+                        self.drag = DragMode::None;
+                        self.native_moving = true;
+                        self.pre_move_main_bar_y_px =
+                            (self.layout.main_bar_y * self.scale).round() as i32;
+                        self.downgrade_win10_acrylic(hwnd);
+                        if need_sync_paint {
+                            self.paint_now(hwnd);
+                        }
+                        return MoveOutcome::StartNativeMove;
                     }
                 }
-                if need_repaint {
-                    self.invalidate();
+                if need_sync_paint {
+                    self.paint_now(hwnd);
                 }
-                return None;
+                return MoveOutcome::None;
             }
             DragMode::ResizeLeft {
                 start_screen_x,
@@ -733,73 +995,89 @@ impl HostState {
                 start_width,
                 mut moved,
             } => {
-                let mut pt = POINT::default();
-                if unsafe { GetCursorPos(&mut pt) }.is_ok() {
-                    let dx_px = pt.x - start_screen_x;
-                    let new_width =
-                        (start_width - dx_px as f32 / self.scale).clamp(MIN_WIDTH, MAX_WIDTH);
-                    let new_w_px = (new_width * self.scale).round() as i32;
-                    let new_anchor_x = start_right_px - new_w_px;
-                    if (new_width - self.logical_width).abs() > 0.01
-                        || new_anchor_x != self.anchor_x
-                    {
-                        self.logical_width = new_width;
-                        self.anchor_x = new_anchor_x;
-                        moved = true;
-                        self.sync_geometry();
-                        need_repaint = true;
+                let throttled = self
+                    .last_resize_at
+                    .is_some_and(|t| t.elapsed() < Duration::from_millis(RESIZE_THROTTLE_MS));
+                if !throttled {
+                    let mut pt = POINT::default();
+                    if unsafe { GetCursorPos(&mut pt) }.is_ok() {
+                        let (new_width, new_anchor_x) = self.compute_resize_left(
+                            pt.x,
+                            start_screen_x,
+                            start_right_px,
+                            start_width,
+                        );
+                        if (new_width - self.logical_width).abs() > 0.01
+                            || new_anchor_x != self.anchor_x
+                        {
+                            self.logical_width = new_width;
+                            self.anchor_x = new_anchor_x;
+                            moved = true;
+                            self.last_resize_at = Some(Instant::now());
+                            self.sync_geometry_and_paint(hwnd);
+                            need_sync_paint = false;
+                        }
+                        self.drag = DragMode::ResizeLeft {
+                            start_screen_x,
+                            start_right_px,
+                            start_width,
+                            moved,
+                        };
                     }
-                    self.drag = DragMode::ResizeLeft {
-                        start_screen_x,
-                        start_right_px,
-                        start_width,
-                        moved,
-                    };
                 }
-                if need_repaint {
-                    self.invalidate();
+                if need_sync_paint {
+                    self.paint_now(hwnd);
                 }
-                return None;
+                return MoveOutcome::None;
             }
             DragMode::ResizeRight {
                 start_screen_x,
                 start_width,
                 mut moved,
             } => {
-                let mut pt = POINT::default();
-                if unsafe { GetCursorPos(&mut pt) }.is_ok() {
-                    let dx_px = pt.x - start_screen_x;
-                    let new_width =
-                        (start_width + dx_px as f32 / self.scale).clamp(MIN_WIDTH, MAX_WIDTH);
-                    if (new_width - self.logical_width).abs() > 0.01 {
-                        self.logical_width = new_width;
-                        moved = true;
-                        self.sync_geometry();
-                        need_repaint = true;
+                let throttled = self
+                    .last_resize_at
+                    .is_some_and(|t| t.elapsed() < Duration::from_millis(RESIZE_THROTTLE_MS));
+                if !throttled {
+                    let mut pt = POINT::default();
+                    if unsafe { GetCursorPos(&mut pt) }.is_ok() {
+                        let dx_px = pt.x - start_screen_x;
+                        let new_width =
+                            (start_width + dx_px as f32 / self.scale).clamp(MIN_WIDTH, MAX_WIDTH);
+                        if (new_width - self.logical_width).abs() > 0.01 {
+                            self.logical_width = new_width;
+                            moved = true;
+                            self.last_resize_at = Some(Instant::now());
+                            self.sync_geometry_and_paint(hwnd);
+                            need_sync_paint = false;
+                        }
+                        self.drag = DragMode::ResizeRight {
+                            start_screen_x,
+                            start_width,
+                            moved,
+                        };
                     }
-                    self.drag = DragMode::ResizeRight {
-                        start_screen_x,
-                        start_width,
-                        moved,
-                    };
                 }
-                if need_repaint {
-                    self.invalidate();
+                if need_sync_paint {
+                    self.paint_now(hwnd);
                 }
-                return None;
+                return MoveOutcome::None;
             }
             DragMode::Volume => {
-                if need_repaint {
-                    self.invalidate();
+                if need_sync_paint {
+                    self.paint_now(hwnd);
                 }
-                return self.apply_volume_at_x(lx);
+                return match self.apply_volume_at_x(lx) {
+                    Some(action) => MoveOutcome::Emit(action),
+                    None => MoveOutcome::None,
+                };
             }
             DragMode::Scrollbar { grab_offset_y } => {
-                if need_repaint {
-                    self.invalidate();
+                if need_sync_paint {
+                    self.paint_now(hwnd);
                 }
                 self.update_scrollbar_from_y(ly, grab_offset_y);
-                return None;
+                return MoveOutcome::None;
             }
             DragMode::None => {}
         }
@@ -812,10 +1090,12 @@ impl HostState {
             need_repaint = true;
         }
 
-        if need_repaint {
+        if need_sync_paint {
+            self.paint_now(hwnd);
+        } else if need_repaint {
             self.invalidate();
         }
-        None
+        MoveOutcome::None
     }
 
     fn handle_mouse_leave(&mut self, hwnd: HWND) {
@@ -825,7 +1105,7 @@ impl HostState {
 
     fn handle_leave_timer(&mut self, hwnd: HWND) {
         self.cancel_leave_timer();
-        if !matches!(self.drag, DragMode::None) {
+        if !matches!(self.drag, DragMode::None) || self.in_size_move {
             return;
         }
         if cursor_inside_window(hwnd) {
@@ -835,8 +1115,110 @@ impl HostState {
         if self.panels.hovered || self.hot != HitZone::None {
             self.panels.hovered = false;
             self.hot = HitZone::None;
-            self.sync_geometry();
-            self.invalidate();
+            self.anim.step(self.panels, 0.016, ANIM_DURATION_SECS);
+            self.last_anim_tick = Instant::now();
+            self.ensure_anim_running(hwnd);
+            self.sync_geometry_and_paint(hwnd);
+        }
+    }
+
+    fn handle_anim_timer(&mut self, hwnd: HWND) {
+        let now = Instant::now();
+        let dt = now
+            .saturating_duration_since(self.last_anim_tick)
+            .as_secs_f32()
+            .clamp(0.001, 0.05);
+        self.last_anim_tick = now;
+
+        if !self.visible {
+            self.stop_anim_timer();
+            return;
+        }
+
+        if self.in_size_move {
+            return;
+        }
+
+        let changed = self.anim.step(self.panels, dt, ANIM_DURATION_SECS);
+        if changed {
+            let _ = self.sync_geometry_only();
+            if matches!(self.drag, DragMode::None) && cursor_inside_window(hwnd) {
+                let (lx, ly) = self.client_logical_from_cursor(hwnd, (-1.0, -1.0));
+                if lx >= 0.0 && ly >= 0.0 {
+                    self.hot = self.layout.hit_test(
+                        lx,
+                        ly,
+                        self.panels,
+                        self.track_count(),
+                        self.scroll_offset,
+                    );
+                }
+            }
+            self.paint_now(hwnd);
+        }
+
+        if self.anim.is_settled(self.panels) {
+            self.stop_anim_timer();
+        }
+    }
+
+    fn handle_enter_size_move(&mut self) {
+        self.in_size_move = true;
+        self.cancel_leave_timer();
+    }
+
+    fn handle_exit_size_move(&mut self, hwnd: HWND) -> Option<MiniAction> {
+        self.in_size_move = false;
+        let was_native_moving = std::mem::replace(&mut self.native_moving, false);
+        self.restore_win10_acrylic(hwnd);
+
+        let action = if let Some(rc) = window_rect(hwnd) {
+            let new_scale = window_scale(hwnd);
+            let dpi_changed = (new_scale - self.scale).abs() > 0.001 || self.last_rect.is_none();
+            self.scale = new_scale;
+            let bar_y_px = if was_native_moving && !dpi_changed {
+                self.pre_move_main_bar_y_px
+            } else {
+                (self.layout.main_bar_y * self.scale).round() as i32
+            };
+            self.anchor_x = rc.left;
+            self.anchor_bar_y = rc.top + bar_y_px;
+            let expected_w = (self.layout.width * self.scale).round().max(1.0) as i32;
+            let expected_h = (self.layout.total_height * self.scale).round().max(1.0) as i32;
+            if dpi_changed || (rc.right - rc.left) != expected_w || (rc.bottom - rc.top) != expected_h {
+                self.last_rect = None;
+                self.sync_geometry_and_paint(hwnd);
+                if let Some(final_rc) = window_rect(hwnd) {
+                    let final_bar_y = (self.layout.main_bar_y * self.scale).round() as i32;
+                    self.anchor_x = final_rc.left;
+                    self.anchor_bar_y = final_rc.top + final_bar_y;
+                }
+            } else {
+                self.last_rect = Some((rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top));
+            }
+            Some(MiniAction::PlacementChanged(MiniPlacement {
+                x: self.anchor_x,
+                y: self.anchor_bar_y,
+                width: self.logical_width.round() as i32,
+            }))
+        } else {
+            None
+        };
+
+        if cursor_inside_window(hwnd) {
+            self.arm_mouse_leave(hwnd);
+        } else if self.panels.hovered {
+            self.start_leave_timer(hwnd);
+        }
+
+        action
+    }
+
+    fn finish_native_move_fallback(&mut self, hwnd: HWND) {
+        if self.native_moving {
+            self.native_moving = false;
+            self.in_size_move = false;
+            self.restore_win10_acrylic(hwnd);
         }
     }
 
@@ -855,15 +1237,17 @@ impl HostState {
             HitZone::ResizeLeft => {
                 let mut pt = POINT::default();
                 let _ = unsafe { GetCursorPos(&mut pt) };
-                let right_px = window_rect(hwnd)
-                    .map(|rc| rc.right)
-                    .unwrap_or_else(|| self.anchor_x + (self.logical_width * self.scale).round() as i32);
+                let right_px = window_rect(hwnd).map(|rc| rc.right).unwrap_or_else(|| {
+                    self.anchor_x + (self.logical_width * self.scale).round() as i32
+                });
                 self.drag = DragMode::ResizeLeft {
                     start_screen_x: pt.x,
                     start_right_px: right_px,
                     start_width: self.logical_width,
                     moved: false,
                 };
+                self.last_resize_at = None;
+                self.downgrade_win10_acrylic(hwnd);
                 unsafe {
                     let _ = SetCapture(hwnd);
                 }
@@ -877,6 +1261,8 @@ impl HostState {
                     start_width: self.logical_width,
                     moved: false,
                 };
+                self.last_resize_at = None;
+                self.downgrade_win10_acrylic(hwnd);
                 unsafe {
                     let _ = SetCapture(hwnd);
                 }
@@ -885,15 +1271,9 @@ impl HostState {
             HitZone::DragBar => {
                 let mut pt = POINT::default();
                 let _ = unsafe { GetCursorPos(&mut pt) };
-                let (cur_x, cur_bar_y) = window_rect(hwnd)
-                    .map(|rc| (rc.left, rc.top + (self.layout.main_bar_y * self.scale).round() as i32))
-                    .unwrap_or((self.anchor_x, self.anchor_bar_y));
                 self.drag = DragMode::Move {
                     start_screen_x: pt.x,
                     start_screen_y: pt.y,
-                    start_anchor_x: cur_x,
-                    start_anchor_bar_y: cur_bar_y,
-                    moved: false,
                 };
                 unsafe {
                     let _ = SetCapture(hwnd);
@@ -941,38 +1321,101 @@ impl HostState {
     fn handle_lbutton_up(&mut self, hwnd: HWND, lparam: LPARAM) -> Option<MiniAction> {
         let drag = std::mem::replace(&mut self.drag, DragMode::None);
         let pressed = std::mem::replace(&mut self.pressed_zone, HitZone::None);
+        self.last_resize_at = None;
         unsafe {
             let _ = ReleaseCapture();
         }
+        self.restore_win10_acrylic(hwnd);
 
-        let lx = get_x_lparam(lparam) as f32 / self.scale;
-        let ly = get_y_lparam(lparam) as f32 / self.scale;
-        let current_hit =
-            self.layout
-                .hit_test(lx, ly, self.panels, self.track_count(), self.scroll_offset);
-        self.hot = current_hit;
-
+        let mut already_painted = false;
         let action = match drag {
-            DragMode::Move { moved: true, .. }
-            | DragMode::ResizeLeft { moved: true, .. }
-            | DragMode::ResizeRight { moved: true, .. } => {
-                if let Some(rc) = window_rect(hwnd) {
-                    self.anchor_x = rc.left;
-                    self.anchor_bar_y =
-                        rc.top + (self.layout.main_bar_y * self.scale).round() as i32;
+            DragMode::ResizeLeft {
+                start_screen_x,
+                start_right_px,
+                start_width,
+                mut moved,
+            } => {
+                let mut pt = POINT::default();
+                if unsafe { GetCursorPos(&mut pt) }.is_ok() {
+                    let (new_width, new_anchor_x) =
+                        self.compute_resize_left(pt.x, start_screen_x, start_right_px, start_width);
+                    if (new_width - self.logical_width).abs() > 0.01
+                        || new_anchor_x != self.anchor_x
+                    {
+                        self.logical_width = new_width;
+                        self.anchor_x = new_anchor_x;
+                        moved = true;
+                        self.sync_geometry_and_paint(hwnd);
+                        already_painted = true;
+                    }
                 }
-                Some(MiniAction::PlacementChanged(MiniPlacement {
-                    x: self.anchor_x,
-                    y: self.anchor_bar_y,
-                    width: self.logical_width.round() as i32,
-                }))
+                if moved {
+                    if let Some(rc) = window_rect(hwnd) {
+                        self.anchor_x = rc.left;
+                        self.anchor_bar_y =
+                            rc.top + (self.layout.main_bar_y * self.scale).round() as i32;
+                        self.last_rect =
+                            Some((rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top));
+                    }
+                    Some(MiniAction::PlacementChanged(MiniPlacement {
+                        x: self.anchor_x,
+                        y: self.anchor_bar_y,
+                        width: self.logical_width.round() as i32,
+                    }))
+                } else {
+                    None
+                }
+            }
+            DragMode::ResizeRight {
+                start_screen_x,
+                start_width,
+                mut moved,
+            } => {
+                let mut pt = POINT::default();
+                if unsafe { GetCursorPos(&mut pt) }.is_ok() {
+                    let dx_px = pt.x - start_screen_x;
+                    let new_width =
+                        (start_width + dx_px as f32 / self.scale).clamp(MIN_WIDTH, MAX_WIDTH);
+                    if (new_width - self.logical_width).abs() > 0.01 {
+                        self.logical_width = new_width;
+                        moved = true;
+                        self.sync_geometry_and_paint(hwnd);
+                        already_painted = true;
+                    }
+                }
+                if moved {
+                    if let Some(rc) = window_rect(hwnd) {
+                        self.anchor_x = rc.left;
+                        self.anchor_bar_y =
+                            rc.top + (self.layout.main_bar_y * self.scale).round() as i32;
+                        self.last_rect =
+                            Some((rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top));
+                    }
+                    Some(MiniAction::PlacementChanged(MiniPlacement {
+                        x: self.anchor_x,
+                        y: self.anchor_bar_y,
+                        width: self.logical_width.round() as i32,
+                    }))
+                } else {
+                    None
+                }
             }
             DragMode::Volume | DragMode::Scrollbar { .. } => None,
-            DragMode::None
-            | DragMode::Move { moved: false, .. }
-            | DragMode::ResizeLeft { moved: false, .. }
-            | DragMode::ResizeRight { moved: false, .. } => {
+            DragMode::None | DragMode::Move { .. } => {
+                let lx = get_x_lparam(lparam) as f32 / self.scale;
+                let ly = get_y_lparam(lparam) as f32 / self.scale;
+                let current_hit = self.layout.hit_test(
+                    lx,
+                    ly,
+                    self.panels,
+                    self.track_count(),
+                    self.scroll_offset,
+                );
+                self.hot = current_hit;
                 if pressed != HitZone::None && pressed == current_hit {
+                    if matches!(pressed, HitZone::VolumeToggle | HitZone::PlaylistToggle) {
+                        already_painted = true;
+                    }
                     self.activate_zone(pressed)
                 } else {
                     None
@@ -980,13 +1423,34 @@ impl HostState {
             }
         };
 
+        if matches!(
+            drag,
+            DragMode::ResizeLeft { .. }
+                | DragMode::ResizeRight { .. }
+                | DragMode::Volume
+                | DragMode::Scrollbar { .. }
+        ) {
+            let (lx, ly) = self.client_logical_from_cursor(
+                hwnd,
+                (
+                    get_x_lparam(lparam) as f32 / self.scale,
+                    get_y_lparam(lparam) as f32 / self.scale,
+                ),
+            );
+            self.hot =
+                self.layout
+                    .hit_test(lx, ly, self.panels, self.track_count(), self.scroll_offset);
+        }
+
         if cursor_inside_window(hwnd) {
             self.arm_mouse_leave(hwnd);
         } else if self.panels.hovered {
             self.start_leave_timer(hwnd);
         }
 
-        self.invalidate();
+        if !already_painted {
+            self.invalidate();
+        }
         action
     }
 
@@ -1004,14 +1468,20 @@ impl HostState {
             }
             HitZone::VolumeToggle => {
                 self.panels.volume_open = !self.panels.volume_open;
-                self.sync_geometry();
-                self.invalidate();
+                if self.panels.volume_open {
+                    self.anim.bottom_info = 0.0;
+                }
+                if let Some(hwnd) = self.hwnd {
+                    self.ensure_anim_running(hwnd);
+                    self.sync_geometry_and_paint(hwnd);
+                }
                 None
             }
             HitZone::VolumeMute => Some(MiniAction::ToggleMute),
             HitZone::PlaylistToggle => {
                 self.panels.playlist_open = !self.panels.playlist_open;
                 if self.panels.playlist_open {
+                    self.anim.bottom_info = 0.0;
                     if let Some(snap) = &self.snapshot {
                         let active_row = snap
                             .queue
@@ -1030,8 +1500,10 @@ impl HostState {
                         }
                     }
                 }
-                self.sync_geometry();
-                self.invalidate();
+                if let Some(hwnd) = self.hwnd {
+                    self.ensure_anim_running(hwnd);
+                    self.sync_geometry_and_paint(hwnd);
+                }
                 None
             }
             HitZone::Close => Some(MiniAction::HideMini),
@@ -1050,7 +1522,12 @@ impl HostState {
         }
     }
 
-    fn handle_mouse_wheel(&mut self, hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<MiniAction> {
+    fn handle_mouse_wheel(
+        &mut self,
+        hwnd: HWND,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> Option<MiniAction> {
         let delta = ((wparam.0 >> 16) & 0xffff) as i16;
         if delta == 0 {
             return None;
@@ -1067,16 +1544,20 @@ impl HostState {
         let lx = pt.x as f32 / self.scale;
         let ly = pt.y as f32 / self.scale;
 
-        if self.layout.playlist_rect.is_some_and(|r| r.contains(lx, ly)) {
+        if self
+            .layout
+            .playlist_rect
+            .is_some_and(|r| r.contains(lx, ly))
+        {
             let track_count = self.track_count();
             let max_s = self.layout.max_scroll(track_count);
             let steps = delta as f32 / 120.0;
             let next = (self.scroll_offset - steps * PLAYLIST_ROW_HEIGHT * 1.5).clamp(0.0, max_s);
             if (next - self.scroll_offset).abs() > 0.01 {
                 self.scroll_offset = next;
-                self.hot = self
-                    .layout
-                    .hit_test(lx, ly, self.panels, track_count, self.scroll_offset);
+                self.hot =
+                    self.layout
+                        .hit_test(lx, ly, self.panels, track_count, self.scroll_offset);
                 self.invalidate();
             }
             return None;
@@ -1135,9 +1616,13 @@ impl HostState {
         let dpi = (wparam.0 & 0xffff) as u32;
         if dpi > 0 {
             self.scale = (dpi as f32 / 96.0).max(0.5);
+            self.pre_move_main_bar_y_px = (self.layout.main_bar_y * self.scale).round() as i32;
             self.last_rect = None;
-            self.sync_geometry();
-            self.invalidate();
+            if self.in_size_move {
+                self.invalidate();
+            } else {
+                self.sync_geometry();
+            }
         }
     }
 
@@ -1148,14 +1633,20 @@ impl HostState {
         let new_dark = resolve_dark(&snap.appearance);
         if new_dark != self.dark {
             self.dark = new_dark;
-            apply_backdrop(hwnd, self.dark, self.blur);
+            self.win10_acrylic_downgraded = false;
+            self.win10_acrylic_active = apply_backdrop(hwnd, self.dark, self.blur);
             self.invalidate();
         }
     }
 
     fn handle_capture_changed(&mut self, hwnd: HWND) {
+        if self.native_moving || self.in_size_move {
+            return;
+        }
         self.drag = DragMode::None;
         self.pressed_zone = HitZone::None;
+        self.last_resize_at = None;
+        self.restore_win10_acrylic(hwnd);
         if !cursor_inside_window(hwnd) && self.panels.hovered {
             self.start_leave_timer(hwnd);
         }
@@ -1173,6 +1664,16 @@ unsafe extern "system" fn wake_wnd_proc(
             if let Ok(mut guard) = cell.try_borrow_mut() {
                 if let Some(state) = guard.as_mut() {
                     state.handle_wake();
+                }
+            }
+        });
+        return LRESULT(0);
+    }
+    if msg == WM_APP_COVER_READY {
+        HOST.with(|cell| {
+            if let Ok(mut guard) = cell.try_borrow_mut() {
+                if let Some(state) = guard.as_mut() {
+                    state.handle_cover_ready();
                 }
             }
         });
@@ -1210,13 +1711,32 @@ unsafe extern "system" fn mini_wnd_proc(
             }
         }
         WM_MOUSEMOVE => {
-            let action = HOST.with(|cell| {
+            let outcome = HOST.with(|cell| {
                 cell.try_borrow_mut()
                     .ok()
-                    .and_then(|mut g| g.as_mut().and_then(|s| s.handle_mouse_move(hwnd, lparam)))
+                    .and_then(|mut g| g.as_mut().map(|s| s.handle_mouse_move(hwnd, lparam)))
+                    .unwrap_or(MoveOutcome::None)
             });
-            if let Some(action) = action {
-                super::emit(action);
+            match outcome {
+                MoveOutcome::None => {}
+                MoveOutcome::Emit(action) => super::emit(action),
+                MoveOutcome::StartNativeMove => {
+                    unsafe {
+                        let _ = SendMessageW(
+                            hwnd,
+                            WM_NCLBUTTONDOWN,
+                            Some(WPARAM(HTCAPTION as usize)),
+                            Some(LPARAM(0)),
+                        );
+                    }
+                    HOST.with(|cell| {
+                        if let Ok(mut guard) = cell.try_borrow_mut() {
+                            if let Some(state) = guard.as_mut() {
+                                state.finish_native_move_fallback(hwnd);
+                            }
+                        }
+                    });
+                }
             }
             LRESULT(0)
         }
@@ -1238,6 +1758,37 @@ unsafe extern "system" fn mini_wnd_proc(
                     }
                 }
             });
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == TIMER_ANIM_ID => {
+            HOST.with(|cell| {
+                if let Ok(mut guard) = cell.try_borrow_mut() {
+                    if let Some(state) = guard.as_mut() {
+                        state.handle_anim_timer(hwnd);
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_ENTERSIZEMOVE => {
+            HOST.with(|cell| {
+                if let Ok(mut guard) = cell.try_borrow_mut() {
+                    if let Some(state) = guard.as_mut() {
+                        state.handle_enter_size_move();
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_EXITSIZEMOVE => {
+            let action = HOST.with(|cell| {
+                cell.try_borrow_mut()
+                    .ok()
+                    .and_then(|mut g| g.as_mut().and_then(|s| s.handle_exit_size_move(hwnd)))
+            });
+            if let Some(action) = action {
+                super::emit(action);
+            }
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
@@ -1392,7 +1943,7 @@ fn system_prefers_dark() -> bool {
             w!("AppsUseLightTheme"),
             RRF_RT_REG_DWORD,
             None,
-            Some((&mut value as *mut u32).cast::<c_void>()),
+            Some((&raw mut value).cast::<c_void>()),
             Some(&raw mut size),
         )
     };
@@ -1420,12 +1971,13 @@ struct WindowCompositionAttribData {
 
 const WCA_ACCENT_POLICY: u32 = 19;
 const ACCENT_DISABLED: u32 = 0;
+const ACCENT_ENABLE_BLURBEHIND: u32 = 3;
 const ACCENT_ENABLE_ACRYLICBLURBEHIND: u32 = 4;
 
 type SetWindowCompositionAttributeFn =
     unsafe extern "system" fn(HWND, *mut WindowCompositionAttribData) -> BOOL;
 
-fn apply_backdrop(hwnd: HWND, dark: bool, blur: bool) {
+fn prewarm_dwm_frame(hwnd: HWND) {
     let margins = MARGINS {
         cxLeftWidth: -1,
         cxRightWidth: -1,
@@ -1445,6 +1997,12 @@ fn apply_backdrop(hwnd: HWND, dark: bool, blur: bool) {
             size_of_val(&corner) as u32,
         );
     }
+}
+
+/// Apply DWM backdrop & dark mode attributes. Returns `true` if Windows 10
+/// `SetWindowCompositionAttribute` Acrylic fallback is currently active.
+fn apply_backdrop(hwnd: HWND, dark: bool, blur: bool) -> bool {
+    prewarm_dwm_frame(hwnd);
 
     let dark_mode = BOOL::from(dark);
     unsafe {
@@ -1470,11 +2028,21 @@ fn apply_backdrop(hwnd: HWND, dark: bool, blur: bool) {
         )
     };
     if res.is_err() {
-        apply_win10_acrylic_fallback(hwnd, blur);
+        apply_win10_accent(
+            hwnd,
+            if blur {
+                ACCENT_ENABLE_ACRYLICBLURBEHIND
+            } else {
+                ACCENT_DISABLED
+            },
+        );
+        blur
+    } else {
+        false
     }
 }
 
-fn apply_win10_acrylic_fallback(hwnd: HWND, blur: bool) {
+fn apply_win10_accent(hwnd: HWND, accent_state: u32) {
     let Ok(user32) = (unsafe { GetModuleHandleW(w!("user32.dll")) }) else {
         return;
     };
@@ -1484,18 +2052,18 @@ fn apply_win10_acrylic_fallback(hwnd: HWND, blur: bool) {
     };
     let set_wca: SetWindowCompositionAttributeFn = unsafe { std::mem::transmute(proc) };
     let mut policy = AccentPolicy {
-        accent_state: if blur {
-            ACCENT_ENABLE_ACRYLICBLURBEHIND
-        } else {
-            ACCENT_DISABLED
-        },
+        accent_state,
         accent_flags: 0,
-        gradient_color: if blur { 0x0100_0000 } else { 0 },
+        gradient_color: if accent_state == ACCENT_ENABLE_ACRYLICBLURBEHIND {
+            0x0100_0000
+        } else {
+            0
+        },
         animation_id: 0,
     };
     let mut data = WindowCompositionAttribData {
         attrib: WCA_ACCENT_POLICY,
-        pv_data: (&mut policy as *mut AccentPolicy).cast::<c_void>(),
+        pv_data: (&raw mut policy).cast::<c_void>(),
         cb_data: size_of::<AccentPolicy>(),
     };
     unsafe {

@@ -6,7 +6,7 @@
 //! vector icons, and virtualized 10-row playlist rendering over Acrylic glass or
 //! solid surfaces.
 
-use std::path::PathBuf;
+use std::{cell::RefCell, collections::HashMap, path::PathBuf};
 
 use enji_protocol::enji::DesktopLyricEffect;
 use image::imageops::FilterType;
@@ -23,7 +23,7 @@ use windows::{
                 D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
                 D2D1_BITMAP_PROPERTIES, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
                 D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT,
-                D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_PRESENT_OPTIONS_NONE,
+                D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_PRESENT_OPTIONS_IMMEDIATELY,
                 D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
                 D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT,
                 D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1Bitmap, ID2D1Factory,
@@ -48,8 +48,9 @@ use windows_numerics::Vector2;
 use super::{
     MiniSnapshot,
     layout::{
-        COVER_RADIUS, COVER_SIZE, HitZone, MiniLayout, MiniLyricStyle, MiniPalette,
-        PLAYLIST_ROW_HEIGHT, PanelState, RectF, Rgba, SCROLLBAR_WIDTH,
+        AnimState, BOTTOM_INFO_HEIGHT, COVER_RADIUS, COVER_SIZE, HitZone, MiniLayout,
+        MiniLyricStyle, MiniPalette, PLAYLIST_ROW_HEIGHT, PanelState, RectF, Rgba, SCROLLBAR_WIDTH,
+        TOP_LYRIC_HEIGHT, ease_out_cubic,
     },
 };
 
@@ -61,16 +62,18 @@ pub struct RenderState<'a> {
     pub snapshot: &'a MiniSnapshot,
     pub layout: &'a MiniLayout,
     pub panels: PanelState,
+    pub anim: AnimState,
     pub hot: HitZone,
     pub dark: bool,
     pub scale: f32,
     pub scroll_offset: f32,
 }
 
-struct DecodedCover {
-    width: u32,
-    height: u32,
-    bgra: Vec<u8>,
+/// CPU-decoded, rounded-corner premultiplied BGRA8 album cover ready for GPU upload.
+pub struct DecodedCover {
+    pub width: u32,
+    pub height: u32,
+    pub bgra: Vec<u8>,
 }
 
 #[derive(Default)]
@@ -85,15 +88,13 @@ impl CoverCache {
         self.bitmap = None;
     }
 
-    fn sync_and_get(
+    fn get_or_upload(
         &mut self,
         target: &ID2D1HwndRenderTarget,
-        path: &Option<PathBuf>,
+        expected_path: &Option<PathBuf>,
     ) -> Option<ID2D1Bitmap> {
-        if self.source_path != *path {
-            self.source_path = path.clone();
-            self.bitmap = None;
-            self.decoded = path.as_deref().and_then(decode_rounded_cover);
+        if expected_path.is_none() || self.source_path != *expected_path {
+            return None;
         }
 
         if self.bitmap.is_none()
@@ -134,6 +135,8 @@ pub struct Renderer {
     target: Option<ID2D1HwndRenderTarget>,
     target_size: (u32, u32),
     cover: CoverCache,
+    brush_cache: RefCell<HashMap<[u8; 4], ID2D1SolidColorBrush>>,
+    text_format_cache: RefCell<HashMap<(u32, i32, i32), IDWriteTextFormat>>,
 }
 
 impl Renderer {
@@ -149,14 +152,25 @@ impl Renderer {
             target: None,
             target_size: (0, 0),
             cover: CoverCache::default(),
+            brush_cache: RefCell::new(HashMap::new()),
+            text_format_cache: RefCell::new(HashMap::new()),
         })
     }
 
-    /// Release device-dependent render target & GPU bitmaps (e.g. on device loss).
+    /// Supply an asynchronously decoded album cover (or clear it) so `paint()`
+    /// only uploads already-decoded BGRA pixels to GPU without blocking on I/O.
+    pub fn set_decoded_cover(&mut self, path: Option<PathBuf>, decoded: Option<DecodedCover>) {
+        self.cover.source_path = path;
+        self.cover.decoded = decoded;
+        self.cover.bitmap = None;
+    }
+
+    /// Release device-dependent render target, brushes & GPU bitmaps (e.g. on device loss).
     pub fn reset_target(&mut self) {
+        self.brush_cache.borrow_mut().clear();
+        self.cover.drop_gpu();
         self.target = None;
         self.target_size = (0, 0);
-        self.cover.drop_gpu();
     }
 
     /// Render a complete frame into `hwnd`.
@@ -173,7 +187,7 @@ impl Renderer {
 
         for attempt in 0..2 {
             let target = self.ensure_target(hwnd, width_px, height_px)?;
-            let cover_bmp = self.cover.sync_and_get(&target, &state.snapshot.cover_path);
+            let cover_bmp = self.cover.get_or_upload(&target, &state.snapshot.cover_path);
 
             unsafe {
                 target.BeginDraw();
@@ -247,7 +261,7 @@ impl Renderer {
                 width: size.0,
                 height: size.1,
             },
-            presentOptions: D2D1_PRESENT_OPTIONS_NONE,
+            presentOptions: D2D1_PRESENT_OPTIONS_IMMEDIATELY,
         };
 
         let target = unsafe { self.d2d.CreateHwndRenderTarget(&rt_props, &hwnd_props)? };
@@ -256,9 +270,10 @@ impl Renderer {
             target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         }
 
+        self.brush_cache.borrow_mut().clear();
+        self.cover.drop_gpu();
         self.target = Some(target.clone());
         self.target_size = size;
-        self.cover.drop_gpu();
         Ok(target)
     }
 
@@ -289,6 +304,8 @@ impl Renderer {
 
         // 1. Top pull-out live lyric strip
         if let Some(top_rect) = layout.top_lyric_rect {
+            let top_alpha = state.anim.top_lyric.clamp(0.0, 1.0);
+            let top_y_offset = (1.0 - ease_out_cubic(top_alpha)) * 6.0;
             self.fill_rect(target, top_rect, s, palette.strip_bg)?;
             self.draw_styled_lyric(
                 target,
@@ -296,13 +313,17 @@ impl Renderer {
                 12.0,
                 active_lyric_text(state.snapshot),
                 &lyric_style,
+                state.dark,
+                top_alpha,
+                top_y_offset,
+                TOP_LYRIC_HEIGHT,
                 s,
             )?;
             self.draw_hairline_h(
                 target,
                 (top_rect.bottom * s).round() - 1.0,
                 width_px as f32,
-                palette.divider,
+                with_alpha_mul(palette.divider, top_alpha),
             )?;
         }
 
@@ -319,6 +340,10 @@ impl Renderer {
                 4.0,
                 active_lyric_text(state.snapshot),
                 &lyric_style,
+                state.dark,
+                1.0,
+                0.0,
+                layout.center_rect.height(),
                 s,
             )?;
         }
@@ -327,14 +352,24 @@ impl Renderer {
 
         // 3. Bottom pull-out song info strip
         if let Some(bottom_rect) = layout.bottom_info_rect {
+            let bottom_alpha = state.anim.bottom_info.clamp(0.0, 1.0);
+            let bottom_y_offset = -(1.0 - ease_out_cubic(bottom_alpha)) * 5.0;
             self.fill_rect(target, bottom_rect, s, palette.strip_bg)?;
             self.draw_hairline_h(
                 target,
                 (bottom_rect.top * s).round(),
                 width_px as f32,
-                palette.divider,
+                with_alpha_mul(palette.divider, bottom_alpha),
             )?;
-            self.draw_bottom_info(target, bottom_rect, state.snapshot, &palette, s)?;
+            self.draw_bottom_info(
+                target,
+                bottom_rect,
+                state.snapshot,
+                &palette,
+                bottom_alpha,
+                bottom_y_offset,
+                s,
+            )?;
         }
 
         // 4. Inline volume strip
@@ -475,19 +510,42 @@ impl Renderer {
         self.draw_skip_icon(target, layout.prev_btn, s, palette.icon_primary, true)?;
 
         // Play / Pause circular ring + glyph
-        let play_cx = layout.play_btn.center_x() * s;
-        let play_cy = layout.play_btn.center_y() * s;
-        let ring_r = (layout.play_btn.width().min(layout.play_btn.height()) * 0.5 - 1.0) * s;
+        self.draw_play_pause_button(
+            target,
+            layout.play_btn,
+            state.snapshot.playing,
+            state.hot == HitZone::PlayPause,
+            palette,
+            s,
+        )?;
+
+        // Next (`>|`)
+        if state.hot == HitZone::Next {
+            self.fill_rounded_rect(target, layout.next_btn, 6.0, s, palette.btn_hover_bg)?;
+        }
+        self.draw_skip_icon(target, layout.next_btn, s, palette.icon_primary, false)?;
+
+        Ok(())
+    }
+
+    fn draw_play_pause_button(
+        &self,
+        target: &ID2D1HwndRenderTarget,
+        rect: RectF,
+        playing: bool,
+        hot: bool,
+        palette: &MiniPalette,
+        s: f32,
+    ) -> Result<()> {
+        let cx = (rect.center_x() * s).round();
+        let cy = (rect.center_y() * s).round();
+        let ring_r = (rect.width().min(rect.height()) * 0.5 - 1.0) * s;
         let ellipse = D2D1_ELLIPSE {
-            point: Vector2 {
-                X: play_cx,
-                Y: play_cy,
-            },
+            point: Vector2 { X: cx, Y: cy },
             radiusX: ring_r,
             radiusY: ring_r,
         };
-        let play_hot = state.hot == HitZone::PlayPause;
-        if play_hot {
+        if hot {
             let hover_brush = self.brush(target, palette.btn_hover_bg)?;
             unsafe {
                 target.FillEllipse(&ellipse, &hover_brush);
@@ -495,7 +553,7 @@ impl Renderer {
         }
         let ring_brush = self.brush(
             target,
-            if play_hot {
+            if hot {
                 palette.accent
             } else {
                 palette.play_ring
@@ -506,28 +564,33 @@ impl Renderer {
         }
 
         let icon_brush = self.brush(target, palette.icon_primary)?;
-        if state.snapshot.playing {
-            // Pause: two rounded vertical bars
-            let bar_w = 2.6 * s;
-            let bar_h = 10.6 * s;
-            let gap = 3.2 * s;
-            let r = 1.0 * s;
+        if playing {
+            // Pause (`||`): integer-pixel-snapped symmetric bars with even total width
+            // so both bars sit at exact symmetric distance from integer ring center `cx`.
+            let bar_w = (3.0 * s).round().max(2.0);
+            let bar_h = (11.0 * s).round().max(8.0);
+            let gap = ((((3.0 * s).round().max(2.0) as i32) + 1) & !1) as f32;
+            let total_w = bar_w * 2.0 + gap;
+            let x0 = cx - total_w * 0.5;
+            let y0 = (cy - bar_h * 0.5).round();
+            let r = (0.8 * s).min(bar_w * 0.35);
+
             let left_bar = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
-                    left: play_cx - gap * 0.5 - bar_w,
-                    top: play_cy - bar_h * 0.5,
-                    right: play_cx - gap * 0.5,
-                    bottom: play_cy + bar_h * 0.5,
+                    left: x0,
+                    top: y0,
+                    right: x0 + bar_w,
+                    bottom: y0 + bar_h,
                 },
                 radiusX: r,
                 radiusY: r,
             };
             let right_bar = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
-                    left: play_cx + gap * 0.5,
-                    top: play_cy - bar_h * 0.5,
-                    right: play_cx + gap * 0.5 + bar_w,
-                    bottom: play_cy + bar_h * 0.5,
+                    left: x0 + bar_w + gap,
+                    top: y0,
+                    right: x0 + bar_w + gap + bar_w,
+                    bottom: y0 + bar_h,
                 },
                 radiusX: r,
                 radiusY: r,
@@ -540,28 +603,22 @@ impl Renderer {
             // Play: optically right-shifted solid triangle
             let geo = self.build_polygon(&[
                 Vector2 {
-                    X: play_cx - 3.2 * s,
-                    Y: play_cy - 5.4 * s,
+                    X: cx - 3.2 * s,
+                    Y: cy - 5.4 * s,
                 },
                 Vector2 {
-                    X: play_cx + 5.2 * s,
-                    Y: play_cy,
+                    X: cx + 5.2 * s,
+                    Y: cy,
                 },
                 Vector2 {
-                    X: play_cx - 3.2 * s,
-                    Y: play_cy + 5.4 * s,
+                    X: cx - 3.2 * s,
+                    Y: cy + 5.4 * s,
                 },
             ])?;
             unsafe {
                 target.FillGeometry(&geo, &icon_brush, None);
             }
         }
-
-        // Next (`>|`)
-        if state.hot == HitZone::Next {
-            self.fill_rounded_rect(target, layout.next_btn, 6.0, s, palette.btn_hover_bg)?;
-        }
-        self.draw_skip_icon(target, layout.next_btn, s, palette.icon_primary, false)?;
 
         Ok(())
     }
@@ -665,31 +722,49 @@ impl Renderer {
         rect: RectF,
         snapshot: &MiniSnapshot,
         palette: &MiniPalette,
+        alpha_mul: f32,
+        y_offset_logical: f32,
         s: f32,
     ) -> Result<()> {
+        let alpha_mul = alpha_mul.clamp(0.0, 1.0);
+        if alpha_mul <= 0.001 {
+            return Ok(());
+        }
         let clip_rect = to_d2d_rect(rect, s);
         unsafe {
             target.PushAxisAlignedClip(&clip_rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         }
-        let res = self.draw_bottom_info_inner(target, rect, snapshot, palette, s);
+        let res = self.draw_bottom_info_inner(
+            target,
+            rect,
+            snapshot,
+            palette,
+            alpha_mul,
+            y_offset_logical,
+            s,
+        );
         unsafe {
             target.PopAxisAlignedClip();
         }
         res
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_bottom_info_inner(
         &self,
         target: &ID2D1HwndRenderTarget,
         rect: RectF,
         snapshot: &MiniSnapshot,
         palette: &MiniPalette,
+        alpha_mul: f32,
+        y_offset_logical: f32,
         s: f32,
     ) -> Result<()> {
         let pad_x = 12.0 * s;
         let max_w = (rect.width() * s - pad_x * 2.0).max(1.0);
-        let box_h = (rect.height() * s).max(1.0);
-        let top_y = rect.top * s;
+        let layout_h_logical = rect.height().max(BOTTOM_INFO_HEIGHT);
+        let box_h = (layout_h_logical * s).max(1.0);
+        let top_y = (rect.center_y() + y_offset_logical - layout_h_logical * 0.5) * s;
         let font_px = 12.0 * s;
 
         let title = snapshot.title.trim();
@@ -702,7 +777,7 @@ impl Renderer {
                 DWRITE_TEXT_ALIGNMENT_CENTER,
             )?;
             let layout = self.create_text_layout("未在播放", &fmt, max_w, box_h)?;
-            let brush = self.brush(target, palette.text_muted)?;
+            let brush = self.brush(target, with_alpha_mul(palette.text_muted, alpha_mul))?;
             unsafe {
                 target.DrawTextLayout(
                     Vector2 {
@@ -724,7 +799,7 @@ impl Renderer {
                 DWRITE_TEXT_ALIGNMENT_CENTER,
             )?;
             let layout = self.create_text_layout(title, &fmt, max_w, box_h)?;
-            let brush = self.brush(target, palette.text_primary)?;
+            let brush = self.brush(target, with_alpha_mul(palette.text_primary, alpha_mul))?;
             unsafe {
                 target.DrawTextLayout(
                     Vector2 {
@@ -768,8 +843,10 @@ impl Renderer {
         let total_w = (title_w + artist_w).min(max_w);
         let start_x = rect.left * s + pad_x + ((max_w - total_w) * 0.5).max(0.0);
 
-        let primary_brush = self.brush(target, palette.text_primary)?;
-        let secondary_brush = self.brush(target, palette.text_secondary)?;
+        let primary_brush =
+            self.brush(target, with_alpha_mul(palette.text_primary, alpha_mul))?;
+        let secondary_brush =
+            self.brush(target, with_alpha_mul(palette.text_secondary, alpha_mul))?;
         unsafe {
             target.DrawTextLayout(
                 Vector2 {
@@ -1186,6 +1263,7 @@ impl Renderer {
     // Styled live lyric text (Top bar + idle main bar)
     // -------------------------------------------------------------------------
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_styled_lyric(
         &self,
         target: &ID2D1HwndRenderTarget,
@@ -1193,19 +1271,39 @@ impl Renderer {
         pad_x_logical: f32,
         text: &str,
         style: &MiniLyricStyle,
+        dark: bool,
+        alpha_mul: f32,
+        y_offset_logical: f32,
+        min_box_h_logical: f32,
         s: f32,
     ) -> Result<()> {
+        let alpha_mul = alpha_mul.clamp(0.0, 1.0);
+        if alpha_mul <= 0.001 {
+            return Ok(());
+        }
         let clip_rect = to_d2d_rect(rect, s);
         unsafe {
             target.PushAxisAlignedClip(&clip_rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         }
-        let res = self.draw_styled_lyric_inner(target, rect, pad_x_logical, text, style, s);
+        let res = self.draw_styled_lyric_inner(
+            target,
+            rect,
+            pad_x_logical,
+            text,
+            style,
+            dark,
+            alpha_mul,
+            y_offset_logical,
+            min_box_h_logical,
+            s,
+        );
         unsafe {
             target.PopAxisAlignedClip();
         }
         res
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_styled_lyric_inner(
         &self,
         target: &ID2D1HwndRenderTarget,
@@ -1213,13 +1311,18 @@ impl Renderer {
         pad_x_logical: f32,
         text: &str,
         style: &MiniLyricStyle,
+        dark: bool,
+        alpha_mul: f32,
+        y_offset_logical: f32,
+        min_box_h_logical: f32,
         s: f32,
     ) -> Result<()> {
         let pad_x = pad_x_logical * s;
         let max_w = (rect.width() * s - pad_x * 2.0).max(1.0);
-        let max_h = (rect.height() * s).max(1.0);
+        let layout_h_logical = rect.height().max(min_box_h_logical);
+        let max_h = (layout_h_logical * s).max(1.0);
         let origin_x = rect.left * s + pad_x;
-        let origin_y = rect.top * s;
+        let origin_y = (rect.center_y() + y_offset_logical - layout_h_logical * 0.5) * s;
 
         let fmt = self.create_text_format(
             style.font_size * s,
@@ -1231,50 +1334,65 @@ impl Renderer {
         match style.effect {
             DesktopLyricEffect::None => {}
             DesktopLyricEffect::Shadow => {
-                let shadow_brush = self.brush(target, [0.0, 0.0, 0.0, style.effect_alpha])?;
-                unsafe {
-                    target.DrawTextLayout(
-                        Vector2 {
-                            X: origin_x + 0.8 * s,
-                            Y: origin_y + 1.2 * s,
-                        },
-                        &layout,
-                        &shadow_brush,
-                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    );
+                let effect_rgba = with_alpha_mul(style.effect_color, alpha_mul);
+                if effect_rgba[3] > 0.001 {
+                    let shadow_brush = self.brush(target, effect_rgba)?;
+                    // Dark mode (white text): soft drop shadow.
+                    // Light mode (black text): crisp frosted white emboss highlight.
+                    let offsets = if dark {
+                        [(0.0, 1.0 * s), (0.7 * s, 1.1 * s)]
+                    } else {
+                        [(0.0, 1.0 * s), (0.0, -0.6 * s)]
+                    };
+                    for (ox, oy) in offsets {
+                        unsafe {
+                            target.DrawTextLayout(
+                                Vector2 {
+                                    X: origin_x + ox,
+                                    Y: origin_y + oy,
+                                },
+                                &layout,
+                                &shadow_brush,
+                                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                            );
+                        }
+                    }
                 }
             }
             DesktopLyricEffect::Outline => {
-                let halo_brush = self.brush(target, [0.0, 0.0, 0.0, style.effect_alpha])?;
-                let d = 1.0 * s;
-                let diag = 0.72 * s;
-                let offsets = [
-                    (-d, 0.0),
-                    (d, 0.0),
-                    (0.0, -d),
-                    (0.0, d),
-                    (-diag, -diag),
-                    (diag, -diag),
-                    (-diag, diag),
-                    (diag, diag),
-                ];
-                for (ox, oy) in offsets {
-                    unsafe {
-                        target.DrawTextLayout(
-                            Vector2 {
-                                X: origin_x + ox,
-                                Y: origin_y + oy,
-                            },
-                            &layout,
-                            &halo_brush,
-                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                        );
+                let effect_rgba = with_alpha_mul(style.effect_color, alpha_mul);
+                if effect_rgba[3] > 0.001 {
+                    let halo_brush = self.brush(target, effect_rgba)?;
+                    let d = 0.9 * s;
+                    let diag = 0.65 * s;
+                    let offsets = [
+                        (-d, 0.0),
+                        (d, 0.0),
+                        (0.0, -d),
+                        (0.0, d),
+                        (-diag, -diag),
+                        (diag, -diag),
+                        (-diag, diag),
+                        (diag, diag),
+                    ];
+                    for (ox, oy) in offsets {
+                        unsafe {
+                            target.DrawTextLayout(
+                                Vector2 {
+                                    X: origin_x + ox,
+                                    Y: origin_y + oy,
+                                },
+                                &layout,
+                                &halo_brush,
+                                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                            );
+                        }
                     }
                 }
             }
         }
 
-        let fg_brush = self.brush(target, style.color)?;
+        let fg_brush = self.brush(target, with_alpha_mul(style.color, alpha_mul))?;
         unsafe {
             target.DrawTextLayout(
                 Vector2 {
@@ -1786,7 +1904,11 @@ impl Renderer {
     // -------------------------------------------------------------------------
 
     fn brush(&self, target: &ID2D1HwndRenderTarget, c: Rgba) -> Result<ID2D1SolidColorBrush> {
-        unsafe {
+        let key = quantize_rgba(c);
+        if let Some(cached) = self.brush_cache.borrow().get(&key) {
+            return Ok(cached.clone());
+        }
+        let brush = unsafe {
             target.CreateSolidColorBrush(
                 &D2D1_COLOR_F {
                     r: c[0],
@@ -1795,8 +1917,14 @@ impl Renderer {
                     a: c[3],
                 },
                 None,
-            )
+            )?
+        };
+        let mut cache = self.brush_cache.borrow_mut();
+        if cache.len() >= 256 {
+            cache.clear();
         }
+        cache.insert(key, brush.clone());
+        Ok(brush)
     }
 
     fn fill_rect(
@@ -1879,6 +2007,11 @@ impl Renderer {
         weight: DWRITE_FONT_WEIGHT,
         alignment: DWRITE_TEXT_ALIGNMENT,
     ) -> Result<IDWriteTextFormat> {
+        let font_px = font_px.max(1.0);
+        let key = ((font_px * 10.0).round() as u32, weight.0, alignment.0);
+        if let Some(cached) = self.text_format_cache.borrow().get(&key) {
+            return Ok(cached.clone());
+        }
         let format = unsafe {
             self.dwrite.CreateTextFormat(
                 w!("Microsoft YaHei UI"),
@@ -1886,7 +2019,7 @@ impl Renderer {
                 weight,
                 DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_STRETCH_NORMAL,
-                font_px.max(1.0),
+                font_px,
                 w!("zh-CN"),
             )?
         };
@@ -1904,6 +2037,11 @@ impl Renderer {
                 &ellipsis,
             )?;
         }
+        let mut cache = self.text_format_cache.borrow_mut();
+        if cache.len() >= 64 {
+            cache.clear();
+        }
+        cache.insert(key, format.clone());
         Ok(format)
     }
 
@@ -1930,6 +2068,16 @@ impl Renderer {
 // -----------------------------------------------------------------------------
 // Pure helpers
 // -----------------------------------------------------------------------------
+
+#[inline]
+fn quantize_rgba(c: Rgba) -> [u8; 4] {
+    [
+        (c[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+        (c[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+        (c[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+        (c[3].clamp(0.0, 1.0) * 255.0).round() as u8,
+    ]
+}
 
 fn to_d2d_rect(r: RectF, s: f32) -> D2D_RECT_F {
     D2D_RECT_F {
@@ -1965,9 +2113,11 @@ fn text_layout_width(layout: &IDWriteTextLayout) -> Result<f32> {
     Ok(metrics.widthIncludingTrailingWhitespace)
 }
 
-/// Decode album cover art to a square premultiplied BGRA8 buffer with
+/// Pure-CPU cover decode & rounded-corner premultiply (safe to run on a background thread).
+///
+/// Decodes album cover art to a square premultiplied BGRA8 buffer with
 /// anti-aliased rounded corners matching `COVER_RADIUS / COVER_SIZE`.
-fn decode_rounded_cover(path: &std::path::Path) -> Option<DecodedCover> {
+pub fn decode_rounded_cover(path: &std::path::Path) -> Option<DecodedCover> {
     let img = image::open(path).ok()?;
     let size = COVER_CACHE_PX;
     let rgba = img

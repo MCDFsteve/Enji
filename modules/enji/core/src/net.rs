@@ -1221,6 +1221,7 @@ pub async fn run(
     mini_window::set_action_sink(move |action| {
         let _ = mini_jobs.send(Job::MiniAction(action));
     });
+    mini_window::warm_up();
     let mut tick = tokio::time::interval(Duration::from_millis(200));
     // Plugins hear the music's loudness and answer more often than that:
     // often enough for a pulse to land on the beat.
