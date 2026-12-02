@@ -305,7 +305,9 @@ pub fn app(
                 persist_frame: true,
                 hover_leave_delay: 0.14
             ) {
-                mini_window(app: app)
+                if !window.tv && !window.watch {
+                    mini_window(app: app)
+                }
             }
             Window(
                 id: mini_lyric,
@@ -322,7 +324,9 @@ pub fn app(
                 appearance: app.mini_appearance,
                 shown: window.hovered
             ) {
-                mini_lyric_strip(app: app)
+                if !window.tv && !window.watch {
+                    mini_lyric_strip(app: app)
+                }
             }
             Window(
                 id: mini_info,
@@ -339,7 +343,9 @@ pub fn app(
                 appearance: app.mini_appearance,
                 shown: window.hovered && !app.mini_volume_open && !app.mini_playlist_open
             ) {
-                mini_info_strip(app: app)
+                if !window.tv && !window.watch {
+                    mini_info_strip(app: app)
+                }
             }
         }
     }

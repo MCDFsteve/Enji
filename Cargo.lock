@@ -259,7 +259,7 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 [[package]]
 name = "bern"
 version = "0.3.7"
-source = "git+https://github.com/AimesSoft/Bern.git?rev=2b917c658939bea3454fc3ded3e10fa23fccfc85#2b917c658939bea3454fc3ded3e10fa23fccfc85"
+source = "git+https://github.com/AimesSoft/Bern.git?rev=cdc90b71b9ed20d4a2381d339c6989ef744fb6d0#cdc90b71b9ed20d4a2381d339c6989ef744fb6d0"
 dependencies = [
  "bern-command",
  "bern-macros",
@@ -273,7 +273,7 @@ dependencies = [
 [[package]]
 name = "bern-command"
 version = "0.3.7"
-source = "git+https://github.com/AimesSoft/Bern.git?rev=2b917c658939bea3454fc3ded3e10fa23fccfc85#2b917c658939bea3454fc3ded3e10fa23fccfc85"
+source = "git+https://github.com/AimesSoft/Bern.git?rev=cdc90b71b9ed20d4a2381d339c6989ef744fb6d0#cdc90b71b9ed20d4a2381d339c6989ef744fb6d0"
 dependencies = [
  "bern-protocol",
  "block2",
@@ -296,7 +296,7 @@ dependencies = [
 [[package]]
 name = "bern-ir"
 version = "0.3.7"
-source = "git+https://github.com/AimesSoft/Bern.git?rev=2b917c658939bea3454fc3ded3e10fa23fccfc85#2b917c658939bea3454fc3ded3e10fa23fccfc85"
+source = "git+https://github.com/AimesSoft/Bern.git?rev=cdc90b71b9ed20d4a2381d339c6989ef744fb6d0#cdc90b71b9ed20d4a2381d339c6989ef744fb6d0"
 dependencies = [
  "bern-protocol",
  "serde",
@@ -306,7 +306,7 @@ dependencies = [
 [[package]]
 name = "bern-macros"
 version = "0.3.7"
-source = "git+https://github.com/AimesSoft/Bern.git?rev=2b917c658939bea3454fc3ded3e10fa23fccfc85#2b917c658939bea3454fc3ded3e10fa23fccfc85"
+source = "git+https://github.com/AimesSoft/Bern.git?rev=cdc90b71b9ed20d4a2381d339c6989ef744fb6d0#cdc90b71b9ed20d4a2381d339c6989ef744fb6d0"
 dependencies = [
  "bern-ir",
  "bern-protocol",
@@ -320,7 +320,7 @@ dependencies = [
 [[package]]
 name = "bern-media"
 version = "0.3.7"
-source = "git+https://github.com/AimesSoft/Bern.git?rev=2b917c658939bea3454fc3ded3e10fa23fccfc85#2b917c658939bea3454fc3ded3e10fa23fccfc85"
+source = "git+https://github.com/AimesSoft/Bern.git?rev=cdc90b71b9ed20d4a2381d339c6989ef744fb6d0#cdc90b71b9ed20d4a2381d339c6989ef744fb6d0"
 dependencies = [
  "bern-protocol",
 ]
@@ -328,7 +328,7 @@ dependencies = [
 [[package]]
 name = "bern-protocol"
 version = "0.3.7"
-source = "git+https://github.com/AimesSoft/Bern.git?rev=2b917c658939bea3454fc3ded3e10fa23fccfc85#2b917c658939bea3454fc3ded3e10fa23fccfc85"
+source = "git+https://github.com/AimesSoft/Bern.git?rev=cdc90b71b9ed20d4a2381d339c6989ef744fb6d0#cdc90b71b9ed20d4a2381d339c6989ef744fb6d0"
 dependencies = [
  "serde",
  "serde_json",
@@ -337,7 +337,7 @@ dependencies = [
 [[package]]
 name = "bern-runtime"
 version = "0.3.7"
-source = "git+https://github.com/AimesSoft/Bern.git?rev=2b917c658939bea3454fc3ded3e10fa23fccfc85#2b917c658939bea3454fc3ded3e10fa23fccfc85"
+source = "git+https://github.com/AimesSoft/Bern.git?rev=cdc90b71b9ed20d4a2381d339c6989ef744fb6d0#cdc90b71b9ed20d4a2381d339c6989ef744fb6d0"
 dependencies = [
  "bern-protocol",
 ]
@@ -345,7 +345,7 @@ dependencies = [
 [[package]]
 name = "bern-script"
 version = "0.3.7"
-source = "git+https://github.com/AimesSoft/Bern.git?rev=2b917c658939bea3454fc3ded3e10fa23fccfc85#2b917c658939bea3454fc3ded3e10fa23fccfc85"
+source = "git+https://github.com/AimesSoft/Bern.git?rev=cdc90b71b9ed20d4a2381d339c6989ef744fb6d0#cdc90b71b9ed20d4a2381d339c6989ef744fb6d0"
 dependencies = [
  "boa_engine",
  "boa_gc",
@@ -356,7 +356,7 @@ dependencies = [
 [[package]]
 name = "bern-syntax"
 version = "0.3.7"
-source = "git+https://github.com/AimesSoft/Bern.git?rev=2b917c658939bea3454fc3ded3e10fa23fccfc85#2b917c658939bea3454fc3ded3e10fa23fccfc85"
+source = "git+https://github.com/AimesSoft/Bern.git?rev=cdc90b71b9ed20d4a2381d339c6989ef744fb6d0#cdc90b71b9ed20d4a2381d339c6989ef744fb6d0"
 dependencies = [
  "bern-media",
  "bern-protocol",
