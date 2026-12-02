@@ -1,15 +1,11 @@
 ## 本次更新
 
-- 为 Windows 10（XAML Islands）提供与界面一体的融合标题栏，并修复菜单栏「播放控制」与左上侧栏按钮重合，以及设置二级页返回按钮被遮挡无法点击的问题。
-- 修复 Windows 10 关闭窗口留在后台时，任务栏残留 `DesktopWindowXamlSource` 幽灵窗与点击任务栏图标无法重新唤起的问题。
-- 修复 Windows、Android 与 WebUI 下搜索相关音乐后结果列表无法滚动的问题，并按每次搜索独立管理滚动位置（重新搜索新词不再复用旧滚动偏移）。
-- 加固 Android 音频输出稳定性：阻塞写入异常时自动重建 `AudioTrack`，重建时刷新设备原生采样率并无缝重采样适配，同时修复 USB 独占流恢复失败时的自动重建与回落逻辑。
-- 底层框架升级至 Bern 0.3.6（包含全端图片切换防闪烁、macOS 沉浸窗口红绿灯对齐与两段式 Tooltip 等多项优化）。
+- 新增 macOS、Windows（Win11 WinUI 3 与 Win10 XAML Islands 毛玻璃）与 Linux 三大桌面端原生 Mini 播放窗口：支持紧凑无边框置顶主条、鼠标悬停平滑拉出上方实时歌词与下方歌曲信息穿透条、内联音量条与滚轮调音、10 行播放列表抽屉、左右水平拉伸及位置宽度记忆，以及设置页的外观、毛玻璃与文字效果独立配置（感谢 `@hsbbcjaknwi` 在 #46 中的视觉与交互设计）。
+- 修复 Windows 10 与 Windows 11 设置页开关未贴右的问题，消除多余右侧留白，使开关与同卡片内的按钮、分段选择器及下拉框右边缘严格对齐。
+- 底层框架升级至 Bern 0.3.7（包含跨三端无边框置顶浮窗、附着穿透悬停条、独立窗口深浅色与毛玻璃支持等多项底层增强与修复）。
 
 ## What's new
 
-- Added a unified custom title bar integrated with the interface on Windows 10 (XAML Islands), and fixed the Playback menu overlapping the top-left sidebar toggle as well as the Settings subpage back button being covered and unclickable.
-- Fixed an issue on Windows 10 where closing the window to stay in the background left a ghost `DesktopWindowXamlSource` taskbar entry and prevented reopening the window by clicking the taskbar icon.
-- Fixed search result lists failing to scroll on Windows, Android, and WebUI, and isolated scroll positions per search query so starting a new search no longer reuses the previous scroll offset.
-- Hardened Android audio output stability: automatically recreates `AudioTrack` on blocking write failures, refreshes the device's native sample rate with seamless resampling on rebuild, and fixes automatic rebuild and fallback when USB exclusive stream recovery fails.
-- Upgraded the underlying framework to Bern 0.3.6 (including flicker-free image transitions across platforms, macOS immersive window traffic light alignment, and two-stage tooltips).
+- Added native desktop Mini Player windows for macOS, Windows (Win11 WinUI 3 and Win10 XAML Islands frosted glass), and Linux: features a compact borderless always-on-top bar, smooth hover expansion for an upper live lyrics bar and a lower click-through track info bar, inline volume slider and scroll-wheel volume control, a 10-row queue drawer, horizontal edge resizing with remembered position and width, and independent appearance, frosted glass, and text effect settings (thanks to `@hsbbcjaknwi` for the visual and interaction design in #46).
+- Fixed toggles on the Settings page not aligning to the right edge on Windows 10 and Windows 11, removing extra trailing padding so switches line up cleanly with buttons, segmented controls, and dropdowns in the same card.
+- Upgraded the underlying framework to Bern 0.3.7 (including cross-platform borderless always-on-top floating windows, attached click-through hover bars, independent window light/dark appearance and frosted glass support, and other enhancements and fixes).
