@@ -245,6 +245,33 @@ pub mod enji {
         Dark,
     }
 
+    /// Appearance override for the floating Mini window.
+    #[value]
+    pub enum MiniWindowTheme {
+        #[label(tr! { "zh-Hans" => "跟随外观", "en" => "Follow App" })]
+        Follow,
+        #[label(tr! { "zh-Hans" => "浅色", "en" => "Light" })]
+        Light,
+        #[label(tr! { "zh-Hans" => "深色", "en" => "Dark" })]
+        Dark,
+    }
+
+    /// Compact queue row rendered in the Mini window's 10-row drawer.
+    #[value]
+    pub struct MiniQueueRow {
+        pub index: i64,
+        #[content]
+        pub name: String,
+        #[content]
+        pub artists: String,
+        #[content]
+        pub duration: String,
+        /// Odd row flag for zebra striping.
+        pub alt: bool,
+        /// Whether this row is the currently playing track.
+        pub current: bool,
+    }
+
     /// Whether visual effects and lyric animations run in low performance mode:
     /// `Auto` follows `window.low_ram`, while `Off` and `On` override it.
     #[value]
@@ -944,6 +971,44 @@ pub mod enji {
         pub folder_refused_key: i64,
         /// Number of unplayed Play Next entries immediately after the current row.
         pub play_next_count: i64,
+
+        // Mini player window (desktop platforms: macOS, Windows, Linux).
+        /// Desktop platform supports the floating Mini window.
+        pub mini_window_supported: bool,
+        /// Whether the Mini window is currently open (not persisted across launches).
+        pub mini_window: bool,
+        /// Translucent acrylic/material backdrop on the Mini window (persisted).
+        pub mini_window_blur: bool,
+        /// Appearance override for the Mini window (persisted).
+        pub mini_window_theme: MiniWindowTheme,
+        /// Lyric text effect for the Mini window main bar and top strip (persisted).
+        pub mini_window_lyric_effect: DesktopLyricEffect,
+        /// Inline volume strip expanded below the Mini main bar.
+        pub mini_volume_open: bool,
+        /// 10-row queue drawer expanded below the Mini main bar / volume strip.
+        pub mini_playlist_open: bool,
+        /// Incremented when opening the playlist drawer to scroll to the active row.
+        pub mini_playlist_scroll_tick: i64,
+        /// Dynamic logical height of the Mini window (`48` / `82` / `348` / `382`).
+        pub mini_height: f64,
+        /// Resolved Bern backdrop token (`"acrylic"` or `"solid"`).
+        pub mini_backdrop: String,
+        /// Resolved Bern appearance token (`"system"`, `"light"`, or `"dark"`).
+        pub mini_appearance: String,
+        /// Resolved Bern Text effect token (`"none"`, `"shadow"`, or `"outline"`).
+        pub mini_lyric_effect_name: String,
+        /// Lyric font size mapped from `desktop_style.primary_size` (`11.5..=15.5`).
+        pub mini_lyric_size: f64,
+        /// Lyric opacity mapped from `desktop_style.opacity` (`0.35..=1.0`).
+        pub mini_lyric_opacity: f64,
+        /// Current lyric line with fallback `lyric_now -> title -> "Enji Music"`.
+        #[content]
+        pub mini_lyric_text: String,
+        /// Compact rows backing the Mini window's 10-row queue drawer.
+        #[keyed(index)]
+        pub mini_queue: Vec<MiniQueueRow>,
+        /// Whether the Mini window's queue has at least one track.
+        pub mini_has_queue: bool,
     }
 
     #[commands]
@@ -1151,6 +1216,26 @@ pub mod enji {
         fn clear_play_next(&mut self) -> Result<(), CommandError>;
         /// Raise or lower the player volume by five percentage points.
         fn step_volume(&mut self, up: bool) -> Result<(), CommandError>;
+        /// Enter Mini window mode: open `"mini"` first, then close `"main"`.
+        fn enter_mini_window(&mut self) -> Result<(), CommandError>;
+        /// Settings switch: open `"mini"` without closing `"main"`, or close `"mini"`.
+        fn set_mini_window(&mut self, shown: bool) -> Result<(), CommandError>;
+        /// Toggle Mini window: restore main if open, otherwise enter Mini mode.
+        fn toggle_mini_window(&mut self) -> Result<(), CommandError>;
+        /// Restore main window from Mini window: open `"main"`, then close `"mini"`.
+        fn restore_from_mini(&mut self) -> Result<(), CommandError>;
+        /// Close only `"mini"` (platform close policy applies if `"main"` is closed).
+        fn close_mini_window(&mut self) -> Result<(), CommandError>;
+        /// Expand or collapse the Mini window's inline volume strip.
+        fn toggle_mini_volume(&mut self) -> Result<(), CommandError>;
+        /// Expand or collapse the Mini window's 10-row queue drawer.
+        fn toggle_mini_playlist(&mut self) -> Result<(), CommandError>;
+        /// Toggle translucent backdrop on the Mini window.
+        fn set_mini_window_blur(&mut self, on: bool) -> Result<(), CommandError>;
+        /// Change the Mini window appearance override.
+        fn set_mini_window_theme(&mut self, theme: MiniWindowTheme) -> Result<(), CommandError>;
+        /// Change the Mini window lyric text effect.
+        fn set_mini_window_lyric_effect(&mut self, effect: DesktopLyricEffect) -> Result<(), CommandError>;
     }
 
     #[events]

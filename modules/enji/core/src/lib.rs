@@ -32,7 +32,10 @@ mod watch_audio;
 
 use bern::{media::MediaSource, CommandError};
 use enji_kit::{convert, plays};
-use enji_protocol::enji::{self, Appearance, CloseAction, Login, Panel, TopRange, Playlist, Quality, Song, SongOrder, Source, State};
+use enji_protocol::enji::{
+    self, Appearance, CloseAction, DesktopLyricEffect, Login, MiniWindowTheme, Panel, Playlist,
+    Quality, Song, SongOrder, Source, State, TopRange,
+};
 use net::Job;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -274,6 +277,36 @@ impl enji::Commands for EnjiEngine {
     }
     fn step_volume(&mut self, up: bool) -> Result<(), CommandError> {
         self.submit(Job::StepVolume(up))
+    }
+    fn enter_mini_window(&mut self) -> Result<(), CommandError> {
+        self.submit(Job::EnterMiniWindow)
+    }
+    fn set_mini_window(&mut self, shown: bool) -> Result<(), CommandError> {
+        self.submit(Job::SetMiniWindow(shown))
+    }
+    fn toggle_mini_window(&mut self) -> Result<(), CommandError> {
+        self.submit(Job::ToggleMiniWindow)
+    }
+    fn restore_from_mini(&mut self) -> Result<(), CommandError> {
+        self.submit(Job::RestoreFromMini)
+    }
+    fn close_mini_window(&mut self) -> Result<(), CommandError> {
+        self.submit(Job::CloseMiniWindow)
+    }
+    fn toggle_mini_volume(&mut self) -> Result<(), CommandError> {
+        self.submit(Job::ToggleMiniVolume)
+    }
+    fn toggle_mini_playlist(&mut self) -> Result<(), CommandError> {
+        self.submit(Job::ToggleMiniPlaylist)
+    }
+    fn set_mini_window_blur(&mut self, on: bool) -> Result<(), CommandError> {
+        self.submit(Job::SetMiniWindowBlur(on))
+    }
+    fn set_mini_window_theme(&mut self, theme: MiniWindowTheme) -> Result<(), CommandError> {
+        self.submit(Job::SetMiniWindowTheme(theme))
+    }
+    fn set_mini_window_lyric_effect(&mut self, effect: DesktopLyricEffect) -> Result<(), CommandError> {
+        self.submit(Job::SetMiniWindowLyricEffect(effect))
     }
     fn set_loudness_enabled(&mut self, on: bool) -> Result<(), CommandError> {
         self.submit(Job::SetLoudnessEnabled(on))

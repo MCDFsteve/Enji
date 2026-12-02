@@ -12,6 +12,12 @@ mod up_next;
 pub use desktop_style::Edit as DesktopEdit;
 const BERN_HOMEPAGE: &str = "https://bern.aimes-soft.com";
 const DEFAULT_WEB_UI_PORT: &str = "8787";
+const MAIN_WINDOW_ID: &str = "main";
+const MINI_WINDOW_ID: &str = "mini";
+const MINI_BAR_HEIGHT: f64 = 48.0;
+const MINI_VOLUME_HEIGHT: f64 = 34.0;
+const MINI_PLAYLIST_HEIGHT: f64 = 300.0;
+const MINI_OPEN_GRACE: Duration = Duration::from_millis(800);
 
 use normalization::{Normalization, SourceLevel};
 use crate::{
@@ -25,8 +31,9 @@ use crate::{
 use bern::{media::MediaSource, wake::Waker};
 use enji_kit::{list, renumbered};
 use enji_protocol::enji::{
-    Appearance, Detail, Download, Folder, Login, LowPowerMode, Offer, Plugin, LyricLine, Panel, PlayMode, Played, Playlist, Quality, Song,
-    CloseAction, ListenYear, Medal, Profile, SongOrder, Source, State, TogetherUser, TopRange,
+    Appearance, CloseAction, DesktopLyricEffect, Detail, Download, Folder, ListenYear, Login,
+    LowPowerMode, LyricLine, Medal, MiniQueueRow, MiniWindowTheme, Offer, Panel, PlayMode, Played,
+    Playlist, Plugin, Profile, Quality, Song, SongOrder, Source, State, TogetherUser, TopRange,
 };
 use ncm_api_rs::{ApiClient, ApiResponse, CryptoType, NcmError, Query, RequestOption, util::config::choose_user_agent};
 use rand::Rng;
@@ -121,6 +128,16 @@ pub enum Job {
     SetDesktopLyrics(bool),
     SetDesktopLyricsLocked(bool),
     EditDesktopStyle(DesktopEdit),
+    EnterMiniWindow,
+    SetMiniWindow(bool),
+    ToggleMiniWindow,
+    RestoreFromMini,
+    CloseMiniWindow,
+    ToggleMiniVolume,
+    ToggleMiniPlaylist,
+    SetMiniWindowBlur(bool),
+    SetMiniWindowTheme(MiniWindowTheme),
+    SetMiniWindowLyricEffect(DesktopLyricEffect),
     SetBernCredit(bool),
     OpenBernHomepage,
     SetSpeakerLyrics(bool),
@@ -503,8 +520,116 @@ fn state_from_settings(saved: &Value) -> State {
         has_error: false,
         folder_refused: false,
         folder_refused_key: 0,
+        mini_window_supported: cfg!(any(
+            target_os = "macos",
+            target_os = "windows",
+            target_os = "linux"
+        )),
+        mini_window: false,
+        mini_window_blur: saved["mini_window_blur"].as_bool().unwrap_or(true),
+        mini_window_theme: match pick("mini_window_theme").as_str() {
+            "Light" => MiniWindowTheme::Light,
+            "Dark" => MiniWindowTheme::Dark,
+            _ => MiniWindowTheme::Follow,
+        },
+        mini_window_lyric_effect: match pick("mini_window_lyric_effect").as_str() {
+            "None" | "none" => DesktopLyricEffect::None,
+            "Outline" | "outline" => DesktopLyricEffect::Outline,
+            _ => DesktopLyricEffect::Shadow,
+        },
+        mini_volume_open: false,
+        mini_playlist_open: false,
+        mini_playlist_scroll_tick: 0,
+        mini_height: MINI_BAR_HEIGHT,
+        mini_backdrop: String::new(),
+        mini_appearance: String::new(),
+        mini_lyric_effect_name: String::new(),
+        mini_lyric_size: 12.79,
+        mini_lyric_opacity: 1.0,
+        mini_lyric_text: "Enji Music".into(),
+        mini_queue: Vec::new(),
+        mini_has_queue: false,
     };
+    let mut state = state;
+    sync_mini_derived(&mut state);
     state
+}
+
+fn sync_mini_derived(s: &mut State) {
+    s.mini_height = MINI_BAR_HEIGHT
+        + if s.mini_volume_open { MINI_VOLUME_HEIGHT } else { 0.0 }
+        + if s.mini_playlist_open { MINI_PLAYLIST_HEIGHT } else { 0.0 };
+
+    let backdrop = if s.mini_window_blur { "acrylic" } else { "solid" };
+    if s.mini_backdrop != backdrop {
+        s.mini_backdrop.clear();
+        s.mini_backdrop.push_str(backdrop);
+    }
+
+    let appearance = match s.mini_window_theme {
+        MiniWindowTheme::Light => "light",
+        MiniWindowTheme::Dark => "dark",
+        MiniWindowTheme::Follow => match s.appearance {
+            Appearance::Light => "light",
+            Appearance::Dark => "dark",
+            Appearance::System => "system",
+        },
+    };
+    if s.mini_appearance != appearance {
+        s.mini_appearance.clear();
+        s.mini_appearance.push_str(appearance);
+    }
+
+    let effect = match s.mini_window_lyric_effect {
+        DesktopLyricEffect::None => "none",
+        DesktopLyricEffect::Shadow => "shadow",
+        DesktopLyricEffect::Outline => "outline",
+    };
+    if s.mini_lyric_effect_name != effect {
+        s.mini_lyric_effect_name.clear();
+        s.mini_lyric_effect_name.push_str(effect);
+    }
+
+    let primary = s.desktop_style.primary_size.clamp(10.0, 72.0);
+    s.mini_lyric_size = 11.5 + ((primary - 10.0) / 62.0) * 4.0;
+    s.mini_lyric_opacity = s.desktop_style.opacity.clamp(35.0, 100.0) / 100.0;
+
+    let lyric = s.lyric_now.trim();
+    let next_text = if !lyric.is_empty() {
+        lyric
+    } else if let Some(title) = s.current.as_ref().map(|c| c.name.trim()).filter(|t| !t.is_empty()) {
+        title
+    } else {
+        "Enji Music"
+    };
+    if s.mini_lyric_text != next_text {
+        s.mini_lyric_text.clear();
+        s.mini_lyric_text.push_str(next_text);
+    }
+
+    s.mini_has_queue = !s.queue.is_empty();
+    let queue_matches = s.mini_queue.len() == s.queue.len()
+        && s.mini_queue.iter().zip(s.queue.iter()).all(|(row, song)| {
+            row.index == song.index
+                && row.current == (song.index == s.queue_at)
+                && row.name == song.name
+                && row.artists == song.artists
+                && row.duration == song.duration
+        });
+    if !queue_matches {
+        s.mini_queue = s
+            .queue
+            .iter()
+            .map(|song| MiniQueueRow {
+                index: song.index,
+                name: song.name.clone(),
+                artists: song.artists.clone(),
+                duration: song.duration.clone(),
+                alt: song.index % 2 != 0,
+                current: song.index == s.queue_at,
+            })
+            .collect();
+    }
 }
 
 /// The settings of `state` as they are kept.
@@ -534,6 +659,9 @@ fn settings_value(state: &State) -> Value {
         "desktop_lyrics": state.desktop_lyrics,
         "desktop_lyrics_locked": state.desktop_lyrics_locked,
         "desktop_style": desktop_style::save(&state.desktop_style),
+        "mini_window_blur": state.mini_window_blur,
+        "mini_window_theme": format!("{:?}", state.mini_window_theme),
+        "mini_window_lyric_effect": format!("{:?}", state.mini_window_lyric_effect),
         "bern_credit": state.bern_credit,
         "speaker_lyrics": state.speaker_lyrics,
         "plugins": state.plugins.iter().filter(|plugin| plugin.enabled).map(|plugin| plugin.id.clone()).collect::<Vec<_>>(),
@@ -626,7 +754,11 @@ struct Shared {
 
 impl Shared {
     fn update(&self, change: impl FnOnce(&mut State)) {
-        change(&mut self.state.lock().unwrap_or_else(|e| e.into_inner()));
+        {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            change(&mut state);
+            sync_mini_derived(&mut state);
+        }
         self.changed.store(true, Ordering::Release);
         if let Some(waker) = &self.waker {
             waker.wake();
@@ -821,6 +953,10 @@ struct Worker {
     dirty_playlists: std::collections::HashSet<(i64, i64)>,
     /// Last observed `(available, status)` from `bern::web_ui`.
     web_ui_observed: (bool, bern::web_ui::Status),
+    /// Short grace window after requesting `bern::window::open("mini")` so
+    /// `tick()` does not flip `mini_window` back to false before the UI thread
+    /// registers the newly opened window.
+    mini_opening_until: Option<Instant>,
 }
 
 pub struct PlaylistBatch {
@@ -1178,6 +1314,7 @@ pub async fn run(
         open_incomplete: None,
         dirty_playlists: Default::default(),
         web_ui_observed,
+        mini_opening_until: None,
     };
     worker.load_history();
     if let Some(folder) = store::phone_music_dir() {
@@ -1721,6 +1858,32 @@ impl Worker {
                 self.desktop_lyrics();
             }
             Job::EditDesktopStyle(edit) => self.edit_desktop_style(edit),
+            Job::EnterMiniWindow => self.enter_mini_window(),
+            Job::SetMiniWindow(shown) => self.set_mini_window(shown),
+            Job::ToggleMiniWindow => self.toggle_mini_window(),
+            Job::RestoreFromMini => self.restore_from_mini(),
+            Job::CloseMiniWindow => self.close_mini_window(),
+            Job::ToggleMiniVolume => self.shared.update(|s| {
+                s.mini_volume_open = !s.mini_volume_open;
+            }),
+            Job::ToggleMiniPlaylist => self.shared.update(|s| {
+                s.mini_playlist_open = !s.mini_playlist_open;
+                if s.mini_playlist_open {
+                    s.mini_playlist_scroll_tick += 1;
+                }
+            }),
+            Job::SetMiniWindowBlur(on) => self.shared.update(|s| {
+                s.mini_window_blur = on;
+                save_settings(s);
+            }),
+            Job::SetMiniWindowTheme(theme) => self.shared.update(|s| {
+                s.mini_window_theme = theme;
+                save_settings(s);
+            }),
+            Job::SetMiniWindowLyricEffect(effect) => self.shared.update(|s| {
+                s.mini_window_lyric_effect = effect;
+                save_settings(s);
+            }),
             Job::SetBernCredit(on) => self.shared.update(|s| {
                 s.bern_credit = on;
                 save_settings(s);
@@ -2827,6 +2990,99 @@ impl Worker {
         self.shared.update(|s| edit.apply(&mut s.desktop_style));
         self.desktop_save_after = Some(Instant::now() + Duration::from_millis(400));
         self.show_desktop_lyrics();
+    }
+
+    fn enter_mini_window(&mut self) {
+        if !self.shared.read(|s| s.mini_window_supported) {
+            return;
+        }
+        self.mini_opening_until = Some(Instant::now() + MINI_OPEN_GRACE);
+        self.shared.update(|s| {
+            s.mini_window = true;
+        });
+        bern::window::open(MINI_WINDOW_ID);
+        bern::window::close(MAIN_WINDOW_ID);
+    }
+
+    fn set_mini_window(&mut self, shown: bool) {
+        if !self.shared.read(|s| s.mini_window_supported) {
+            return;
+        }
+        if shown {
+            self.mini_opening_until = Some(Instant::now() + MINI_OPEN_GRACE);
+            self.shared.update(|s| {
+                s.mini_window = true;
+            });
+            bern::window::open(MINI_WINDOW_ID);
+        } else {
+            self.mini_opening_until = None;
+            bern::window::close(MINI_WINDOW_ID);
+            self.shared.update(|s| {
+                s.mini_window = false;
+                s.mini_volume_open = false;
+                s.mini_playlist_open = false;
+            });
+        }
+    }
+
+    fn toggle_mini_window(&mut self) {
+        if !self.shared.read(|s| s.mini_window_supported) {
+            return;
+        }
+        let open = bern::window::is_open(MINI_WINDOW_ID) || self.shared.read(|s| s.mini_window);
+        if open {
+            self.restore_from_mini();
+        } else {
+            self.enter_mini_window();
+        }
+    }
+
+    fn restore_from_mini(&mut self) {
+        self.mini_opening_until = None;
+        bern::window::open(MAIN_WINDOW_ID);
+        bern::window::close(MINI_WINDOW_ID);
+        self.shared.update(|s| {
+            s.mini_window = false;
+            s.mini_volume_open = false;
+            s.mini_playlist_open = false;
+        });
+    }
+
+    fn close_mini_window(&mut self) {
+        self.mini_opening_until = None;
+        bern::window::close(MINI_WINDOW_ID);
+        self.shared.update(|s| {
+            s.mini_window = false;
+            s.mini_volume_open = false;
+            s.mini_playlist_open = false;
+        });
+    }
+
+    fn sync_mini_window_open(&mut self) {
+        if !self.shared.read(|s| s.mini_window_supported) {
+            return;
+        }
+        let open_now = bern::window::is_open(MINI_WINDOW_ID);
+        if open_now {
+            self.mini_opening_until = None;
+            if !self.shared.read(|s| s.mini_window) {
+                self.shared.update(|s| {
+                    s.mini_window = true;
+                });
+            }
+            return;
+        }
+        if self.mini_opening_until.is_some_and(|until| Instant::now() < until) {
+            return;
+        }
+        self.mini_opening_until = None;
+        if self.shared.read(|s| s.mini_window) {
+            self.shared.update(|s| {
+                s.mini_window = false;
+                s.mini_volume_open = false;
+                s.mini_playlist_open = false;
+            });
+        }
     }
 
     /// The sung line, or the song's name before singing starts, on a
@@ -5468,6 +5724,7 @@ impl Worker {
 
     /// Where the song is, its lyric line, and the next song when it ends.
     fn tick(&mut self) {
+        self.sync_mini_window_open();
         let web_ui_now = (bern::web_ui::available(), bern::web_ui::status());
         if web_ui_now != self.web_ui_observed {
             let became_available = !self.web_ui_observed.0 && web_ui_now.0;
@@ -6574,5 +6831,114 @@ mod heart_mode_settings_tests {
             "mode": "Heart",
         }));
         assert_eq!(netease_off.mode, PlayMode::RepeatAll);
+    }
+}
+
+#[cfg(test)]
+mod mini_window_tests {
+    use super::{settings_value, state_from_settings, sync_mini_derived};
+    use enji_protocol::enji::{Appearance, DesktopLyricEffect, MiniWindowTheme, Song};
+    use serde_json::json;
+
+    #[test]
+    fn mini_window_settings_defaults_and_roundtrip() {
+        let defaults = state_from_settings(&json!({}));
+        assert!(!defaults.mini_window);
+        assert!(defaults.mini_window_blur);
+        assert_eq!(defaults.mini_window_theme, MiniWindowTheme::Follow);
+        assert_eq!(defaults.mini_window_lyric_effect, DesktopLyricEffect::Shadow);
+        assert_eq!(defaults.mini_height, 48.0);
+        assert_eq!(defaults.mini_backdrop, "acrylic");
+        assert_eq!(defaults.mini_appearance, "system");
+        assert_eq!(defaults.mini_lyric_effect_name, "shadow");
+        assert_eq!(defaults.mini_lyric_text, "Enji Music");
+
+        let mut custom = state_from_settings(&json!({
+            "appearance": "Dark",
+            "mini_window_blur": false,
+            "mini_window_theme": "Light",
+            "mini_window_lyric_effect": "Outline",
+        }));
+        custom.mini_window = true;
+        assert_eq!(custom.mini_backdrop, "solid");
+        assert_eq!(custom.mini_appearance, "light");
+        assert_eq!(custom.mini_lyric_effect_name, "outline");
+
+        let saved = settings_value(&custom);
+        let restored = state_from_settings(&saved);
+        // Window open state is intentionally not persisted across launches.
+        assert!(!restored.mini_window);
+        assert!(!restored.mini_window_blur);
+        assert_eq!(restored.mini_window_theme, MiniWindowTheme::Light);
+        assert_eq!(restored.mini_window_lyric_effect, DesktopLyricEffect::Outline);
+    }
+
+    #[test]
+    fn mini_window_derived_height_appearance_lyrics_and_queue() {
+        let mut s = state_from_settings(&json!({}));
+        s.appearance = Appearance::Dark;
+        s.mini_window_theme = MiniWindowTheme::Follow;
+        s.mini_volume_open = true;
+        sync_mini_derived(&mut s);
+        assert_eq!(s.mini_height, 82.0);
+        assert_eq!(s.mini_appearance, "dark");
+
+        s.mini_playlist_open = true;
+        sync_mini_derived(&mut s);
+        assert_eq!(s.mini_height, 382.0);
+
+        s.mini_volume_open = false;
+        sync_mini_derived(&mut s);
+        assert_eq!(s.mini_height, 348.0);
+
+        // Lyric size & opacity mapping from desktop_style.
+        s.desktop_style.primary_size = 10.0;
+        s.desktop_style.opacity = 10.0;
+        sync_mini_derived(&mut s);
+        assert!((s.mini_lyric_size - 11.5).abs() < 1e-6);
+        assert!((s.mini_lyric_opacity - 0.35).abs() < 1e-6);
+
+        s.desktop_style.primary_size = 72.0;
+        s.desktop_style.opacity = 100.0;
+        sync_mini_derived(&mut s);
+        assert!((s.mini_lyric_size - 15.5).abs() < 1e-6);
+        assert!((s.mini_lyric_opacity - 1.0).abs() < 1e-6);
+
+        // Fallback chain: lyric_now -> title -> "Enji Music".
+        let make_song = |index: i64, name: &str| Song {
+            id: index + 1,
+            index,
+            rank: index + 1,
+            name: name.into(),
+            artists: "Artist".into(),
+            album: String::new(),
+            cover: bern::media::MediaSource::new(""),
+            artwork: bern::media::MediaSource::new(""),
+            seconds: 180.0,
+            duration: "3:00".into(),
+            unavailable: false,
+            album_id: 0,
+            artist_id: 0,
+            file: String::new(),
+            plays: 0,
+            added: 0,
+            place: index,
+            downloaded: false,
+        };
+        s.queue = vec![make_song(0, "First"), make_song(1, "Second")];
+        s.queue_at = 1;
+        s.current = Some(s.queue[1].clone());
+        sync_mini_derived(&mut s);
+        assert_eq!(s.mini_lyric_text, "Second");
+        assert!(s.mini_has_queue);
+        assert_eq!(s.mini_queue.len(), 2);
+        assert!(!s.mini_queue[0].alt);
+        assert!(!s.mini_queue[0].current);
+        assert!(s.mini_queue[1].alt);
+        assert!(s.mini_queue[1].current);
+
+        s.lyric_now = "  Active lyric line  ".into();
+        sync_mini_derived(&mut s);
+        assert_eq!(s.mini_lyric_text, "Active lyric line");
     }
 }

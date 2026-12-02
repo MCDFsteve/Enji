@@ -156,6 +156,61 @@ style! {
     Stack.quiet { foreground: text.secondary }
     Stack.tint { foreground: accent }
 
+    // Floating Mini player styles.
+    Stack.mini_btn_active {
+        background: fill.subtle,
+        corner: 5,
+    }
+    IconButton.mini_ctrl {
+        corner: 6,
+        foreground: icon.primary,
+        hover: background(fill.subtle),
+        pressed: scale(0.90, press),
+        settle: snappy,
+    }
+    IconButton.mini_play_ring {
+        corner: 15,
+        foreground: icon.primary,
+        border: border(control.border, width: 1.25),
+        hover: background(fill.subtle) + border(accent, width: 1.25),
+        pressed: scale(0.92, press),
+        settle: snappy,
+    }
+    IconButton.mini_btn {
+        corner: 5,
+        foreground: icon.secondary,
+        hover: background(fill.subtle) + foreground(icon.primary),
+        pressed: scale(0.90, press),
+        settle: snappy,
+    }
+    IconButton.mini_btn_on {
+        corner: 5,
+        foreground: accent,
+        hover: background(fill.subtle) + foreground(accent),
+        pressed: scale(0.90, press),
+        settle: snappy,
+    }
+    IconButton.mini_close_btn {
+        corner: 4,
+        foreground: icon.secondary,
+        hover: background(color(light: "#E02438", dark: "#D92438")) + foreground(on_accent),
+        pressed: scale(0.90, press),
+        settle: snappy,
+    }
+    IconButton.mini_win_btn {
+        corner: 4,
+        foreground: icon.secondary,
+        hover: background(fill.subtle) + foreground(icon.primary),
+        pressed: scale(0.90, press),
+        settle: snappy,
+    }
+    Button.mini_row {
+        corner: 0,
+        hover: background(fill.subtle),
+        pressed: scale(0.995, press),
+        settle: snappy,
+    }
+
     IconButton {
         hover: scale(1.08, snappy),
         pressed: scale(0.84, press),
@@ -209,11 +264,19 @@ pub fn app(
                     Divider
                     CommandItem(id: menu_mode, label: tr! { "zh-Hans" => "切换播放方式", "en" => "Next Play Mode" }, shortcut: "cmd+r") => app.next_mode()
                     CommandItem(id: menu_like, label: tr! { "zh-Hans" => "喜欢 / 取消喜欢", "en" => "Like / Unlike" }, shortcut: "cmd+l", enabled: app.login == Login::In) => app.toggle_like()
+                    if app.mini_window_supported {
+                        Divider
+                        CommandItem(id: menu_mini, label: tr! { "zh-Hans" => "Mini 窗口", "en" => "Mini Window" }, shortcut: "cmd+shift+m", checked: app.mini_window) => app.toggle_mini_window()
+                    }
                 }
             }
             // Set to stay in the background, closing the window leaves
             // Enji playing here.
             StatusItem(shown: app.on_close == CloseAction::Background, image: "assets/tray.svg", label: tr! { "zh-Hans" => "Enji Music", "en" => "Enji Music" }) {
+                if app.mini_window_supported {
+                    CommandItem(id: tray_mini, label: tr! { "zh-Hans" => "Mini 窗口", "en" => "Mini Window" }, checked: app.mini_window) => app.toggle_mini_window()
+                    Divider
+                }
                 CommandItem(id: tray_toggle, label: tr! { "zh-Hans" => "播放 / 暂停", "en" => "Play / Pause" }) => app.toggle()
                 CommandItem(id: tray_previous, label: tr! { "zh-Hans" => "上一首", "en" => "Previous" }) => app.previous_song()
                 CommandItem(id: tray_next, label: tr! { "zh-Hans" => "下一首", "en" => "Next" }) => app.next_song()
@@ -223,6 +286,60 @@ pub fn app(
             }
             Window(id: desktop_lyrics_settings, title: tr! { "zh-Hans" => "桌面歌词", "en" => "Desktop Lyrics" }, initial: closed, role: utility, overlay: "lyrics", width: 340, height: 520) {
                 desktop_lyrics_window(app: app)
+            }
+            Window(
+                id: mini,
+                title: tr! { "zh-Hans" => "Mini 窗口", "en" => "Mini Window" },
+                initial: closed,
+                chrome: borderless,
+                width: 388,
+                height: app.mini_height,
+                min_width: 304,
+                max_width: 640,
+                min_height: 48,
+                resizable: horizontal,
+                always_on_top: true,
+                skip_taskbar: true,
+                backdrop: app.mini_backdrop,
+                appearance: app.mini_appearance,
+                persist_frame: true,
+                hover_leave_delay: 0.14
+            ) {
+                mini_window(app: app)
+            }
+            Window(
+                id: mini_lyric,
+                title: tr! { "zh-Hans" => "Mini 歌词", "en" => "Mini Lyrics" },
+                chrome: borderless,
+                attach_to: mini,
+                attach_edge: top,
+                attach_gap: 3,
+                attach_inset: 2,
+                height: 28,
+                pass_through: true,
+                no_activate: true,
+                backdrop: app.mini_backdrop,
+                appearance: app.mini_appearance,
+                shown: window.hovered
+            ) {
+                mini_lyric_strip(app: app)
+            }
+            Window(
+                id: mini_info,
+                title: tr! { "zh-Hans" => "Mini 信息", "en" => "Mini Info" },
+                chrome: borderless,
+                attach_to: mini,
+                attach_edge: bottom,
+                attach_gap: 3,
+                attach_inset: 2,
+                height: 26,
+                pass_through: true,
+                no_activate: true,
+                backdrop: app.mini_backdrop,
+                appearance: app.mini_appearance,
+                shown: window.hovered && !app.mini_volume_open && !app.mini_playlist_open
+            ) {
+                mini_info_strip(app: app)
             }
         }
     }
@@ -245,6 +362,9 @@ pub fn main_window(
                 Shortcut(key: "-") => app.step_volume(false)
                 Shortcut(key: "cmd+r") => app.next_mode()
                 Shortcut(key: "cmd+l", enabled: app.login == Login::In) => app.toggle_like()
+                if app.mini_window_supported {
+                    Shortcut(key: "cmd+shift+m") => app.toggle_mini_window()
+                }
             }
             // While a song plays, its cover blurred behind the whole window,
             // under the title bar too, washed so the pages stay easy to read;

@@ -28,9 +28,16 @@ pub enum SettingsRoute {
     DesktopLyrics,
     LocalMusic,
     Appearance,
+    MiniWindow,
     Features,
     Plugins,
     WebUi,
+}
+
+#[bern::session]
+pub struct MiniDraft {
+    /// Active queue index to scroll into view when the Mini playlist drawer opens.
+    pub queue_pos: i64,
 }
 
 #[bern::session]
@@ -2193,7 +2200,7 @@ pub fn player_bar(app: enji::Client, #[session] draft: MainDraft) -> impl View {
             // A medium window, such as the unfolded iPhone Duo, leaves the
             // song too little room beside a volume: the system's own sets it.
             if !window.medium {
-                Row(gap: 6, width: 200, align: center) {
+                Row(gap: 6, width: if app.mini_window_supported { 228 } else { 200 }, align: center) {
                     if app.volume < 1.0 {
                         IconButton(id: unmute, icon: "speaker.slash.fill", font_size: 15, prominence: plain, label: tr! { "zh-Hans" => "取消静音", "en" => "Unmute" }) => app.toggle_mute()
                     } else {
@@ -2202,6 +2209,9 @@ pub fn player_bar(app: enji::Client, #[session] draft: MainDraft) -> impl View {
                     Slider(id: volume, label: tr! { "zh-Hans" => "音量", "en" => "Volume" }, label_hidden: true, current: app.volume, continuous: true, min: 0, max: 100, step: 1) => app.set_volume(app.volume)
                     Column(width: 36, align: trailing) {
                         Text(content: tr! { "zh-Hans" => "{value}%", "en" => "{value}%"; value: app.volume }, style: caption, emphasis: secondary, lines: 1)
+                    }
+                    if app.mini_window_supported {
+                        IconButton(id: bar_mini, icon: "pip.enter", font_size: 16, prominence: plain, label: tr! { "zh-Hans" => "Mini 窗口", "en" => "Mini Window" }) => app.toggle_mini_window()
                     }
                 }
             }
@@ -4013,6 +4023,19 @@ pub fn settings_page(app: enji::Client, #[session] draft: MainDraft) -> impl Vie
                                         Text(content: tr! { "zh-Hans" => "外观与语言", "en" => "Appearance & Language" })
                                     }
                                 }
+                                if app.mini_window_supported {
+                                    Column(padding_x: 16) { Divider }
+                                    NavLink(id: settings_mini_window, route: SettingsRoute::MiniWindow) {
+                                        Row(gap: 12, align: center) {
+                                            Column(width: 22, align: center) {
+                                                Stack(variant: quiet) {
+                                                    Label(title: tr! { "zh-Hans" => "Mini 窗口", "en" => "Mini Window" }, icon: "pip.enter", display: icon, font_size: 15)
+                                                }
+                                            }
+                                            Text(content: tr! { "zh-Hans" => "Mini 窗口", "en" => "Mini Window" })
+                                        }
+                                    }
+                                }
                             }
                         }
                         Stack(variant: card) {
@@ -4069,6 +4092,7 @@ pub fn settings_page(app: enji::Client, #[session] draft: MainDraft) -> impl Vie
                             }
                         }
                         SettingsRoute::Appearance => { appearance_settings(app: app) }
+                        SettingsRoute::MiniWindow => { mini_window_settings(app: app) }
                         SettingsRoute::Features => { optional_settings(app: app) }
                         SettingsRoute::Plugins => { plugins_settings(app: app) }
                         SettingsRoute::WebUi => { web_ui_settings(app: app) }
@@ -4883,6 +4907,312 @@ pub fn watch_settings_list(app: enji::Client) -> impl View {
             Text(content: tr! { "zh-Hans" => "版本 {version}", "en" => "Version {version}"; version: window.app_version }, style: caption, emphasis: secondary)
             if app.bern_credit {
                 Text(content: tr! { "zh-Hans" => "使用Bern框架荣誉构建", "en" => "Proudly built with Bern" }, style: caption, emphasis: tertiary)
+            }
+        }
+    }
+}
+
+// MARK: - Mini Window Settings & Floating Player
+
+#[component]
+pub fn mini_window_settings(app: enji::Client) -> impl View {
+    ui! {
+        ScrollView(restore_key: "settings:mini_window") {
+            Column(gap: 20, padding_x: if window.compact { 16 } else { 32 }, padding_y: if window.compact { 12 } else { 24 }) {
+                Text(content: tr! { "zh-Hans" => "Mini 窗口", "en" => "Mini Window" }, style: large_title)
+                Stack(variant: card) {
+                    Column(gap: 0) {
+                        Row(gap: 12, padding_x: 16, padding_y: 10, align: center) {
+                            Column(width: 22, align: center) {
+                                Stack(variant: quiet) {
+                                    Label(title: tr! { "zh-Hans" => "显示 Mini 窗口", "en" => "Show Mini Window" }, icon: "pip.enter", display: icon, font_size: 15)
+                                }
+                            }
+                            Text(content: tr! { "zh-Hans" => "显示 Mini 窗口", "en" => "Show Mini Window" })
+                            Spacer
+                            Switch(id: mini_window_shown, label: tr! { "zh-Hans" => "显示 Mini 窗口", "en" => "Show Mini Window" }, label_hidden: true, checked: app.mini_window, style: switch) => app.set_mini_window(app.mini_window)
+                        }
+                        Column(padding_x: 16) { Divider }
+                        Row(gap: 12, padding_x: 16, padding_y: 10, align: center) {
+                            Column(width: 22, align: center) {
+                                Stack(variant: quiet) {
+                                    Label(title: tr! { "zh-Hans" => "毛玻璃背景", "en" => "Translucent Background" }, icon: "sparkles", display: icon, font_size: 15)
+                                }
+                            }
+                            Text(content: tr! { "zh-Hans" => "毛玻璃背景", "en" => "Translucent Background" })
+                            Spacer
+                            Switch(id: mini_window_blur, label: tr! { "zh-Hans" => "毛玻璃背景", "en" => "Translucent Background" }, label_hidden: true, checked: app.mini_window_blur, style: switch) => app.set_mini_window_blur(app.mini_window_blur)
+                        }
+                        Column(padding_x: 16) { Divider }
+                        Row(gap: 12, padding_x: 16, padding_y: 10, align: center) {
+                            Column(width: 22, align: center) {
+                                Stack(variant: quiet) {
+                                    Label(title: tr! { "zh-Hans" => "外观", "en" => "Appearance" }, icon: "paintpalette", display: icon, font_size: 15)
+                                }
+                            }
+                            Text(content: tr! { "zh-Hans" => "外观", "en" => "Appearance" })
+                            Spacer
+                            Picker(id: mini_window_theme, label: tr! { "zh-Hans" => "外观", "en" => "Appearance" }, label_hidden: true, selected: app.mini_window_theme, style: segmented) => app.set_mini_window_theme(app.mini_window_theme)
+                        }
+                        Column(padding_x: 16) { Divider }
+                        Row(gap: 12, padding_x: 16, padding_y: 10, align: center) {
+                            Column(width: 22, align: center) {
+                                Stack(variant: quiet) {
+                                    Label(title: tr! { "zh-Hans" => "文字效果", "en" => "Text Effect" }, icon: "captions.bubble", display: icon, font_size: 15)
+                                }
+                            }
+                            Text(content: tr! { "zh-Hans" => "文字效果", "en" => "Text Effect" })
+                            Spacer
+                            Picker(id: mini_window_lyric_effect, label: tr! { "zh-Hans" => "文字效果", "en" => "Text Effect" }, label_hidden: true, selected: app.mini_window_lyric_effect, style: menu) => app.set_mini_window_lyric_effect(app.mini_window_lyric_effect)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Floating borderless Mini player window: 48 DIP main bar plus optional
+/// 34 DIP inline volume strip and 300 DIP 10-row queue drawer.
+#[component]
+pub fn mini_window(app: enji::Client, #[session] draft: MiniDraft) -> impl View {
+    ui! {
+        Column(gap: 0, reduce_motion: app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram)) {
+            Stack(height: 48) {
+                Row(gap: 0, height: 48, padding_x: 5, align: center) {
+                    mini_cover(app: app)
+                    Row(gap: 0, padding_x: 8, height: 48, align: center) {
+                        Spacer
+                        if window.hovered {
+                            Row(gap: 10, align: center) {
+                                IconButton(id: mini_win_prev, icon: "backward.end.fill", font_size: 13, height: 26, prominence: plain, variant: mini_ctrl, enabled: app.current_id != 0, label: tr! { "zh-Hans" => "上一首", "en" => "Previous" }) => app.previous_song()
+                                if app.playing {
+                                    IconButton(id: mini_win_pause, icon: "pause.fill", font_size: 13, height: 30, prominence: plain, variant: mini_play_ring, label: tr! { "zh-Hans" => "暂停", "en" => "Pause" }) => app.toggle()
+                                } else {
+                                    IconButton(id: mini_win_play, icon: "play.fill", font_size: 13, height: 30, prominence: plain, variant: mini_play_ring, enabled: app.current_id != 0, label: tr! { "zh-Hans" => "播放", "en" => "Play" }) => app.toggle()
+                                }
+                                IconButton(id: mini_win_next, icon: "forward.end.fill", font_size: 13, height: 26, prominence: plain, variant: mini_ctrl, enabled: app.current_id != 0, label: tr! { "zh-Hans" => "下一首", "en" => "Next" }) => app.next_song()
+                            }
+                        } else {
+                            Text(content: app.mini_lyric_text, font_size: app.mini_lyric_size, opacity: app.mini_lyric_opacity, bold: true, lines: 1, effect: app.mini_lyric_effect_name)
+                        }
+                        Spacer
+                    }
+                    Row(gap: 4, align: center) {
+                        Stack(width: 26, height: 26, align: center, opacity: if app.login == Login::In && app.current_id > 0 { 1.0 } else { 0.38 }) {
+                            if app.current_liked {
+                                IconButton(id: mini_win_unlike, icon: "heart.fill", font_size: 13, height: 26, prominence: plain, variant: mini_btn_on, enabled: app.login == Login::In && app.current_id > 0, label: tr! { "zh-Hans" => "取消喜欢", "en" => "Unlike" }, nudge: app.current_liked) => app.toggle_like()
+                            } else {
+                                IconButton(id: mini_win_like, icon: "heart", font_size: 13, height: 26, prominence: plain, variant: mini_btn, enabled: app.login == Login::In && app.current_id > 0, label: tr! { "zh-Hans" => "喜欢", "en" => "Like" }) => app.toggle_like()
+                            }
+                        }
+                        mini_volume_button(app: app)
+                        if app.mini_playlist_open {
+                            Stack(variant: mini_btn_active, width: 26, height: 26, align: center) {
+                                IconButton(id: mini_win_playlist_on, icon: "list.bullet", font_size: 13, height: 26, prominence: plain, variant: mini_btn_on, label: tr! { "zh-Hans" => "播放列表", "en" => "Queue" }) => app.toggle_mini_playlist()
+                            }
+                        } else {
+                            Stack(width: 26, height: 26, align: center) {
+                                IconButton(id: mini_win_playlist, icon: "list.bullet", font_size: 13, height: 26, prominence: plain, variant: mini_btn, label: tr! { "zh-Hans" => "播放列表", "en" => "Queue" }) => app.toggle_mini_playlist()
+                            }
+                        }
+                        Column(gap: 2, padding_x: 2, align: center) {
+                            IconButton(id: mini_win_close, icon: "xmark", font_size: 10, height: 18, prominence: plain, variant: mini_close_btn, label: tr! { "zh-Hans" => "关闭 Mini 窗口", "en" => "Close Mini Window" }) => app.close_mini_window()
+                            IconButton(id: mini_win_restore, icon: "square", font_size: 10, height: 18, prominence: plain, variant: mini_win_btn, label: tr! { "zh-Hans" => "还原主窗口", "en" => "Restore Main Window" }) => app.restore_from_mini()
+                        }
+                    }
+                }
+            }
+            if app.mini_volume_open {
+                mini_volume_strip(app: app)
+            }
+            if app.mini_playlist_open {
+                mini_playlist_drawer(app: app)
+            }
+            Watch(value: app.mini_playlist_scroll_tick) => draft.queue_pos.set(app.queue_at)
+        }
+    }
+}
+
+#[component]
+pub fn mini_cover(app: enji::Client) -> impl View {
+    ui! {
+        Stack(width: 38, height: 38, align: center) {
+            if let Some(song) = app.current {
+                Image(source: song.cover, width: 38, height: 38, fit: cover, corner: 6)
+                Canvas(width: 38, height: 38) {
+                    Shape(kind: rounded, corner: 6, stroke: control.border, stroke_width: 1)
+                }
+            } else {
+                Canvas(width: 38, height: 38) {
+                    Shape(kind: rounded, corner: 6, fill: accent, opacity: 0.14)
+                    Shape(kind: rounded, corner: 6, stroke: accent, stroke_width: 1, opacity: 0.30)
+                }
+                Label(title: tr! { "zh-Hans" => "未在播放", "en" => "Not Playing" }, icon: "music.note", display: icon, font_size: 16, color: accent)
+            }
+        }
+    }
+}
+
+#[component]
+pub fn mini_volume_button(app: enji::Client) -> impl View {
+    ui! {
+        Stack(width: 26, height: 26, align: center) {
+            if app.mini_volume_open {
+                Stack(variant: mini_btn_active, width: 26, height: 26, align: center) {
+                    if app.volume < 1.0 {
+                        IconButton(id: mini_win_vol_on_muted, icon: "speaker.slash.fill", font_size: 13, height: 26, prominence: plain, variant: mini_btn_on, label: tr! { "zh-Hans" => "音量", "en" => "Volume" }) => app.toggle_mini_volume()
+                    } else if app.volume < 50.0 {
+                        IconButton(id: mini_win_vol_on_low, icon: "speaker.fill", font_size: 13, height: 26, prominence: plain, variant: mini_btn_on, label: tr! { "zh-Hans" => "音量", "en" => "Volume" }) => app.toggle_mini_volume()
+                    } else {
+                        IconButton(id: mini_win_vol_on_high, icon: "speaker.wave.2", font_size: 13, height: 26, prominence: plain, variant: mini_btn_on, label: tr! { "zh-Hans" => "音量", "en" => "Volume" }) => app.toggle_mini_volume()
+                    }
+                }
+            } else if app.volume < 1.0 {
+                IconButton(id: mini_win_vol_muted, icon: "speaker.slash.fill", font_size: 13, height: 26, prominence: plain, variant: mini_btn, label: tr! { "zh-Hans" => "音量", "en" => "Volume" }) => app.toggle_mini_volume()
+            } else if app.volume < 50.0 {
+                IconButton(id: mini_win_vol_low, icon: "speaker.fill", font_size: 13, height: 26, prominence: plain, variant: mini_btn, label: tr! { "zh-Hans" => "音量", "en" => "Volume" }) => app.toggle_mini_volume()
+            } else {
+                IconButton(id: mini_win_vol_high, icon: "speaker.wave.2", font_size: 13, height: 26, prominence: plain, variant: mini_btn, label: tr! { "zh-Hans" => "音量", "en" => "Volume" }) => app.toggle_mini_volume()
+            }
+            WheelUp => app.step_volume(true)
+            WheelDown => app.step_volume(false)
+        }
+    }
+}
+
+#[component]
+pub fn mini_volume_strip(app: enji::Client) -> impl View {
+    ui! {
+        Column(gap: 0, height: 34) {
+            Divider
+            Stack(height: 33) {
+                Canvas {
+                    Shape(kind: rect, fill: fill.subtle, opacity: 0.45)
+                }
+                Row(gap: 8, padding_x: 12, height: 33, align: center) {
+                    if app.volume < 1.0 {
+                        IconButton(id: mini_win_unmute, icon: "speaker.slash.fill", font_size: 13, height: 26, prominence: plain, variant: mini_btn, label: tr! { "zh-Hans" => "取消静音", "en" => "Unmute" }) => app.toggle_mute()
+                    } else if app.volume < 50.0 {
+                        IconButton(id: mini_win_mute_low, icon: "speaker.fill", font_size: 13, height: 26, prominence: plain, variant: mini_btn, label: tr! { "zh-Hans" => "静音", "en" => "Mute" }) => app.toggle_mute()
+                    } else {
+                        IconButton(id: mini_win_mute_high, icon: "speaker.wave.2", font_size: 13, height: 26, prominence: plain, variant: mini_btn, label: tr! { "zh-Hans" => "静音", "en" => "Mute" }) => app.toggle_mute()
+                    }
+                    Slider(id: mini_win_volume_slider, label: tr! { "zh-Hans" => "音量", "en" => "Volume" }, label_hidden: true, current: app.volume, continuous: true, min: 0, max: 100, step: 1) => app.set_volume(app.volume)
+                    Column(width: 34, align: trailing) {
+                        Text(content: tr! { "zh-Hans" => "{value}%", "en" => "{value}%"; value: app.volume }, font_size: 11, emphasis: secondary, lines: 1)
+                    }
+                }
+                WheelUp => app.step_volume(true)
+                WheelDown => app.step_volume(false)
+            }
+        }
+    }
+}
+
+#[component]
+pub fn mini_playlist_drawer(app: enji::Client, #[session] draft: MiniDraft) -> impl View {
+    ui! {
+        Column(gap: 0, height: 300) {
+            Divider
+            if app.mini_has_queue {
+                ScrollView(position: draft.queue_pos, anchor: 0.33) {
+                    Column(gap: 0) {
+                        ForEach(items: app.mini_queue, key: index) |row| {
+                            Button(id: mini_win_queue_row, label: row.name, variant: mini_row, width: fill) {
+                                Stack(height: 30) {
+                                    if row.current {
+                                        Canvas {
+                                            Shape(kind: rect, fill: accent, opacity: 0.18)
+                                        }
+                                    } else if row.alt {
+                                        Canvas {
+                                            Shape(kind: rect, fill: fill.subtle, opacity: 0.42)
+                                        }
+                                    }
+                                    Row(gap: 0, height: 30, align: center) {
+                                        Column(width: 22, align: center) {
+                                            if row.current {
+                                                Label(title: tr! { "zh-Hans" => "正在播放", "en" => "Playing" }, icon: "play.fill", display: icon, font_size: 8, color: accent)
+                                            }
+                                        }
+                                        Row(gap: 6, align: center) {
+                                            Text(content: row.name, font_size: 12, bold: row.current, lines: 1)
+                                            if row.artists != "" {
+                                                Text(content: row.artists, font_size: 11, emphasis: secondary, lines: 1)
+                                            }
+                                        }
+                                        Spacer
+                                        Column(width: 46, padding_x: 10, align: trailing) {
+                                            Text(content: row.duration, font_size: 11, emphasis: tertiary, lines: 1)
+                                        }
+                                    }
+                                }
+                            } => app.play_queued(row.index)
+                        }
+                    }
+                }
+            } else {
+                Stack(height: 299, align: center) {
+                    Text(content: tr! { "zh-Hans" => "播放列表为空", "en" => "Queue is Empty" }, font_size: 12, emphasis: secondary)
+                }
+            }
+        }
+    }
+}
+
+/// Top attached hover strip showing the active lyric line.
+#[component]
+pub fn mini_lyric_strip(app: enji::Client) -> impl View {
+    ui! {
+        Stack(height: 28, align: center) {
+            if app.mini_window_blur {
+                Canvas {
+                    Shape(kind: rounded, corner: 6, fill: surface.panel, opacity: 0.80)
+                    Shape(kind: rounded, corner: 6, stroke: control.border, stroke_width: 1)
+                }
+            } else {
+                Canvas {
+                    Shape(kind: rounded, corner: 6, fill: surface.panel, opacity: 0.98)
+                    Shape(kind: rounded, corner: 6, stroke: control.border, stroke_width: 1)
+                }
+            }
+            Row(padding_x: 12, align: center) {
+                Spacer
+                Text(content: app.mini_lyric_text, font_size: app.mini_lyric_size, opacity: app.mini_lyric_opacity, bold: true, lines: 1, effect: app.mini_lyric_effect_name)
+                Spacer
+            }
+        }
+    }
+}
+
+/// Bottom attached hover strip showing `<Title> - <Artists>` when no drawer is open.
+#[component]
+pub fn mini_info_strip(app: enji::Client) -> impl View {
+    ui! {
+        Stack(height: 26, align: center) {
+            if app.mini_window_blur {
+                Canvas {
+                    Shape(kind: rounded, corner: 6, fill: surface.panel, opacity: 0.80)
+                    Shape(kind: rounded, corner: 6, stroke: control.border, stroke_width: 1)
+                }
+            } else {
+                Canvas {
+                    Shape(kind: rounded, corner: 6, fill: surface.panel, opacity: 0.98)
+                    Shape(kind: rounded, corner: 6, stroke: control.border, stroke_width: 1)
+                }
+            }
+            Row(gap: 4, padding_x: 12, align: center) {
+                Spacer
+                if let Some(song) = app.current {
+                    Text(content: song.name, font_size: 12, lines: 1)
+                    if song.artists != "" {
+                        Text(content: tr! { "zh-Hans" => "- {artists}", "en" => "- {artists}"; artists: song.artists }, font_size: 12, emphasis: secondary, lines: 1)
+                    }
+                } else {
+                    Text(content: tr! { "zh-Hans" => "未在播放", "en" => "Not Playing" }, font_size: 12, emphasis: tertiary, lines: 1)
+                }
+                Spacer
             }
         }
     }
