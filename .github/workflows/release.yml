@@ -23,11 +23,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: macOS, os: macos-26, target: macos, key: macos-arm64 }
           - { name: macOS Intel, os: macos-26-intel, target: macos, key: macos-x64 }
-          - { name: iOS, os: macos-26, target: ios, key: ios }
-          - { name: Apple TV, os: macos-26, target: tvos, key: tvos }
-          - { name: Apple Watch, os: macos-26, target: watchos, key: watchos }
           - { name: Windows, os: windows-latest, target: windows, key: windows-x64 }
           - { name: Windows ARM, os: windows-11-arm, target: windows, key: windows-arm64 }
           - { name: Android, os: ubuntu-24.04, target: android, key: android }
@@ -73,22 +69,9 @@ jobs:
 
       # Targets that embed the WebUI compile the browser page to WebAssembly.
       - name: WebUI target
-        if: matrix.target == 'macos' || matrix.target == 'ios' || matrix.target == 'tvos' || matrix.target == 'android' || matrix.target == 'windows' || matrix.target == 'linux'
+        if: matrix.target == 'macos' || matrix.target == 'android' || matrix.target == 'windows' || matrix.target == 'linux'
         shell: bash
         run: rustup target add wasm32-unknown-unknown
-
-      # The simulator build, then the device build the .ipa holds.
-      - name: iOS targets
-        if: matrix.target == 'ios'
-        run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim
-
-      - name: Apple TV targets
-        if: matrix.target == 'tvos'
-        run: rustup target add aarch64-apple-tvos aarch64-apple-tvos-sim
-
-      - name: Apple Watch targets
-        if: matrix.target == 'watchos'
-        run: rustup target add aarch64-apple-watchos aarch64-apple-watchos-sim
 
       - name: Java
         if: matrix.target == 'android' || matrix.target == 'wearos'
@@ -154,8 +137,64 @@ jobs:
           path: target/bern/dist/*
           if-no-files-found: error
 
+  package-apple:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - { name: macOS, os: macos-26, target: macos, key: macos-arm64 }
+          - { name: Apple TV, os: macos-26, target: tvos, key: tvos }
+          - { name: iOS, os: macos-26, target: ios, key: ios }
+          - { name: Apple Watch, os: macos-26, target: watchos, key: watchos }
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.key }}
+          workspaces: . -> target
+
+      # Targets that embed the WebUI compile the browser page to WebAssembly.
+      - name: WebUI target
+        if: matrix.target != 'watchos'
+        shell: bash
+        run: rustup target add wasm32-unknown-unknown
+
+      # The simulator build, then the device build the .ipa holds.
+      - name: iOS targets
+        if: matrix.target == 'ios'
+        run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+
+      - name: Apple TV targets
+        if: matrix.target == 'tvos'
+        run: rustup target add aarch64-apple-tvos aarch64-apple-tvos-sim
+
+      - name: Apple Watch targets
+        if: matrix.target == 'watchos'
+        run: rustup target add aarch64-apple-watchos aarch64-apple-watchos-sim
+
+      # Keep the CLI on the exact framework commit pinned by Cargo.toml.
+      - name: Bern
+        shell: bash
+        run: |
+          rev=$(sed -n '/^bern = /s/.*rev = "\([^"]*\)".*/\1/p' Cargo.toml)
+          test -n "$rev"
+          cargo install --locked --force --git https://github.com/AimesSoft/Bern.git --rev "$rev" bern-cli
+
+      - name: Package
+        run: bern package --target ${{ matrix.target }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: enji-${{ matrix.key }}
+          path: target/bern/dist/*
+          if-no-files-found: error
+
   release:
-    needs: package
+    needs: [package, package-apple]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
