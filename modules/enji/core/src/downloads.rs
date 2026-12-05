@@ -19,8 +19,8 @@ use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     fs,
-    io::Write,
-    path::{Path, PathBuf},
+    io::{self, Write},
+    path::{Component, Path, PathBuf},
 };
 
 /// Where downloads go: the Music folder's `Enji` on a computer, the
@@ -100,9 +100,68 @@ impl Index {
         self.save();
     }
 
+    pub fn remove(&mut self, url: &str) -> bool {
+        let removed = self.0.remove(url).is_some();
+        if removed {
+            self.save();
+        }
+        removed
+    }
+
     pub fn get(&self, url: &str) -> Option<Origin> {
         self.0.get(url).copied()
     }
+}
+
+/// Remove a file, ignoring `NotFound`. On Windows, retries briefly on sharing
+/// violations (`ERROR_SHARING_VIOLATION = 32` / `ERROR_ACCESS_DENIED = 5`) in
+/// case a short-lived metadata/artwork/scan thread is still closing its handle.
+fn remove_file_safely(path: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        for attempt in 0..10 {
+            match fs::remove_file(path) {
+                Ok(()) => return Ok(()),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+                Err(e) if attempt < 9 && matches!(e.raw_os_error(), Some(32) | Some(5)) => {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        match fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+/// Delete a downloaded audio file managed by Enji, its sibling `.lrc` file (if
+/// present), and its entry in `downloads.json`. Refuses any URL outside Enji's
+/// downloads folder.
+pub fn remove_download(index: &mut Index, url: &str) -> Result<(), String> {
+    if !holds(url) {
+        return Err("只能删除 Enji 下载的本地文件".into());
+    }
+    let Some(path) = bern::files::file_path(url) else {
+        return Err("无法解析本地文件路径".into());
+    };
+    let root = dir();
+    if path.components().any(|c| matches!(c, Component::ParentDir)) || !path.starts_with(&root) {
+        return Err("只能删除 Enji 下载目录中的文件".into());
+    }
+    remove_file_safely(&path).map_err(|e| format!("删除本地文件失败：{e}"))?;
+    let lrc_path = path.with_extension("lrc");
+    if lrc_path != path {
+        let _ = remove_file_safely(&lrc_path);
+    }
+    index.remove(url);
+    Ok(())
 }
 
 /// A file name for `song`: `Singers - Name`, without the characters file
@@ -277,5 +336,12 @@ mod tests {
         };
         assert_eq!(file_stem(&song("A/B: C?", "X")), "X - A_B_ C_");
         assert_eq!(file_stem(&song("", "")), "7");
+    }
+
+    #[test]
+    fn remove_download_refuses_files_outside_downloads_dir() {
+        let mut index = Index::default();
+        let outside = local::file_url(&std::env::temp_dir().join("enji-outside.mp3"));
+        assert!(remove_download(&mut index, &outside).is_err());
     }
 }

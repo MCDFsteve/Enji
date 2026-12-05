@@ -1,7 +1,7 @@
 //! NetEase's JSON into the protocol's values.
 
 use bern::media::MediaSource;
-use enji_protocol::enji::{Album, Artist, Comment, Details, Playlist, Song};
+use enji_protocol::enji::{Album, Artist, Comment, Details, Playlist, Song, User};
 use serde_json::{json, Value};
 
 /// A NetEase picture at `size` points square, over HTTPS.
@@ -274,6 +274,17 @@ pub fn artist(value: &Value) -> Artist {
     }
 }
 
+/// A NetEase user from search results or user detail profile.
+pub fn user(value: &Value) -> User {
+    let avatar = value["avatarUrl"].as_str().unwrap_or("");
+    User {
+        id: value["userId"].as_i64().unwrap_or(0),
+        nickname: value["nickname"].as_str().unwrap_or("").to_string(),
+        avatar: cover(avatar, 240),
+        signature: value["signature"].as_str().unwrap_or("").trim().to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -297,5 +308,20 @@ mod tests {
         assert_eq!(songs[0].duration, "4:05");
         assert!(songs[0].unavailable);
         assert_eq!(songs[0].cover.url, "https://p1.music.126.net/x.jpg?param=200y200");
+    }
+
+    #[test]
+    fn user_reads_profile_fields_and_scales_avatar() {
+        let profile = json!({
+            "userId": 42,
+            "nickname": "夜行",
+            "avatarUrl": "http://p1.music.126.net/avatar.jpg",
+            "signature": "  听歌  "
+        });
+        let u = user(&profile);
+        assert_eq!(u.id, 42);
+        assert_eq!(u.nickname, "夜行");
+        assert_eq!(u.avatar.url, "https://p1.music.126.net/avatar.jpg?param=240y240");
+        assert_eq!(u.signature, "听歌");
     }
 }

@@ -253,7 +253,7 @@ pub fn app(
     windows: AppWindows,
 ) -> impl View {
     ui! {
-        WindowSet(handle: AppWindows, primary: main, accent: Accent::Enji, appearance: app.appearance) {
+        WindowSet(handle: AppWindows, primary: main, accent: Accent::Enji, appearance: app.appearance, font_family: app.ui_font) {
             MenuBar {
                 CommandMenu(label: tr! { "zh-Hans" => "播放控制", "en" => "Controls" }) {
                     CommandItem(id: menu_toggle, label: tr! { "zh-Hans" => "播放 / 暂停", "en" => "Play / Pause" }, shortcut: "cmd+return") => app.toggle()
@@ -443,6 +443,12 @@ pub fn main_window(
             if let Some(list) = app.deleting {
                 delete_dialog(app: app, list: list)
             }
+            if app.delete_download_open {
+                delete_download_dialog(app: app)
+            }
+            if app.update_modal_open {
+                update_dialog(app: app)
+            }
             if let Some(song) = app.matching {
                 match_dialog(app: app, song: song)
             }
@@ -483,7 +489,7 @@ pub fn desktop_shell(
 ) -> impl View {
     ui! {
         SplitView {
-            Sidebar(id: pages, selection: nav.page, fallback: Page::Local) {
+            Sidebar(id: pages, selection: nav.page, fallback: Page::Local, persist_width: true) {
                 SidebarHeader(role: title) {
                     Row(gap: 8, align: center) {
                         Image(source: "assets/mark.png", width: 22, height: 22, label: tr! { "zh-Hans" => "Enji Music", "en" => "Enji Music" })
@@ -599,7 +605,7 @@ pub fn watch_shell(
                             Button(id: watch_mini_open, label: tr! { "zh-Hans" => "正在播放：{name}", "en" => "Now playing: {name}"; name: song.name }, variant: bare, width: fill) {
                                 Row(gap: 6, align: center) {
                                     Image(source: song.cover, width: 22, height: 22, fit: cover, corner: 11)
-                                    Text(content: song.name, style: caption, lines: 1)
+                                    Text(content: song.name, style: caption, lines: 1, font_family: app.track_font)
                                     Spacer
                                 }
                             } => nav.page.set(Page::Playing)

@@ -6,9 +6,9 @@ use enji_protocol::enji::{self, Detail, Source};
 use enji_ui::{
     album_card, album_card_props, artist_card, artist_card_props, detail_view, detail_view_props,
     overlay_detail_view, overlay_detail_view_props, playlist_card, playlist_card_props,
-    song_header, song_header_props, song_row, song_row_props, watch_album_row,
-    watch_album_row_props, watch_artist_row, watch_artist_row_props, watch_playlist_row,
-    watch_playlist_row_props,
+    song_header, song_header_props, song_row, song_row_props, user_card, user_card_props,
+    watch_album_row, watch_album_row_props, watch_artist_row, watch_artist_row_props,
+    watch_playlist_row, watch_playlist_row_props, watch_user_row, watch_user_row_props,
 };
 use search_protocol::search::{self, SearchKind};
 
@@ -215,7 +215,7 @@ pub fn search_kinds(search: search::Client) -> impl View {
                 }
             } else {
                 Row(padding_x: 32, padding_y: 6) {
-                    Column(width: 360) {
+                    Column(width: 440) {
                         Picker(id: search_kind_wide, label: tr! { "zh-Hans" => "搜索", "en" => "Search For" }, label_hidden: true, selected: search.kind, style: segmented) => search.set_kind(search.kind)
                     }
                     Spacer
@@ -389,6 +389,13 @@ pub fn watch_search_results_content(app: enji::Client, search: search::Client) -
                     }
                 }
             }
+            SearchKind::Users => {
+                Column(gap: 4, skeleton: search.searching) {
+                    ForEach(items: search.user_results, key: id) |user| {
+                        watch_user_row(app: app, user: user)
+                    }
+                }
+            }
         }
     }
 }
@@ -530,6 +537,25 @@ pub fn search_results(app: enji::Client, search: search::Client) -> impl View {
                             Grid(min_width: 150, gap: 22, cell_ratio: 1, cell_extra: if window.tv { 124 } else { 58 }, skeleton: search.searching, skeleton_count: 10) {
                                 ForEach(items: search.playlist_results, key: id, stagger: 0.02) |list| {
                                     playlist_card(app: app, list: list)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            SearchKind::Users => {
+                ScrollView(restore_key: search.results_scroll_key) {
+                    if window.watch {
+                        Column(gap: 4, padding_x: 14, padding_y: 6, skeleton: search.searching) {
+                            ForEach(items: search.user_results, key: id) |user| {
+                                watch_user_row(app: app, user: user)
+                            }
+                        }
+                    } else {
+                        Column(padding: if window.compact { 18 } else { 32 }) {
+                            Grid(min_width: if window.compact { 96 } else { 130 }, gap: if window.compact { 14 } else { 22 }, cell_ratio: 1, cell_extra: 50, skeleton: search.searching, skeleton_count: 10) {
+                                ForEach(items: search.user_results, key: id, stagger: 0.02) |user| {
+                                    user_card(app: app, user: user)
                                 }
                             }
                         }

@@ -75,8 +75,508 @@ pub fn levels() -> (f32, f32) {
     (f32::from_bits(LEVEL.load(Ordering::Relaxed)), f32::from_bits(BASS.load(Ordering::Relaxed)))
 }
 
-/// The system's audio output, as rodio plays through it.
-#[cfg(not(any(target_os = "android", target_os = "ios", target_os = "tvos", target_os = "watchos")))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+mod desktop {
+    use super::Command;
+    use rodio::{
+        cpal::{
+            self,
+            traits::{DeviceTrait, HostTrait, StreamTrait},
+            FromSample, SampleFormat, SampleRate, SizedSample, Stream, SupportedStreamConfig,
+        },
+        dynamic_mixer::{self, DynamicMixer, DynamicMixerController},
+        Sink,
+    };
+    use std::{
+        sync::{
+            atomic::{AtomicBool, AtomicU64, Ordering},
+            mpsc, Arc, Mutex,
+        },
+        time::{Duration, Instant},
+    };
+
+    /// Shared flags updated from `bern::audio_output::subscribe`'s callback thread.
+    pub(super) struct RouteEvents {
+        pub(super) default_changed: AtomicBool,
+        pub(super) list_changed: AtomicBool,
+        pub(super) last_default_name: Mutex<Option<String>>,
+        pub(super) callback_generation: AtomicU64,
+    }
+
+    impl RouteEvents {
+        pub(super) fn new(initial_generation: u64) -> Self {
+            Self {
+                default_changed: AtomicBool::new(false),
+                list_changed: AtomicBool::new(false),
+                last_default_name: Mutex::new(None),
+                callback_generation: AtomicU64::new(initial_generation),
+            }
+        }
+    }
+
+    /// A self-managed desktop `cpal` output stream feeding a `rodio` mixer.
+    /// Unlike `rodio::OutputStream::try_default()`, stream errors are captured
+    /// and reported immediately to the audio thread for automatic recovery.
+    pub(super) struct Shared {
+        controller: Arc<DynamicMixerController<f32>>,
+        active: Arc<AtomicBool>,
+        broken: Arc<AtomicBool>,
+        muted: Arc<AtomicBool>,
+        seeking: Arc<AtomicBool>,
+        device_name: Option<String>,
+        channels: u16,
+        sample_rate: u32,
+        sample_format: SampleFormat,
+        opened_at: Instant,
+        from_recovery: bool,
+        stream: Option<Stream>,
+    }
+
+    impl Drop for Shared {
+        fn drop(&mut self) {
+            // Mark inactive before closing the OS stream so any late error
+            // callback triggered by teardown cannot spuriously wake the loop.
+            self.active.store(false, Ordering::Release);
+            self.stream.take();
+        }
+    }
+
+    impl Shared {
+        pub(super) fn open(wake: mpsc::Sender<Command>, from_recovery: bool) -> Result<Self, String> {
+            let device = cpal::default_host()
+                .default_output_device()
+                .ok_or_else(|| "没有可用的音频输出设备".to_string())?;
+            let device_name = device.name().ok();
+            let default_config = device
+                .default_output_config()
+                .map_err(|e| format!("无法获取默认音频输出配置：{e}"))?;
+
+            match open_with_format(&device, default_config, device_name.clone(), wake.clone(), from_recovery) {
+                Ok(shared) => Ok(shared),
+                Err(original_err) => {
+                    let candidates = supported_output_formats(&device).map_err(|_| original_err.clone())?;
+                    for format in candidates {
+                        if let Ok(shared) = open_with_format(&device, format, device_name.clone(), wake.clone(), from_recovery) {
+                            return Ok(shared);
+                        }
+                    }
+                    Err(original_err)
+                }
+            }
+        }
+
+        pub(super) fn sink(&self) -> Sink {
+            let (sink, queue) = Sink::new_idle();
+            self.controller.add(queue);
+            sink
+        }
+
+        pub(super) fn is_broken(&self) -> bool {
+            self.broken.load(Ordering::Acquire)
+        }
+
+        pub(super) fn set_muted(&self, on: bool) {
+            self.muted.store(on, Ordering::Release);
+        }
+
+        pub(super) fn set_seeking(&self, on: bool) {
+            self.seeking.store(on, Ordering::Release);
+        }
+
+        pub(super) fn matches_recovered_default(&self, reported_name: Option<&str>) -> bool {
+            if !self.from_recovery || self.opened_at.elapsed() > Duration::from_secs(2) {
+                return false;
+            }
+            let Some(reported_name) = reported_name else {
+                // Linux PulseAudio/PipeWire does not populate a friendly device
+                // name and cpal often reports `"default"`; always rebuild there.
+                return false;
+            };
+            if self.device_name.as_deref() != Some(reported_name) {
+                return false;
+            }
+            let Some(device) = cpal::default_host().default_output_device() else {
+                return false;
+            };
+            if device.name().ok().as_deref() != Some(reported_name) {
+                return false;
+            }
+            match device.default_output_config() {
+                Ok(config) => {
+                    config.channels() == self.channels
+                        && config.sample_rate().0 == self.sample_rate
+                        && config.sample_format() == self.sample_format
+                }
+                Err(_) => false,
+            }
+        }
+    }
+
+    pub(super) fn has_default_output_device() -> bool {
+        cpal::default_host().default_output_device().is_some()
+    }
+
+    struct StreamSharedState {
+        mixer: Arc<Mutex<Option<DynamicMixer<f32>>>>,
+        active: Arc<AtomicBool>,
+        broken: Arc<AtomicBool>,
+        muted: Arc<AtomicBool>,
+        seeking: Arc<AtomicBool>,
+        wake: mpsc::Sender<Command>,
+        seek_drain_samples: usize,
+    }
+
+    fn build_typed_stream<T>(
+        device: &cpal::Device,
+        config: &cpal::StreamConfig,
+        state: StreamSharedState,
+    ) -> Result<Stream, cpal::BuildStreamError>
+    where
+        T: SizedSample + FromSample<f32>,
+    {
+        let mixer_data = Arc::clone(&state.mixer);
+        let broken_data = Arc::clone(&state.broken);
+        let muted_data = Arc::clone(&state.muted);
+
+        let mixer_err = state.mixer;
+        let active_err = state.active;
+        let broken_err = state.broken;
+        let seeking_err = state.seeking;
+        let wake_err = state.wake;
+        let seek_drain_samples = state.seek_drain_samples;
+
+        device.build_output_stream::<T, _, _>(
+            config,
+            move |data, _| {
+                if broken_data.load(Ordering::Acquire) {
+                    data.fill(T::EQUILIBRIUM);
+                    if let Ok(mut guard) = mixer_data.try_lock() {
+                        guard.take();
+                    }
+                    return;
+                }
+                let muted = muted_data.load(Ordering::Acquire);
+                if let Ok(mut guard) = mixer_data.try_lock() {
+                    if let Some(rx) = guard.as_mut() {
+                        for sample in data.iter_mut() {
+                            let next = rx.next();
+                            *sample = if muted {
+                                T::EQUILIBRIUM
+                            } else {
+                                match next {
+                                    Some(value) if value.is_finite() => {
+                                        <T as cpal::Sample>::from_sample(value)
+                                    }
+                                    _ => T::EQUILIBRIUM,
+                                }
+                            };
+                        }
+                    } else {
+                        data.fill(T::EQUILIBRIUM);
+                    }
+                } else {
+                    data.fill(T::EQUILIBRIUM);
+                }
+            },
+            move |err| {
+                if !active_err.load(Ordering::Acquire) {
+                    return;
+                }
+                if !broken_err.swap(true, Ordering::AcqRel) {
+                    eprintln!("enji-audio: output stream error: {err}");
+                    if seeking_err.load(Ordering::Acquire)
+                        && let Ok(mut guard) = mixer_err.try_lock()
+                    {
+                        if let Some(rx) = guard.as_mut() {
+                            for _ in 0..seek_drain_samples {
+                                if !seeking_err.load(Ordering::Acquire) {
+                                    break;
+                                }
+                                let _ = rx.next();
+                            }
+                        }
+                        guard.take();
+                    }
+                    let _ = wake_err.send(Command::RouteChanged);
+                }
+            },
+            None,
+        )
+    }
+
+    fn open_with_format(
+        device: &cpal::Device,
+        format: SupportedStreamConfig,
+        device_name: Option<String>,
+        wake: mpsc::Sender<Command>,
+        from_recovery: bool,
+    ) -> Result<Shared, String> {
+        let channels = format.channels();
+        let sample_rate = format.sample_rate().0;
+        let sample_format = format.sample_format();
+        let config = format.config();
+
+        let (controller, mixer_rx) = dynamic_mixer::mixer::<f32>(channels, sample_rate);
+        let active = Arc::new(AtomicBool::new(true));
+        let broken = Arc::new(AtomicBool::new(false));
+        let muted = Arc::new(AtomicBool::new(false));
+        let seeking = Arc::new(AtomicBool::new(false));
+        let seek_drain_samples = ((sample_rate / 100).max(1) as usize)
+            .saturating_mul(usize::from(channels.max(1)))
+            .max(64);
+        let state = StreamSharedState {
+            mixer: Arc::new(Mutex::new(Some(mixer_rx))),
+            active: Arc::clone(&active),
+            broken: Arc::clone(&broken),
+            muted: Arc::clone(&muted),
+            seeking: Arc::clone(&seeking),
+            wake,
+            seek_drain_samples,
+        };
+
+        let stream = match sample_format {
+            SampleFormat::F32 => build_typed_stream::<f32>(device, &config, state),
+            SampleFormat::F64 => build_typed_stream::<f64>(device, &config, state),
+            SampleFormat::I8 => build_typed_stream::<i8>(device, &config, state),
+            SampleFormat::I16 => build_typed_stream::<i16>(device, &config, state),
+            SampleFormat::I32 => build_typed_stream::<i32>(device, &config, state),
+            SampleFormat::I64 => build_typed_stream::<i64>(device, &config, state),
+            SampleFormat::U8 => build_typed_stream::<u8>(device, &config, state),
+            SampleFormat::U16 => build_typed_stream::<u16>(device, &config, state),
+            SampleFormat::U32 => build_typed_stream::<u32>(device, &config, state),
+            SampleFormat::U64 => build_typed_stream::<u64>(device, &config, state),
+            _ => return Err("不支持的音频输出样本格式".to_string()),
+        }
+        .map_err(|e| format!("无法创建音频输出流：{e}"))?;
+
+        stream
+            .play()
+            .map_err(|e| format!("无法启动音频输出流：{e}"))?;
+
+        Ok(Shared {
+            controller,
+            active,
+            broken,
+            muted,
+            seeking,
+            device_name,
+            channels,
+            sample_rate,
+            sample_format,
+            opened_at: Instant::now(),
+            from_recovery,
+            stream: Some(stream),
+        })
+    }
+
+    fn supported_output_formats(
+        device: &cpal::Device,
+    ) -> Result<Vec<SupportedStreamConfig>, cpal::SupportedStreamConfigsError> {
+        const HZ_44100: SampleRate = SampleRate(44_100);
+        let mut supported: Vec<_> = device.supported_output_configs()?.collect();
+        supported.sort_by(|a, b| b.cmp_default_heuristics(a));
+        let mut formats = Vec::new();
+        for range in supported {
+            let max_rate = range.max_sample_rate();
+            let min_rate = range.min_sample_rate();
+            formats.push(range.with_max_sample_rate());
+            if HZ_44100 < max_rate && HZ_44100 > min_rate {
+                formats.push(range.with_sample_rate(HZ_44100));
+            }
+            if min_rate != max_rate {
+                formats.push(range.with_sample_rate(min_rate));
+            }
+        }
+        Ok(formats)
+    }
+}
+
+/// The system's audio output on desktop platforms (macOS / Windows / Linux),
+/// following system default device switches and recovering from disconnects.
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+struct Output {
+    shared: Option<desktop::Shared>,
+    wake: mpsc::Sender<Command>,
+    events: Arc<desktop::RouteEvents>,
+    _subscription: bern::audio_output::Subscription,
+    seen_generation: u64,
+    pending_generation: Option<u64>,
+    missing: bool,
+    recover_next: bool,
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+impl Output {
+    fn open_desktop(wake: mpsc::Sender<Command>) -> Self {
+        let initial_gen = bern::audio_output::generation();
+        let events = Arc::new(desktop::RouteEvents::new(initial_gen));
+        let events_cb = Arc::clone(&events);
+        let wake_cb = wake.clone();
+        let subscription = bern::audio_output::subscribe(move |change| {
+            match change.reason {
+                bern::audio_output::ChangeReason::DefaultDeviceChanged => {
+                    *events_cb
+                        .last_default_name
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()) = change.device_name.clone();
+                    events_cb.default_changed.store(true, Ordering::Release);
+                }
+                bern::audio_output::ChangeReason::DeviceListChanged => {
+                    events_cb.list_changed.store(true, Ordering::Release);
+                }
+            }
+            events_cb
+                .callback_generation
+                .store(bern::audio_output::generation(), Ordering::Release);
+            let _ = wake_cb.send(Command::RouteChanged);
+        });
+        let seen_generation = bern::audio_output::generation();
+        let shared = desktop::Shared::open(wake.clone(), false).ok();
+        let missing = shared.is_none();
+        Self {
+            shared,
+            wake,
+            events,
+            _subscription: subscription,
+            seen_generation,
+            pending_generation: None,
+            missing,
+            recover_next: false,
+        }
+    }
+
+    fn share(&mut self) -> Result<&desktop::Shared, String> {
+        if self.shared.as_ref().is_some_and(desktop::Shared::is_broken) {
+            self.shared = None;
+        }
+        if self.shared.is_none() {
+            let from_recovery = std::mem::replace(&mut self.recover_next, false);
+            let opened = desktop::Shared::open(self.wake.clone(), from_recovery)?;
+            self.shared = Some(opened);
+            self.missing = false;
+        }
+        Ok(self.shared.as_ref().expect("opened above"))
+    }
+
+    /// A sink for a song of `rate`.
+    fn sink(&mut self, _rate: u32) -> Result<Sink, String> {
+        Ok(self.share()?.sink())
+    }
+
+    fn moved(&mut self) -> bool {
+        let broken = self.is_broken();
+        let default_changed = self.events.default_changed.swap(false, Ordering::AcqRel);
+        let list_changed = self.events.list_changed.swap(false, Ordering::AcqRel);
+        let current_gen = bern::audio_output::generation();
+        let cb_gen = self.events.callback_generation.load(Ordering::Acquire);
+        let mut fallback_gen_changed = false;
+        if current_gen != self.seen_generation {
+            if cb_gen >= current_gen {
+                self.seen_generation = current_gen;
+                self.pending_generation = None;
+            } else if self.pending_generation == Some(current_gen) {
+                // Generation advanced without our subscriber callback catching
+                // up across checks; fall back to rebuilding the route.
+                self.seen_generation = current_gen;
+                self.pending_generation = None;
+                fallback_gen_changed = true;
+            } else {
+                self.pending_generation = Some(current_gen);
+            }
+        } else {
+            self.pending_generation = None;
+        }
+
+        if broken {
+            self.recover_next = true;
+            return true;
+        }
+
+        if default_changed || fallback_gen_changed {
+            let reported_name = self
+                .events
+                .last_default_name
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if default_changed
+                && !fallback_gen_changed
+                && self
+                    .shared
+                    .as_ref()
+                    .is_some_and(|shared| shared.matches_recovered_default(reported_name.as_deref()))
+            {
+                return false;
+            }
+            self.recover_next = false;
+            return true;
+        }
+
+        // While waiting for an output device after all devices were removed,
+        // either a device-list event or the periodic `LOOK_AGAIN` check
+        // triggers recovery as soon as a default device reappears.
+        if self.shared.is_none() && (list_changed || self.missing) && desktop::has_default_output_device() {
+            self.recover_next = true;
+            return true;
+        }
+
+        false
+    }
+
+    fn release(&mut self) {
+        self.shared = None;
+    }
+
+    fn refresh_before_play(&mut self) {
+        let default_changed = self.events.default_changed.swap(false, Ordering::AcqRel);
+        self.events.list_changed.store(false, Ordering::Release);
+        let current_gen = bern::audio_output::generation();
+        if current_gen != self.seen_generation
+            && self.events.callback_generation.load(Ordering::Acquire) >= current_gen
+        {
+            self.seen_generation = current_gen;
+            self.pending_generation = None;
+        }
+        if self.is_broken() || default_changed {
+            self.release();
+        }
+    }
+
+    fn mark_missing(&mut self, missing: bool) {
+        self.missing = missing;
+    }
+
+    fn is_broken(&self) -> bool {
+        self.shared.as_ref().is_some_and(desktop::Shared::is_broken)
+    }
+
+    fn set_seeking(&self, on: bool) {
+        if let Some(shared) = &self.shared {
+            shared.set_seeking(on);
+        }
+    }
+
+    fn mute(&self, on: bool) {
+        if let Some(shared) = &self.shared {
+            shared.set_muted(on);
+        }
+    }
+
+    fn can_suspend_on_output_error(&self) -> bool {
+        true
+    }
+}
+
+/// The system's audio output on non-desktop, non-mobile targets, as rodio plays through it.
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "android",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "watchos"
+)))]
 struct Shared {
     _stream: rodio::OutputStream,
     handle: rodio::OutputStreamHandle,
@@ -84,7 +584,14 @@ struct Shared {
 
 /// Where a song plays. A DAC of its own leaves no room for the shared
 /// output, which would keep it mixing.
-#[cfg(not(any(target_os = "ios", target_os = "tvos", target_os = "watchos")))]
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "watchos"
+)))]
 struct Output {
     #[cfg(target_os = "android")]
     shared: Option<android_audio::Shared>,
@@ -100,7 +607,14 @@ struct Output {
     exclusive: Option<Exclusive>,
 }
 
-#[cfg(not(any(target_os = "ios", target_os = "tvos", target_os = "watchos")))]
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "watchos"
+)))]
 impl Output {
     fn open() -> Result<Output, String> {
         let mut output = Output {
@@ -117,7 +631,15 @@ impl Output {
     }
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios", target_os = "tvos", target_os = "watchos")))]
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "android",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "watchos"
+)))]
 impl Output {
     /// The shared output, opened if it is not.
     fn share(&mut self) -> Result<&rodio::OutputStreamHandle, String> {
@@ -140,17 +662,46 @@ impl Output {
     fn set_exclusive(&mut self, _: bool) -> bool {
         false
     }
+    fn bit_perfect(&self) -> bool { false }
+    fn report(&self, _: &mut Status, _: bool) {}
+}
+
+#[cfg(not(any(
+    target_os = "android",
+    target_os = "macos",
+    target_os = "windows",
+    target_os = "linux"
+)))]
+impl Output {
     fn moved(&mut self) -> bool {
         false
     }
-    fn bit_perfect(&self) -> bool { false }
-    fn report(&self, _: &mut Status, _: bool) {}
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+impl Output {
+    fn release(&mut self) {}
+    fn refresh_before_play(&mut self) {}
+    fn mark_missing(&mut self, _: bool) {}
+    fn is_broken(&self) -> bool { false }
+    fn set_seeking(&self, _: bool) {}
+    fn can_suspend_on_output_error(&self) -> bool { false }
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 impl Output {
     fn rest(&self) {}
     fn wake(&self) -> bool { true }
+}
+
+#[cfg(not(any(
+    target_os = "android",
+    target_os = "ios",
+    target_os = "macos",
+    target_os = "windows",
+    target_os = "linux"
+)))]
+impl Output {
     fn mute(&self, _: bool) {}
 }
 
@@ -594,6 +1145,8 @@ enum Command {
     Seek(f64),
     Volume(f32),
     Exclusive(bool),
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+    RouteChanged,
     Stop,
 }
 
@@ -629,9 +1182,20 @@ impl Audio {
         let (commands, receive) = mpsc::channel();
         let status = Arc::new(Mutex::new(Status::default()));
         let shared = status.clone();
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        let wake = commands.clone();
         let _ = std::thread::Builder::new()
             .name("enji-audio".into())
-            .spawn(move || run(receive, shared, volume, exclusive));
+            .spawn(move || {
+                run(
+                    receive,
+                    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+                    wake,
+                    shared,
+                    volume,
+                    exclusive,
+                )
+            });
         Self { commands, status }
     }
 
@@ -684,13 +1248,57 @@ fn routed_gain(requested: f32, bit_perfect: bool) -> f32 {
     if bit_perfect || !requested.is_finite() { 0.0 } else { requested.clamp(-120.0, 60.0) }
 }
 
+enum StartError {
+    Decode(String),
+    Output(String),
+}
+
+impl StartError {
+    fn into_message(self) -> String {
+        match self {
+            Self::Decode(message) | Self::Output(message) => message,
+        }
+    }
+}
+
+/// Playback position and pause state preserved while all audio outputs are
+/// temporarily disconnected on desktop, so playback resumes cleanly once a
+/// device returns.
+#[derive(Clone, Copy, Debug)]
+struct Suspended {
+    at: Duration,
+    paused: bool,
+}
+
+fn seek_sink(output: &Output, sink: &Sink, at: Duration) {
+    struct SeekingGuard<'a>(&'a Output);
+    impl Drop for SeekingGuard<'_> {
+        fn drop(&mut self) {
+            self.0.set_seeking(false);
+        }
+    }
+    output.set_seeking(true);
+    let _guard = SeekingGuard(output);
+    let _ = sink.try_seek(at);
+}
+
 /// `stream` playing on `output` from its start. Choose the gain only after
 /// the sink opens: a requested USB route may really have fallen back.
-fn start(output: &mut Output, stream: &Stream, volume: f32, gain_db: f32) -> Result<Sink, String> {
-    let source = Decoded::open(stream).map_err(|e| format!("无法解码这首歌：{e}"))?;
-    let sink = output.sink(source.rate)?;
+fn start_with_pause(
+    output: &mut Output,
+    stream: &Stream,
+    volume: f32,
+    gain_db: f32,
+    start_paused: bool,
+) -> Result<Sink, StartError> {
+    let source = Decoded::open(stream)
+        .map_err(|e| StartError::Decode(format!("无法解码这首歌：{e}")))?;
+    let sink = output.sink(source.rate).map_err(StartError::Output)?;
     let gain_db = routed_gain(gain_db, output.bit_perfect());
     sink.set_volume(volume);
+    if start_paused {
+        sink.pause();
+    }
     if gain_db == 0.0 {
         sink.append(source);
     } else {
@@ -699,31 +1307,49 @@ fn start(output: &mut Output, stream: &Stream, volume: f32, gain_db: f32) -> Res
     Ok(sink)
 }
 
-/// The song of `old` carrying on where it was, on what `output` gives now.
-fn moved_on(output: &mut Output, old: Sink, stream: &Stream, volume: f32, gain_db: f32) -> Result<Sink, String> {
-    let (at, paused) = (old.get_pos(), old.is_paused());
-    drop(old);
-    let sink = start(output, stream, volume, gain_db)?;
-    sink.pause();
-    if paused {
+/// Starts `stream` at `at` on what `output` gives now, preserving `paused`.
+fn restore_on(
+    output: &mut Output,
+    stream: &Stream,
+    volume: f32,
+    gain_db: f32,
+    at: Duration,
+    paused: bool,
+) -> Result<Sink, StartError> {
+    let sink = start_with_pause(output, stream, volume, gain_db, true)?;
+    let need_seek = !at.is_zero();
+    let mute_during_seek = paused || need_seek;
+    if mute_during_seek {
         output.mute(true);
     }
     if output.wake() {
-        let _ = sink.try_seek(at);
+        if need_seek && !output.is_broken() {
+            seek_sink(output, &sink, at);
+        }
         if paused {
             output.rest();
         } else {
             sink.play();
         }
     }
-    if paused {
+    if mute_during_seek {
         output.mute(false);
     }
     Ok(sink)
 }
 
-fn run(commands: mpsc::Receiver<Command>, status: Arc<Mutex<Status>>, mut volume: f32, exclusive: bool) {
+fn run(
+    commands: mpsc::Receiver<Command>,
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+    wake: mpsc::Sender<Command>,
+    status: Arc<Mutex<Status>>,
+    mut volume: f32,
+    exclusive: bool,
+) {
     let report = |f: &dyn Fn(&mut Status)| f(&mut status.lock().unwrap_or_else(|e| e.into_inner()));
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+    let mut output = Output::open_desktop(wake);
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     let mut output = match Output::open() {
         Ok(found) => found,
         Err(e) => {
@@ -737,6 +1363,9 @@ fn run(commands: mpsc::Receiver<Command>, status: Arc<Mutex<Status>>, mut volume
     let mut current: Option<u64> = None;
     // What plays, to start it again on another output.
     let mut song: Option<Stream> = None;
+    let mut suspended: Option<Suspended> = None;
+    let mut missing_since: Option<Instant> = None;
+    let mut no_output_reported = false;
     let mut gain_db = 0.0;
     let mut looked = Instant::now();
     loop {
@@ -746,56 +1375,100 @@ fn run(commands: mpsc::Receiver<Command>, status: Arc<Mutex<Status>>, mut volume
                 sink = None;
                 current = None;
                 song = None;
+                suspended = None;
                 gain_db = requested;
-                match start(&mut output, &stream, volume, gain_db) {
+                output.refresh_before_play();
+                match start_with_pause(&mut output, &stream, volume, gain_db, false) {
                     Ok(next) => {
                         let woke = output.wake();
                         sink = Some(next);
                         current = Some(token);
                         song = Some(stream);
-                        if !woke {
+                        output.mark_missing(false);
+                        missing_since = None;
+                        no_output_reported = false;
+                        if !woke || output.is_broken() {
                             moving = output.moved();
                         }
                     }
-                    Err(message) => {
+                    Err(StartError::Output(message)) if output.can_suspend_on_output_error() => {
+                        output.release();
+                        output.mark_missing(true);
+                        current = Some(token);
+                        song = Some(stream);
+                        suspended = Some(Suspended {
+                            at: Duration::ZERO,
+                            paused: false,
+                        });
+                        missing_since.get_or_insert_with(Instant::now);
+                        if !no_output_reported {
+                            no_output_reported = true;
+                            report(&|s| {
+                                s.error = Some(format!(
+                                    "没有可用的音频输出，接入设备后将自动恢复：{message}"
+                                ));
+                            });
+                        }
+                    }
+                    Err(err) => {
                         output.rest();
+                        let message = err.into_message();
                         report(&|s| s.error = Some(message.clone()));
                     }
                 }
             }
             Ok(Command::Pause) => {
-                sink.iter().for_each(Sink::pause);
-                output.rest();
+                if let Some(active) = &sink {
+                    active.pause();
+                    output.rest();
+                } else if let Some(saved) = &mut suspended {
+                    saved.paused = true;
+                }
             }
             Ok(Command::Resume) => {
-                if let Some(sink) = &sink {
+                if let Some(active) = &sink {
                     let woke = output.wake();
-                    sink.play();
-                    if !woke {
+                    active.play();
+                    if !woke || output.is_broken() {
                         moving = output.moved();
                     }
+                } else if let Some(saved) = &mut suspended {
+                    saved.paused = false;
+                    moving = output.moved();
                 }
             }
             Ok(Command::Seek(seconds)) => {
-                if let Some(sink) = &sink {
-                    // A seek waits for the output to read on.
-                    let paused = sink.is_paused();
-                    if paused {
-                        output.mute(true);
-                    }
-                    let woke = output.wake();
-                    if woke {
-                        let _ = sink.try_seek(Duration::from_secs_f64(seconds.max(0.0)));
+                let target = Duration::from_secs_f64(seconds.max(0.0));
+                if let Some(active) = sink.take() {
+                    if output.is_broken() {
+                        let paused = active.is_paused();
+                        drop(active);
+                        output.release();
+                        suspended = Some(Suspended { at: target, paused });
+                        moving = true;
+                    } else {
+                        // A seek waits for the output to read on.
+                        let paused = active.is_paused();
                         if paused {
-                            output.rest();
+                            output.mute(true);
+                        }
+                        let woke = output.wake();
+                        if woke {
+                            seek_sink(&output, &active, target);
+                            if paused {
+                                output.rest();
+                            }
+                        }
+                        if paused {
+                            output.mute(false);
+                        }
+                        sink = Some(active);
+                        if !woke || output.is_broken() {
+                            moving = output.moved();
                         }
                     }
-                    if paused {
-                        output.mute(false);
-                    }
-                    if !woke {
-                        moving = output.moved();
-                    }
+                } else if let Some(saved) = &mut suspended {
+                    saved.at = target;
                 }
             }
             Ok(Command::Volume(level)) => {
@@ -805,12 +1478,23 @@ fn run(commands: mpsc::Receiver<Command>, status: Arc<Mutex<Status>>, mut volume
             Ok(Command::Exclusive(on)) => {
                 moving = output.set_exclusive(on);
             }
+            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+            Ok(Command::RouteChanged) => {
+                moving = output.moved();
+            }
             Ok(Command::Stop) => {
                 if sink.take().is_some() {
                     output.rest();
                 }
+                if output.is_broken() {
+                    output.release();
+                }
+                output.mark_missing(false);
                 current = None;
                 song = None;
+                suspended = None;
+                missing_since = None;
+                no_output_reported = false;
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
@@ -818,18 +1502,76 @@ fn run(commands: mpsc::Receiver<Command>, status: Arc<Mutex<Status>>, mut volume
         if looked.elapsed() >= LOOK_AGAIN {
             looked = Instant::now();
             moving |= output.moved();
+            if !moving
+                && suspended.is_some()
+                && !no_output_reported
+                && missing_since.is_some_and(|since| since.elapsed() >= LOOK_AGAIN)
+            {
+                no_output_reported = true;
+                report(&|s| {
+                    s.error = Some("没有可用的音频输出，接入设备后将自动恢复".to_string());
+                });
+            }
         }
-        if moving
-            && current.is_some()
-            && let (Some(old), Some(stream)) = (sink.take(), &song)
-        {
-            match moved_on(&mut output, old, stream, volume, gain_db) {
-                Ok(next) => sink = Some(next),
-                Err(message) => {
-                    current = None;
-                    song = None;
-                    report(&|s| s.error = Some(message.clone()));
+        if moving {
+            if current.is_some()
+                && let Some(stream) = &song
+            {
+                let target = if let Some(old) = sink.take() {
+                    let state = Suspended {
+                        at: old.get_pos(),
+                        paused: old.is_paused(),
+                    };
+                    drop(old);
+                    Some(state)
+                } else {
+                    suspended
+                };
+                if let Some(target) = target {
+                    output.release();
+                    match restore_on(&mut output, stream, volume, gain_db, target.at, target.paused) {
+                        Ok(next) => {
+                            sink = Some(next);
+                            suspended = None;
+                            output.mark_missing(false);
+                            missing_since = None;
+                            no_output_reported = false;
+                        }
+                        Err(StartError::Output(message)) if output.can_suspend_on_output_error() => {
+                            output.release();
+                            output.mark_missing(true);
+                            suspended = Some(target);
+                            let since = *missing_since.get_or_insert_with(Instant::now);
+                            if !no_output_reported && since.elapsed() >= LOOK_AGAIN {
+                                no_output_reported = true;
+                                eprintln!(
+                                    "enji-audio: output unavailable, waiting for device: {message}"
+                                );
+                                report(&|s| {
+                                    s.error = Some(format!(
+                                        "没有可用的音频输出，接入设备后将自动恢复：{message}"
+                                    ));
+                                });
+                            }
+                        }
+                        Err(err) => {
+                            current = None;
+                            song = None;
+                            suspended = None;
+                            missing_since = None;
+                            let message = err.into_message();
+                            report(&|s| s.error = Some(message.clone()));
+                        }
+                    }
                 }
+            } else {
+                // No active song: release the stale output stream so the old
+                // device is freed immediately and the next play opens the new
+                // default output.
+                output.release();
+                output.mark_missing(false);
+                missing_since = None;
+                no_output_reported = false;
             }
         }
         let mut ended = false;
@@ -841,15 +1583,17 @@ fn run(commands: mpsc::Receiver<Command>, status: Arc<Mutex<Status>>, mut volume
                     now.position = sink.get_pos().as_secs_f64();
                     now.playing = !sink.is_paused() && !sink.empty();
                     if sink.empty()
+                        && !output.is_broken()
                         && let Some(token) = current.take()
                     {
                         now.ended = Some(token);
                         song = None;
+                        suspended = None;
                         ended = true;
                     }
                 }
                 None => {
-                    now.position = 0.0;
+                    now.position = suspended.map_or(0.0, |saved| saved.at.as_secs_f64());
                     now.playing = false;
                 }
             }

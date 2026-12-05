@@ -26,7 +26,7 @@ mod sdk_tests;
 
 pub use bridge::Call;
 pub use install::{installed, remove, unpack, unpack_for};
-pub use manifest::{Action, Pack, Setting, SettingKind};
+pub use manifest::{Pack, SettingKind};
 pub use settings::setting_values;
 
 /// The plugin market's index.
@@ -397,7 +397,12 @@ pub fn overlay_style(spec: &Value) -> bern::overlay::TextStyle {
         .as_f64()
         .filter(|n| n.is_finite())
         .map_or(1.0, |n| n.clamp(0.0, 1.0));
-    bern::overlay::TextStyle { effect, opacity }
+    let font_family = spec["font_family"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    bern::overlay::TextStyle { effect, opacity, font_family }
 }
 
 /// The overlay id of a plugin's overlay `id`, apart from Enji's own.
@@ -465,7 +470,11 @@ mod tests {
         assert!(shown.locked);
         assert_eq!(
             overlay_style(&spec),
-            bern::overlay::TextStyle { effect: bern::overlay::TextEffect::None, opacity: 0.75 }
+            bern::overlay::TextStyle {
+                effect: bern::overlay::TextEffect::None,
+                opacity: 0.75,
+                font_family: None,
+            }
         );
         assert_eq!(overlay_style(&json!({})), bern::overlay::TextStyle::default());
     }

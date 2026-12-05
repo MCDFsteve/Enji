@@ -65,7 +65,7 @@ pub(super) fn color(s: &Style, primary: bool) -> [u8; 4] {
     [r, g, b, if primary { 255 } else { 215 }]
 }
 
-pub(super) fn text(s: &Style) -> TextStyle {
+pub(super) fn text(s: &Style, font_family: Option<String>) -> TextStyle {
     TextStyle {
         opacity: s.opacity / 100.0,
         effect: match s.effect {
@@ -73,6 +73,9 @@ pub(super) fn text(s: &Style) -> TextStyle {
             Effect::Shadow => TextEffect::Shadow,
             Effect::Outline => TextEffect::Outline,
         },
+        font_family: font_family
+            .map(|family| family.trim().to_string())
+            .filter(|family| !family.is_empty()),
     }
 }
 
@@ -115,10 +118,11 @@ mod tests {
     fn settings_edits_save_and_restore_cleanly() {
         let mut s = load(&Value::Null);
         assert_eq!(
-            text(&s),
+            text(&s, None),
             TextStyle {
                 effect: TextEffect::Outline,
-                opacity: 1.0
+                opacity: 1.0,
+                font_family: None,
             }
         );
         assert_eq!(color(&s, false), [255, 255, 255, 215]);
@@ -131,10 +135,11 @@ mod tests {
         Edit::Number(Field::Opacity, 0.).apply(&mut s);
         assert_eq!(color(&s, true), [0x12, 0xaa, 0x56, 255]);
         assert_eq!(
-            text(&s),
+            text(&s, Some("LXGW WenKai".into())),
             TextStyle {
                 effect: TextEffect::Shadow,
-                opacity: 0.
+                opacity: 0.,
+                font_family: Some("LXGW WenKai".into()),
             }
         );
         assert_eq!(load(&save(&s)), s);

@@ -41,6 +41,80 @@ const TEXT_REPAIR_VERSION: u64 = 2;
 /// The kinds of files read as music.
 const KINDS: &[&str] = &["mp3", "flac", "m4a", "aac", "wav", "ogg", "oga", "aif", "aiff", "alac"];
 
+/// Minimum file size (bytes) and duration (seconds) kept during automatic
+/// whole-device / home-directory scans; filters out notifications, voice clips
+/// and sound effects without affecting manually added folders or downloads.
+const AUTO_SCAN_MIN_BYTES: u64 = 100 * 1024;
+const AUTO_SCAN_MIN_SECONDS: f64 = 30.0;
+
+/// Directory names skipped during Android whole-storage auto scans (case-insensitive).
+const ANDROID_NOISE_DIRS: &[&str] = &[
+    "android",
+    "alarms",
+    "notifications",
+    "ringtones",
+    "recordings",
+    "callrecordings",
+    "sounds",
+    "dcim",
+    "pictures",
+    "movies",
+    "thumbnails",
+    "cache",
+    "caches",
+    "temp",
+    "tmp",
+    "log",
+    "logs",
+    "wechat",
+    "micromsg",
+    "tencent",
+    "qq_images",
+    "whatsapp",
+    "telegram",
+];
+
+/// Relative path suffixes skipped during Android whole-storage auto scans (lowercase, `/`).
+const ANDROID_NOISE_PATHS: &[&str] = &["miui/sound_recorder"];
+
+/// Directory names skipped during desktop home-directory auto scans (case-insensitive).
+const DESKTOP_NOISE_DIRS: &[&str] = &[
+    "library",
+    "appdata",
+    "application data",
+    "programdata",
+    "node_modules",
+    "target",
+    "build",
+    "dist",
+    "venv",
+    ".venv",
+    "__pycache__",
+    "caches",
+    "cache",
+    "temp",
+    "tmp",
+    "logs",
+    "log",
+    "steam",
+    "steamlibrary",
+    "epic games",
+    "games",
+    "applications",
+    "trash",
+    "recycle.bin",
+    "$recycle.bin",
+    "pictures",
+    "movies",
+    "photos library.photoslibrary",
+    "xcode",
+    "android",
+    "pods",
+    "deriveddata",
+    "vendor",
+    "pkg",
+];
+
 /// A music file as it was last read.
 #[derive(Clone, Debug)]
 pub struct Track {
@@ -98,27 +172,124 @@ impl Track {
 pub struct Library {
     pub folders: Vec<Folder>,
     pub tracks: Vec<Track>,
+    /// Whether the default desktop Music folder has already been seeded once.
+    pub default_music_seeded: bool,
 }
 
-/// A folder the user added.
+/// A folder whose music is scanned into the library.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Folder {
     pub url: String,
     /// The name the user knows it by.
     pub name: String,
+    /// True when added by whole-device / home-directory auto scan: applies the
+    /// noise-folder blacklist and short-audio (<30s / <100 KB) filter.
+    pub auto_scan: bool,
 }
 
 impl Folder {
     /// The folder at `url`, by the name the system gives it.
     pub fn new(url: String) -> Self {
         let name = bern::files::name(&url).unwrap_or_default();
-        Self { url, name }
+        Self { url, name, auto_scan: false }
+    }
+
+    /// An automatic whole-device / home-directory scan root at `url`.
+    pub fn new_auto(url: String, label: Option<String>) -> Self {
+        let name = label
+            .filter(|s| !s.is_empty())
+            .or_else(|| bern::files::name(&url))
+            .unwrap_or_default();
+        Self { url, name, auto_scan: true }
     }
 
     /// Where it is on this device, for a local folder; empty for one the
     /// system holds, such as a folder from Android's picker.
     pub fn place(&self) -> String {
         bern::files::file_path(&self.url).map(|path| path.display().to_string()).unwrap_or_default()
+    }
+}
+
+/// Roots scanned by one-click device music discovery: shared storage and
+/// mounted SD cards on Android; the user's home directory (plus Music /
+/// Downloads if relocated outside it) on desktop.
+pub fn auto_scan_roots() -> Vec<Folder> {
+    #[cfg(target_os = "android")]
+    {
+        let mut roots = Vec::new();
+        let primary = Path::new("/storage/emulated/0");
+        if primary.is_dir() {
+            roots.push(Folder::new_auto(file_url(primary), Some("内部存储".into())));
+        }
+        if let Ok(entries) = fs::read_dir("/storage") {
+            let mut mounts: Vec<PathBuf> = entries
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| {
+                    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                    !name.is_empty()
+                        && !name.starts_with('.')
+                        && !name.eq_ignore_ascii_case("emulated")
+                        && !name.eq_ignore_ascii_case("self")
+                        && path.is_dir()
+                        && fs::read_dir(path).is_ok()
+                })
+                .collect();
+            mounts.sort();
+            for mount in mounts {
+                let url = file_url(&mount);
+                if !roots.iter().any(|existing| existing.url == url) {
+                    roots.push(Folder::new_auto(url, None));
+                }
+            }
+        }
+        roots
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "tvos", target_os = "watchos")))]
+    {
+        let mut roots = Vec::new();
+        let home = dirs::home_dir().filter(|path| path.is_dir());
+        let mut push_path = |path: PathBuf| {
+            let url = file_url(&path);
+            if !roots.iter().any(|existing: &Folder| existing.url == url) {
+                roots.push(Folder::new_auto(url, None));
+            }
+        };
+        // Prioritize Music / Downloads if the user relocated them outside home_dir.
+        for extra in [dirs::audio_dir(), dirs::download_dir()].into_iter().flatten() {
+            if extra.is_dir() && home.as_ref().is_none_or(|h| !extra.starts_with(h)) {
+                push_path(extra);
+            }
+        }
+        if let Some(home) = home {
+            push_path(home);
+        }
+        roots
+    }
+    #[cfg(any(target_os = "ios", target_os = "tvos", target_os = "watchos"))]
+    {
+        Vec::new()
+    }
+}
+
+/// Whether a directory should be skipped during an `auto_scan` walk.
+fn is_noise_dir(name: &str, rel_path: &str, android: bool) -> bool {
+    let lower_name = name.to_ascii_lowercase();
+    if android {
+        if ANDROID_NOISE_DIRS.contains(&lower_name.as_str()) {
+            return true;
+        }
+        let normalized = rel_path.replace('\\', "/").to_ascii_lowercase();
+        let normalized = normalized.trim_matches('/');
+        if ANDROID_NOISE_PATHS
+            .iter()
+            .any(|suffix| normalized == *suffix || normalized.ends_with(&format!("/{suffix}")))
+        {
+            return true;
+        }
+        false
+    } else {
+        DESKTOP_NOISE_DIRS.contains(&lower_name.as_str())
     }
 }
 
@@ -159,7 +330,11 @@ impl Library {
                     .map(|one| match one.as_str() {
                         // Kept by its path before folders were kept by URL.
                         Some(path) => Folder::new(file_url(Path::new(path))),
-                        None => Folder { url: text(one, "url"), name: text(one, "name") },
+                        None => Folder {
+                            url: text(one, "url"),
+                            name: text(one, "name"),
+                            auto_scan: one["auto_scan"].as_bool().unwrap_or(false),
+                        },
                     })
                     .filter(|folder| !folder.url.is_empty())
                     .collect()
@@ -223,11 +398,23 @@ impl Library {
                                 }),
                             }
                         })
-                        .collect()
+                    .collect()
                 })
                 .unwrap_or_default(),
             folders,
+            default_music_seeded: saved["default_music_seeded"].as_bool().unwrap_or(false),
         }
+    }
+
+    /// Remove any cached track matching `url` and persist `library.json`.
+    pub fn remove_track(&mut self, url: &str) -> bool {
+        let before = self.tracks.len();
+        self.tracks.retain(|track| track.url != url);
+        let removed = self.tracks.len() != before;
+        if removed {
+            self.save();
+        }
+        removed
     }
 
     pub fn save(&self) {
@@ -258,9 +445,22 @@ impl Library {
                 })
             })
             .collect();
-        let folders: Vec<Value> = self.folders.iter().map(|folder| json!({ "url": folder.url, "name": folder.name })).collect();
+        let folders: Vec<Value> = self
+            .folders
+            .iter()
+            .map(|folder| json!({ "url": folder.url, "name": folder.name, "auto_scan": folder.auto_scan }))
+            .collect();
         let _ = fs::create_dir_all(store::dir());
-        let _ = fs::write(library_path(), json!({ "version": LIBRARY_VERSION, "folders": folders, "tracks": tracks }).to_string());
+        let _ = fs::write(
+            library_path(),
+            json!({
+                "version": LIBRARY_VERSION,
+                "default_music_seeded": self.default_music_seeded,
+                "folders": folders,
+                "tracks": tracks,
+            })
+            .to_string(),
+        );
     }
 
     /// The folders read again: new and changed files read, files gone
@@ -271,7 +471,12 @@ impl Library {
     pub fn scan(&self, now: i64, report: impl Fn(Vec<Track>, usize, usize)) -> Library {
         let mut found = Vec::new();
         let mut seen = HashSet::new();
-        for folder in &self.folders {
+        // Walk manually added folders before auto-scan roots so files inside
+        // manual folders (and downloads) are never dropped by auto-scan filters.
+        for folder in self.folders.iter().filter(|folder| !folder.auto_scan) {
+            walk(folder, &mut found, &mut seen);
+        }
+        for folder in self.folders.iter().filter(|folder| folder.auto_scan) {
             walk(folder, &mut found, &mut seen);
         }
         let known: HashMap<&str, &Track> = self.tracks.iter().map(|track| (track.url.as_str(), track)).collect();
@@ -288,7 +493,9 @@ impl Library {
             match known {
                 Some(track) if !track.reread && track.size == file.entry.size && track.modified == modified && small(track)
                     && track.loudness.as_ref().is_some_and(|s| s.key == file_version(&file.entry.url, file.entry.size)) => {
-                    tracks[place] = Some(Track { folder: file.folder.clone(), lyrics: file.lyrics.clone(), ..track.clone() });
+                    if !file.auto_filter || !(track.seconds > 0.0 && track.seconds < AUTO_SCAN_MIN_SECONDS) {
+                        tracks[place] = Some(Track { folder: file.folder.clone(), lyrics: file.lyrics.clone(), ..track.clone() });
+                    }
                 }
                 _ => wanted.push((place, modified, known)),
             }
@@ -342,7 +549,11 @@ impl Library {
                 }
             });
         }
-        Library { folders: self.folders.clone(), tracks: tracks.into_iter().flatten().collect() }
+        Library {
+            folders: self.folders.clone(),
+            tracks: tracks.into_iter().flatten().collect(),
+            default_music_seeded: self.default_music_seeded,
+        }
     }
 }
 
@@ -366,26 +577,63 @@ struct Found {
     entry: Entry,
     folder: String,
     lyrics: Option<String>,
+    /// True when discovered via an auto-scan root outside Enji's downloads dir.
+    auto_filter: bool,
+}
+
+/// Priority bucket for auto-scanned entries so common music/download folders
+/// are probed and surfaced first.
+fn auto_scan_priority(path: &str) -> u8 {
+    let first = path.split(['/', '\\']).next().unwrap_or("");
+    if first.eq_ignore_ascii_case("music") {
+        0
+    } else if first.eq_ignore_ascii_case("downloads") || first.eq_ignore_ascii_case("download") {
+        1
+    } else {
+        2
+    }
 }
 
 /// The music files in `folder` and the folders inside it, hidden ones left
 /// out, in the order of their places in it; a file another folder had
 /// already is left out too.
 fn walk(folder: &Folder, found: &mut Vec<Found>, seen: &mut HashSet<String>) {
-    let Ok(mut entries) = bern::files::walk(&folder.url, |entry| !entry.name.starts_with('.')) else { return };
-    entries.sort_by(|a, b| a.path.cmp(&b.path));
+    let auto_scan = folder.auto_scan;
+    let Ok(mut entries) = bern::files::walk(&folder.url, |entry| {
+        if entry.name.starts_with('.') {
+            return false;
+        }
+        if auto_scan && entry.folder && is_noise_dir(&entry.name, &entry.path, cfg!(target_os = "android")) {
+            return false;
+        }
+        true
+    }) else {
+        return;
+    };
+    if auto_scan {
+        entries.sort_by(|a, b| auto_scan_priority(&a.path).cmp(&auto_scan_priority(&b.path)).then_with(|| a.path.cmp(&b.path)));
+    } else {
+        entries.sort_by(|a, b| a.path.cmp(&b.path));
+    }
     let lyrics: HashMap<&str, &str> = entries
         .iter()
         .filter(|entry| !entry.folder && extension(&entry.name) == "lrc")
         .map(|entry| (without_extension(&entry.path), entry.url.as_str()))
         .collect();
     for entry in &entries {
-        if !entry.folder && KINDS.contains(&extension(&entry.name).as_str()) && seen.insert(entry.url.clone()) {
-            found.push(Found {
-                lyrics: lyrics.get(without_extension(&entry.path)).map(|url| url.to_string()),
-                entry: entry.clone(),
-                folder: folder.url.clone(),
-            });
+        if !entry.folder && KINDS.contains(&extension(&entry.name).as_str()) {
+            let auto_filter = auto_scan && !crate::downloads::holds(&entry.url);
+            if auto_filter && entry.size < AUTO_SCAN_MIN_BYTES {
+                continue;
+            }
+            if seen.insert(entry.url.clone()) {
+                found.push(Found {
+                    lyrics: lyrics.get(without_extension(&entry.path)).map(|url| url.to_string()),
+                    entry: entry.clone(),
+                    folder: folder.url.clone(),
+                    auto_filter,
+                });
+            }
         }
     }
 }
@@ -893,6 +1141,9 @@ fn read(found: &Found, modified: i64, added: i64) -> Option<Track> {
         return Some(track);
     };
     track.seconds = tagged.properties().duration().as_secs_f64();
+    if found.auto_filter && track.seconds > 0.0 && track.seconds < AUTO_SCAN_MIN_SECONDS {
+        return None;
+    }
     let tags = ordered_tags(&tagged);
     track.loudness = file.revision_matches(&track.url, key.as_deref()).then(|| ScannedLoudness { key, tag: track_gain(&tags) });
     if let Some(title) = tags.iter().find_map(|tag| tag.title().map(|t| t.trim().to_string()).filter(|t| !t.is_empty())) {
@@ -1201,7 +1452,7 @@ mod tests {
             fs::write(folder.join(name), vec![byte; 64]).unwrap();
         }
         fs::write(folder.join("sub/04.LRC"), "[00:01.00]第一行").unwrap();
-        let library = Library { folders: vec![Folder::new(file_url(&folder))], tracks: Vec::new() };
+        let library = Library { folders: vec![Folder::new(file_url(&folder))], tracks: Vec::new(), default_music_seeded: false };
         let reported = std::sync::Mutex::new((0, 0));
         let scanned = library.scan(1000, |tracks, done, total| {
             let mut seen = reported.lock().unwrap();
@@ -1236,7 +1487,7 @@ mod tests {
             "tracks": [{ "path": "/Music/My Songs/a b.mp3", "hash": "1", "title": "A", "size": 5, "matched": "auto", "netease_id": 7 }],
         });
         let library = Library::from_json(&kept);
-        assert_eq!(library.folders, [Folder { url: "file:///Music/My%20Songs".into(), name: "My Songs".into() }]);
+        assert_eq!(library.folders, [Folder { url: "file:///Music/My%20Songs".into(), name: "My Songs".into(), auto_scan: false }]);
         assert_eq!(Path::new(&library.folders[0].place()), Path::new("/Music/My Songs"));
         let track = &library.tracks[0];
         assert_eq!(track.url, "file:///Music/My%20Songs/a%20b.mp3");
@@ -1490,5 +1741,51 @@ mod tests {
         let lines = lyrics::parse(&decode_lrc_bytes(&gbk_lrc), "");
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].text, "多成");
+    }
+
+    #[test]
+    fn noise_directory_filter_matches_android_and_desktop_lists() {
+        assert!(is_noise_dir("Android", "Android", true));
+        assert!(is_noise_dir("Ringtones", "Ringtones", true));
+        assert!(is_noise_dir("WeChat", "Download/WeChat", true));
+        assert!(is_noise_dir("sound_recorder", "MIUI/sound_recorder", true));
+        assert!(!is_noise_dir("Music", "Music", true));
+
+        assert!(is_noise_dir("Library", "Library", false));
+        assert!(is_noise_dir("node_modules", "code/app/node_modules", false));
+        assert!(is_noise_dir("AppData", "AppData", false));
+        assert!(is_noise_dir("SteamLibrary", "SteamLibrary", false));
+        assert!(!is_noise_dir("Music", "Music", false));
+    }
+
+    #[test]
+    fn auto_scan_filters_noise_and_small_files_without_affecting_manual_folders() {
+        let root = std::env::temp_dir().join(format!("enji-autoscan-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let manual = root.join("Manual");
+        let noise = root.join("cache");
+        let music = root.join("Music");
+        fs::create_dir_all(&manual).unwrap();
+        fs::create_dir_all(&noise).unwrap();
+        fs::create_dir_all(&music).unwrap();
+        // Tiny file in manual folder is kept; tiny file in auto-scan Music is skipped;
+        // big file in noise dir is skipped; big file in auto-scan Music is kept.
+        fs::write(manual.join("tiny.mp3"), vec![1u8; 64]).unwrap();
+        fs::write(music.join("tiny_sfx.mp3"), vec![2u8; 64]).unwrap();
+        fs::write(noise.join("bundle.mp3"), vec![3u8; 150 * 1024]).unwrap();
+        fs::write(music.join("full.mp3"), vec![4u8; 150 * 1024]).unwrap();
+
+        let library = Library {
+            folders: vec![
+                Folder::new_auto(file_url(&root), None),
+                Folder::new(file_url(&manual)),
+            ],
+            tracks: Vec::new(),
+            default_music_seeded: false,
+        };
+        let scanned = library.scan(1000, |_, _, _| {});
+        let names: Vec<&str> = scanned.tracks.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["tiny.mp3", "full.mp3"]);
+        let _ = fs::remove_dir_all(&root);
     }
 }

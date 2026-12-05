@@ -26,6 +26,7 @@ pub fn near(a: f64, b: f64) -> bool {
 /// them and shown with their tags.
 #[derive(Default)]
 struct Copies {
+    by_file: std::collections::HashMap<String, Song>,
     by_id: std::collections::HashMap<i64, Song>,
     by_name: std::collections::HashMap<String, Vec<Song>>,
 }
@@ -36,6 +37,9 @@ static COPIES: std::sync::RwLock<Option<Copies>> = std::sync::RwLock::new(None);
 pub fn set_copies(songs: &[Song]) {
     let mut copies = Copies::default();
     for song in songs {
+        if !song.file.is_empty() {
+            copies.by_file.insert(song.file.clone(), song.clone());
+        }
         if song.id > 0 {
             copies.by_id.insert(song.id, song.clone());
         }
@@ -45,15 +49,33 @@ pub fn set_copies(songs: &[Song]) {
     crate::redressed();
 }
 
+/// Whether the local library currently contains a copy at `url`.
+pub fn has_file(url: &str) -> bool {
+    let copies = COPIES.read().unwrap_or_else(|e| e.into_inner());
+    copies.as_ref().is_some_and(|copies| copies.by_file.contains_key(url))
+}
+
 /// A song from NetEase with a copy here: played from the file, shown with
-/// its tags, its cover kept when the file has none.
+/// its tags, its cover kept when the file has none. If a song still points to
+/// a local file that has been removed from the library, its stale `file` and
+/// `downloaded` fields are cleared and rebound if another local copy exists.
 pub fn dress(song: &mut Song) {
-    if !song.file.is_empty() {
-        return;
-    }
     let copies = COPIES.read().unwrap_or_else(|e| e.into_inner());
     let Some(copies) = copies.as_ref() else { return };
-    let copy = copies.by_id.get(&song.id).or_else(|| {
+    if !song.file.is_empty() {
+        if let Some(copy) = copies.by_file.get(&song.file) {
+            song.downloaded = copy.downloaded;
+            return;
+        }
+        song.file.clear();
+        song.downloaded = false;
+    }
+    let copy = if song.id > 0 {
+        copies.by_id.get(&song.id)
+    } else {
+        None
+    }
+    .or_else(|| {
         copies
             .by_name
             .get(&name_key(&song.name, &song.artists))?
@@ -74,5 +96,58 @@ pub fn dress(song: &mut Song) {
             song.cover = copy.cover.clone();
             song.artwork = copy.artwork.clone();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bern::media::MediaSource;
+
+    fn sample_song(id: i64, name: &str, file: &str, downloaded: bool) -> Song {
+        Song {
+            id,
+            index: 0,
+            rank: 1,
+            name: name.into(),
+            artists: "Artist".into(),
+            album: "Album".into(),
+            cover: MediaSource::new(""),
+            artwork: MediaSource::new(""),
+            seconds: 200.0,
+            duration: "3:20".into(),
+            unavailable: false,
+            album_id: 0,
+            artist_id: 0,
+            file: file.into(),
+            plays: 0,
+            added: 0,
+            place: 0,
+            downloaded,
+        }
+    }
+
+    #[test]
+    fn dress_clears_removed_download_and_rebinds_remaining_copy() {
+        let dl = sample_song(42, "Song", "file:///Music/Enji/Song.flac", true);
+        set_copies(&[dl]);
+
+        let mut song = sample_song(42, "Song", "", false);
+        dress(&mut song);
+        assert_eq!(song.file, "file:///Music/Enji/Song.flac");
+        assert!(song.downloaded);
+
+        // Removing the download with another manual copy left rebinds it cleanly.
+        let manual = sample_song(42, "Song", "file:///Music/Manual/Song.mp3", false);
+        set_copies(&[manual]);
+        dress(&mut song);
+        assert_eq!(song.file, "file:///Music/Manual/Song.mp3");
+        assert!(!song.downloaded);
+
+        // Removing all local copies clears both file and downloaded.
+        set_copies(&[]);
+        dress(&mut song);
+        assert!(song.file.is_empty());
+        assert!(!song.downloaded);
     }
 }

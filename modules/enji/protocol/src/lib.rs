@@ -67,8 +67,19 @@ pub mod enji {
         pub detail: String,
     }
 
-    /// What shows over the page: a playlist, an album or a singer opened
-    /// from it, the last opened on top.
+    /// A NetEase user, with their picture and signature.
+    #[value]
+    pub struct User {
+        pub id: i64,
+        #[content]
+        pub nickname: String,
+        pub avatar: MediaSource,
+        #[content]
+        pub signature: String,
+    }
+
+    /// What shows over the page: a playlist, an album, a singer or a user
+    /// opened from it, the last opened on top.
     #[value]
     pub enum Detail {
         #[label(tr! { "zh-Hans" => "页面", "en" => "Page" })]
@@ -81,6 +92,8 @@ pub mod enji {
         Artist,
         #[label(tr! { "zh-Hans" => "账号", "en" => "Account" })]
         Account,
+        #[label(tr! { "zh-Hans" => "用户", "en" => "User" })]
+        User,
     }
 
     /// A folder whose music is in the local library.
@@ -254,6 +267,24 @@ pub mod enji {
         Light,
         #[label(tr! { "zh-Hans" => "深色", "en" => "Dark" })]
         Dark,
+    }
+
+    /// A selectable font family option for the font pickers.
+    #[value]
+    pub struct FontOption {
+        pub family: String,
+        #[content]
+        pub label: String,
+    }
+
+    /// A user-imported custom font file stored in the app's fonts directory.
+    #[value]
+    pub struct CustomFont {
+        pub file: String,
+        #[content]
+        pub family: String,
+        #[content]
+        pub families: Vec<String>,
     }
 
     /// Compact queue row rendered in the Mini window's 10-row drawer.
@@ -533,6 +564,8 @@ pub mod enji {
         Top,
         #[label(tr! { "zh-Hans" => "歌手的热门歌曲", "en" => "Artist's Top Songs" })]
         Artist,
+        #[label(tr! { "zh-Hans" => "用户听歌排行", "en" => "User's Most Played" })]
+        UserTop,
     }
 
     #[value]
@@ -618,6 +651,31 @@ pub mod enji {
         #[content]
         pub artist_description: String,
         pub artist_loading: bool,
+        /// An open user: their profile, playlists and public listening rank.
+        pub user: Option<User>,
+        /// Scroll restore key (`"user:{id}"`), empty when no user is open.
+        pub user_scroll_key: String,
+        pub user_level: i64,
+        #[content]
+        pub user_follows: String,
+        #[content]
+        pub user_followeds: String,
+        #[content]
+        pub user_listen_songs: String,
+        #[content]
+        pub user_years: String,
+        #[keyed(id)]
+        pub user_created_playlists: Vec<Playlist>,
+        pub user_has_created_playlists: bool,
+        #[keyed(id)]
+        pub user_subscribed_playlists: Vec<Playlist>,
+        pub user_has_subscribed_playlists: bool,
+        #[keyed(index)]
+        pub user_top_songs: Vec<Song>,
+        pub user_has_top_songs: bool,
+        pub user_loading: bool,
+        #[content]
+        pub user_error: String,
 
         /// The playlist open in the main area, its songs and its description.
         pub opened: Option<Playlist>,
@@ -633,6 +691,7 @@ pub mod enji {
         pub opened_loaded: i64,
         pub opened_total: i64,
         /// Who made the open playlist, and how many songs and plays it has.
+        pub opened_owner_id: i64,
         #[content]
         pub opened_owner: String,
         pub opened_owner_avatar: MediaSource,
@@ -688,6 +747,11 @@ pub mod enji {
         /// list of them shows; a playlist to delete, while that is asked.
         pub adding: Option<Song>,
         pub deleting: Option<Playlist>,
+        /// A downloaded local audio file to delete, while confirmation is asked.
+        pub delete_download_url: String,
+        #[content]
+        pub delete_download_title: String,
+        pub delete_download_open: bool,
         /// A new playlist is being named.
         pub naming: bool,
 
@@ -932,6 +996,18 @@ pub mod enji {
         /// Show "Proudly built with Bern" below the app version.
         pub bern_credit: bool,
         pub bern_link_supported: bool,
+        /// Whether this platform can open GitHub links in an external browser.
+        pub github_link_supported: bool,
+        /// Checking GitHub releases for a newer version of Enji.
+        pub update_checking: bool,
+        /// A newer version was found and its modal is open.
+        pub update_modal_open: bool,
+        #[content]
+        pub update_version: String,
+        #[content]
+        pub update_notes: String,
+        #[content]
+        pub update_url: String,
         /// On Windows, the sung line on a connected speaker with a screen.
         pub speaker_lyrics: bool,
         /// A phone: its playing page can show the sung line under the
@@ -1009,6 +1085,21 @@ pub mod enji {
         pub mini_queue: Vec<MiniQueueRow>,
         /// Whether the Mini window's queue has at least one track.
         pub mini_has_queue: bool,
+
+        // Custom font family settings (empty string follows the system / app default).
+        #[content]
+        pub ui_font: String,
+        #[content]
+        pub lyric_font: String,
+        #[content]
+        pub track_font: String,
+        /// System or custom font selection is supported on this platform.
+        pub fonts_available: bool,
+        #[keyed(family)]
+        pub font_options: Vec<FontOption>,
+        #[keyed(file)]
+        pub custom_fonts: Vec<CustomFont>,
+        pub has_custom_fonts: bool,
     }
 
     #[commands]
@@ -1032,6 +1123,7 @@ pub mod enji {
         fn close_playlist(&mut self) -> Result<(), CommandError>;
         fn open_album(&mut self, id: i64) -> Result<(), CommandError>;
         fn open_artist(&mut self, id: i64) -> Result<(), CommandError>;
+        fn open_user(&mut self, id: i64) -> Result<(), CommandError>;
         /// Close what was opened last, showing what was under it.
         fn back(&mut self) -> Result<(), CommandError>;
         /// Switch detail navigation between the pages and a full-screen
@@ -1041,6 +1133,8 @@ pub mod enji {
         /// Add a folder's music to the local library.
         fn add_folder(&mut self, folder: MediaSource) -> Result<(), CommandError>;
         fn remove_folder(&mut self, key: i64) -> Result<(), CommandError>;
+        /// Automatically scan device music folders (shared storage on Android, home directory on desktop).
+        fn auto_scan_local(&mut self) -> Result<(), CommandError>;
         /// Read the local folders again.
         fn rescan(&mut self) -> Result<(), CommandError>;
         /// Choose by hand which NetEase song the local song at `index` of a
@@ -1076,6 +1170,10 @@ pub mod enji {
         fn ask_delete_playlist(&mut self, id: i64) -> Result<(), CommandError>;
         fn confirm_delete(&mut self) -> Result<(), CommandError>;
         fn cancel_delete(&mut self) -> Result<(), CommandError>;
+        /// Ask before deleting a downloaded local file; `confirm_delete_download` deletes it.
+        fn ask_delete_download(&mut self, url: String, title: String) -> Result<(), CommandError>;
+        fn confirm_delete_download(&mut self) -> Result<(), CommandError>;
+        fn cancel_delete_download(&mut self) -> Result<(), CommandError>;
         /// Open the playlist `id` and play it from its first song.
         fn play_playlist(&mut self, id: i64) -> Result<(), CommandError>;
         fn set_netease(&mut self, on: bool) -> Result<(), CommandError>;
@@ -1198,6 +1296,11 @@ pub mod enji {
         fn set_desktop_lyric_effect(&mut self, effect: DesktopLyricEffect) -> Result<(), CommandError>;
         fn set_bern_credit(&mut self, on: bool) -> Result<(), CommandError>;
         fn open_bern_homepage(&mut self) -> Result<(), CommandError>;
+        /// Check GitHub releases for a newer version of Enji.
+        fn check_update(&mut self) -> Result<(), CommandError>;
+        fn dismiss_update_modal(&mut self) -> Result<(), CommandError>;
+        fn open_update_release(&mut self) -> Result<(), CommandError>;
+        fn open_github_repo(&mut self) -> Result<(), CommandError>;
         fn set_speaker_lyrics(&mut self, shown: bool) -> Result<(), CommandError>;
         fn set_appearance(&mut self, appearance: Appearance) -> Result<(), CommandError>;
         fn set_web_ui_enabled(&mut self, enabled: bool) -> Result<(), CommandError>;
@@ -1236,6 +1339,16 @@ pub mod enji {
         fn set_mini_window_theme(&mut self, theme: MiniWindowTheme) -> Result<(), CommandError>;
         /// Change the Mini window lyric text effect.
         fn set_mini_window_lyric_effect(&mut self, effect: DesktopLyricEffect) -> Result<(), CommandError>;
+        /// Set the global interface font family (empty string follows system default).
+        fn set_ui_font(&mut self, family: String) -> Result<(), CommandError>;
+        /// Set the lyrics font family (empty string follows interface/system default).
+        fn set_lyric_font(&mut self, family: String) -> Result<(), CommandError>;
+        /// Set the track title and artist font family (empty string follows interface/system default).
+        fn set_track_font(&mut self, family: String) -> Result<(), CommandError>;
+        /// Import a `.ttf`, `.otf`, or `.ttc` font file into the app's fonts directory.
+        fn import_font(&mut self, file: MediaSource) -> Result<(), CommandError>;
+        /// Remove an imported custom font file and reset any slot using its family.
+        fn remove_custom_font(&mut self, file: String) -> Result<(), CommandError>;
     }
 
     #[events]

@@ -23,7 +23,7 @@ enum Answer {
     Failed(SearchKind, String),
 }
 
-/// Kept only for the four result lists of the submitted query.
+/// Kept only for the five result lists of the submitted query.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Lookup {
     Idle,
@@ -38,6 +38,7 @@ fn lookup_slot(kind: &SearchKind) -> usize {
         SearchKind::Albums => 1,
         SearchKind::Artists => 2,
         SearchKind::Playlists => 3,
+        SearchKind::Users => 4,
     }
 }
 
@@ -53,6 +54,7 @@ fn results_scroll_key(searched: &str, search_tick: i64, kind: &SearchKind) -> St
         SearchKind::Albums => "albums",
         SearchKind::Artists => "artists",
         SearchKind::Playlists => "playlists",
+        SearchKind::Users => "users",
     };
     format!("search:{search_tick}:{category}")
 }
@@ -64,7 +66,7 @@ pub struct SearchEngine {
     inbox: Arc<Mutex<Vec<(u64, Answer)>>>,
     /// Each search gets a new number; what an older one finds is dropped.
     ask: u64,
-    lookups: [Lookup; 4],
+    lookups: [Lookup; 5],
     /// The core's state was read once, as the engine started.
     started: bool,
     /// The settings want the most searched words.
@@ -91,6 +93,7 @@ impl Default for SearchEngine {
                 album_results: Vec::new(),
                 artist_results: Vec::new(),
                 playlist_results: Vec::new(),
+                user_results: Vec::new(),
                 local_results: Vec::new(),
                 has_local_results: false,
                 no_results: false,
@@ -102,7 +105,7 @@ impl Default for SearchEngine {
             },
             inbox: Arc::default(),
             ask: 0,
-            lookups: [Lookup::Idle; 4],
+            lookups: [Lookup::Idle; 5],
             started: false,
             wants_hot: true,
             dressed: enji_kit::dressing(),
@@ -210,6 +213,7 @@ impl SearchEngine {
         self.state.album_results.clear();
         self.state.artist_results.clear();
         self.state.playlist_results.clear();
+        self.state.user_results.clear();
     }
 
     fn update_results_scroll_key(&mut self) {
@@ -229,6 +233,7 @@ impl SearchEngine {
                 SearchKind::Albums => self.state.album_results.is_empty(),
                 SearchKind::Artists => self.state.artist_results.is_empty(),
                 SearchKind::Playlists => self.state.playlist_results.is_empty(),
+                SearchKind::Users => self.state.user_results.is_empty(),
             };
     }
 
@@ -253,6 +258,7 @@ impl SearchEngine {
                 SearchKind::Albums => ("10", "40"),
                 SearchKind::Artists => ("100", "40"),
                 SearchKind::Playlists => ("1000", "40"),
+                SearchKind::Users => ("1002", "40"),
             };
             let query = Query::new().param("keywords", &text).param("type", code).param("limit", limit);
             match enji_kit::client().cloudsearch(&query).await {
@@ -393,6 +399,9 @@ impl search::Engine for SearchEngine {
                         SearchKind::Playlists => {
                             self.state.playlist_results = list(&result["playlists"], convert::playlist);
                         }
+                        SearchKind::Users => {
+                            self.state.user_results = list(&result["userprofiles"], convert::user);
+                        }
                     }
                     self.update_status();
                 }
@@ -526,6 +535,8 @@ mod tests {
         assert_eq!(engine.state.results_scroll_key, "search:1:artists");
         engine.set_kind(SearchKind::Playlists).unwrap();
         assert_eq!(engine.state.results_scroll_key, "search:1:playlists");
+        engine.set_kind(SearchKind::Users).unwrap();
+        assert_eq!(engine.state.results_scroll_key, "search:1:users");
         // Switching back to an earlier category in the same search reuses its key.
         engine.set_kind(SearchKind::Albums).unwrap();
         assert_eq!(engine.state.results_scroll_key, "search:1:albums");

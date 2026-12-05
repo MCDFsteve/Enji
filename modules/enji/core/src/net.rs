@@ -4,6 +4,7 @@
 //! it for the interface.
 
 mod desktop_style;
+mod fonts;
 mod normalization;
 mod playlist;
 mod plugin_api;
@@ -26,14 +27,15 @@ use crate::{
     listens,
     local, lyrics, plugins, resume,
     shuffle::Shuffle,
-    store, together,
+    store, together, update,
 };
 use bern::{media::MediaSource, wake::Waker};
 use enji_kit::{list, renumbered};
 use enji_protocol::enji::{
-    Appearance, CloseAction, DesktopLyricEffect, Detail, Download, Folder, ListenYear, Login,
-    LowPowerMode, LyricLine, Medal, MiniQueueRow, MiniWindowTheme, Offer, Panel, PlayMode, Played,
-    Playlist, Plugin, Profile, Quality, Song, SongOrder, Source, State, TogetherUser, TopRange,
+    Appearance, CloseAction, CustomFont, DesktopLyricEffect, Detail, Download, Folder, ListenYear,
+    Login, LowPowerMode, LyricLine, Medal, MiniQueueRow, MiniWindowTheme, Offer, Panel, PlayMode,
+    Played, Playlist, Plugin, Profile, Quality, Song, SongOrder, Source, State, TogetherUser,
+    TopRange, User,
 };
 use ncm_api_rs::{ApiClient, ApiResponse, CryptoType, NcmError, Query, RequestOption, util::config::choose_user_agent};
 use rand::Rng;
@@ -44,7 +46,7 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
     },
     time::{Duration, Instant},
 };
@@ -140,6 +142,11 @@ pub enum Job {
     SetMiniWindowLyricEffect(DesktopLyricEffect),
     SetBernCredit(bool),
     OpenBernHomepage,
+    CheckUpdate,
+    UpdateChecked(Result<update::Release, String>),
+    DismissUpdateModal,
+    OpenUpdateRelease,
+    OpenGithubRepo,
     SetSpeakerLyrics(bool),
     Download(Source, usize),
     DownloadCurrent,
@@ -183,6 +190,7 @@ pub enum Job {
     Shuffle(Source),
     OpenAlbum(i64),
     OpenArtist(i64),
+    OpenUser(i64),
     Back,
     SetDetailOverlay(bool),
     Liked(Vec<i64>),
@@ -201,6 +209,7 @@ pub enum Job {
     RefuseFolder,
     Naming(bool),
     RemoveFolder(usize),
+    AutoScanLocal,
     Rescan,
     PlayNext(Source, usize),
     AddToQueue(Source, usize),
@@ -216,6 +225,9 @@ pub enum Job {
     AskDelete(i64),
     ConfirmDelete,
     CancelDelete,
+    AskDeleteDownload { url: String, title: String },
+    ConfirmDeleteDownload,
+    CancelDeleteDownload,
     PlayPlaylist(i64),
     /// The songs a module lists under a source.
     SetSongs(Source, Vec<Song>),
@@ -223,6 +235,12 @@ pub enum Job {
     Fail(String),
     SetNetease(bool),
     SetOnlineInfo(bool),
+    SetUiFont(String),
+    SetLyricFont(String),
+    SetTrackFont(String),
+    ImportFont(String),
+    FontImported(Result<CustomFont, String>),
+    RemoveCustomFont(String),
     // Results of the worker's own tasks.
     /// Files a scan has read so far, and how many of how many.
     ScanRead { tracks: Vec<local::Track>, done: usize, total: usize },
@@ -274,6 +292,16 @@ fn state_from_settings(saved: &Value) -> State {
     let pick = |name: &str| saved[name].as_str().unwrap_or("").to_string();
     let netease = saved["netease"].as_bool().unwrap_or(true);
     let heart_mode = saved["heart_mode"].as_bool().unwrap_or(false);
+    let ui_font = pick("ui_font").trim().to_string();
+    let lyric_font = pick("lyric_font").trim().to_string();
+    let track_font = pick("track_font").trim().to_string();
+    let custom_fonts = fonts::load_custom_fonts(saved);
+    let has_custom_fonts = !custom_fonts.is_empty();
+    let font_options = fonts::build_options(
+        &custom_fonts,
+        &[],
+        &[&ui_font, &lyric_font, &track_font],
+    );
     let state = State {
         login: Login::Out,
         nickname: String::new(),
@@ -309,6 +337,21 @@ fn state_from_settings(saved: &Value) -> State {
         artist_albums: Vec::new(),
         artist_description: String::new(),
         artist_loading: false,
+        user: None,
+        user_scroll_key: String::new(),
+        user_level: 0,
+        user_follows: String::new(),
+        user_followeds: String::new(),
+        user_listen_songs: String::new(),
+        user_years: String::new(),
+        user_created_playlists: Vec::new(),
+        user_has_created_playlists: false,
+        user_subscribed_playlists: Vec::new(),
+        user_has_subscribed_playlists: false,
+        user_top_songs: Vec::new(),
+        user_has_top_songs: false,
+        user_loading: false,
+        user_error: String::new(),
         opened: None,
         opened_scroll_key: String::new(),
         opened_songs: Vec::new(),
@@ -317,6 +360,7 @@ fn state_from_settings(saved: &Value) -> State {
         opened_more: false,
         opened_loaded: 0,
         opened_total: 0,
+        opened_owner_id: 0,
         opened_owner: String::new(),
         opened_owner_avatar: MediaSource::new(""),
         opened_meta: String::new(),
@@ -353,6 +397,9 @@ fn state_from_settings(saved: &Value) -> State {
         has_history: false,
         adding: None,
         deleting: None,
+        delete_download_url: String::new(),
+        delete_download_title: String::new(),
+        delete_download_open: false,
         naming: false,
         current: None,
         current_id: 0,
@@ -493,6 +540,12 @@ fn state_from_settings(saved: &Value) -> State {
         desktop_style: desktop_style::load(&saved["desktop_style"]),
         bern_credit: saved["bern_credit"].as_bool().unwrap_or(true),
         bern_link_supported: false,
+        github_link_supported: false,
+        update_checking: false,
+        update_modal_open: false,
+        update_version: String::new(),
+        update_notes: String::new(),
+        update_url: String::new(),
         speaker_lyrics: saved["speaker_lyrics"].as_bool().unwrap_or(true),
         phone: cfg!(any(target_os = "ios", target_os = "android")),
         appearance: match pick("appearance").as_str() {
@@ -549,6 +602,13 @@ fn state_from_settings(saved: &Value) -> State {
         mini_lyric_text: "Enji Music".into(),
         mini_queue: Vec::new(),
         mini_has_queue: false,
+        ui_font,
+        lyric_font,
+        track_font,
+        fonts_available: false,
+        font_options,
+        custom_fonts,
+        has_custom_fonts,
     };
     let mut state = state;
     sync_mini_derived(&mut state);
@@ -638,55 +698,97 @@ fn save_settings(state: &State) {
 }
 
 fn settings_value(state: &State) -> Value {
-    serde_json::json!({
-        "volume": state.volume / 100.0,
-        "loudness_enabled": state.loudness_enabled,
-        "loudness_provider": state.loudness_provider,
-        "mode": format!("{:?}", state.mode),
-        "quality": format!("{:?}", state.quality),
-        "show_translation": state.show_translation,
-        "show_furigana": state.show_furigana,
-        "backdrop": state.backdrop,
-        "low_power": match state.low_power {
+    let mut map = serde_json::Map::new();
+    let mut set = |key: &str, value: Value| {
+        map.insert(key.to_string(), value);
+    };
+    set("volume", json!(state.volume / 100.0));
+    set("loudness_enabled", json!(state.loudness_enabled));
+    set("loudness_provider", json!(state.loudness_provider));
+    set("mode", json!(format!("{:?}", state.mode)));
+    set("quality", json!(format!("{:?}", state.quality)));
+    set("show_translation", json!(state.show_translation));
+    set("show_furigana", json!(state.show_furigana));
+    set("backdrop", json!(state.backdrop));
+    set(
+        "low_power",
+        match state.low_power {
             LowPowerMode::On => Value::Bool(true),
             LowPowerMode::Off => Value::Bool(false),
             LowPowerMode::Auto => Value::Null,
         },
-        "show_format": state.show_format,
-        "cover_lyrics": state.cover_lyrics,
-        "word_lyrics": state.word_lyrics,
-        "hot_search": state.hot_search,
-        "desktop_lyrics": state.desktop_lyrics,
-        "desktop_lyrics_locked": state.desktop_lyrics_locked,
-        "desktop_style": desktop_style::save(&state.desktop_style),
-        "mini_window_blur": state.mini_window_blur,
-        "mini_window_theme": format!("{:?}", state.mini_window_theme),
-        "mini_window_lyric_effect": format!("{:?}", state.mini_window_lyric_effect),
-        "bern_credit": state.bern_credit,
-        "speaker_lyrics": state.speaker_lyrics,
-        "plugins": state.plugins.iter().filter(|plugin| plugin.enabled).map(|plugin| plugin.id.clone()).collect::<Vec<_>>(),
-        "plugin_writes": state.plugins.iter().filter(|p| p.enabled).map(|p| (p.id.clone(), json!({
-            "playback_control": p.playback_control, "audio_gain": p.audio_gain
-        }))).collect::<serde_json::Map<String, Value>>(),
-        "appearance": format!("{:?}", state.appearance),
-        "web_ui_enabled": state.web_ui_enabled,
-        "web_ui_port": state.web_ui_port,
-        "netease": state.netease,
-        "online_info": state.online_info,
-        "comments_enabled": state.comments_enabled,
-        "details_enabled": state.details_enabled,
-        "report_listening": state.report_listening,
-        "annual_report": state.annual_report,
-        "on_close": format!("{:?}", state.on_close),
-        "heart_mode": state.heart_mode,
-        "fm_on_start": state.fm_on_start,
-        "usb_exclusive": state.usb_exclusive,
-        "together": state.together,
-        "order": format!("{:?}", state.order),
-        "order_reversed": state.order_reversed,
-        "show_plays": state.show_plays,
-        "default_playlist": state.default_playlist,
-    })
+    );
+    set("show_format", json!(state.show_format));
+    set("cover_lyrics", json!(state.cover_lyrics));
+    set("word_lyrics", json!(state.word_lyrics));
+    set("hot_search", json!(state.hot_search));
+    set("desktop_lyrics", json!(state.desktop_lyrics));
+    set("desktop_lyrics_locked", json!(state.desktop_lyrics_locked));
+    set("desktop_style", desktop_style::save(&state.desktop_style));
+    set("mini_window_blur", json!(state.mini_window_blur));
+    set(
+        "mini_window_theme",
+        json!(format!("{:?}", state.mini_window_theme)),
+    );
+    set(
+        "mini_window_lyric_effect",
+        json!(format!("{:?}", state.mini_window_lyric_effect)),
+    );
+    set("bern_credit", json!(state.bern_credit));
+    set("speaker_lyrics", json!(state.speaker_lyrics));
+    set(
+        "plugins",
+        json!(
+            state
+                .plugins
+                .iter()
+                .filter(|plugin| plugin.enabled)
+                .map(|plugin| plugin.id.clone())
+                .collect::<Vec<_>>()
+        ),
+    );
+    set(
+        "plugin_writes",
+        Value::Object(
+            state
+                .plugins
+                .iter()
+                .filter(|p| p.enabled)
+                .map(|p| {
+                    (
+                        p.id.clone(),
+                        json!({
+                            "playback_control": p.playback_control,
+                            "audio_gain": p.audio_gain,
+                        }),
+                    )
+                })
+                .collect(),
+        ),
+    );
+    set("appearance", json!(format!("{:?}", state.appearance)));
+    set("web_ui_enabled", json!(state.web_ui_enabled));
+    set("web_ui_port", json!(state.web_ui_port));
+    set("netease", json!(state.netease));
+    set("online_info", json!(state.online_info));
+    set("comments_enabled", json!(state.comments_enabled));
+    set("details_enabled", json!(state.details_enabled));
+    set("report_listening", json!(state.report_listening));
+    set("annual_report", json!(state.annual_report));
+    set("on_close", json!(format!("{:?}", state.on_close)));
+    set("heart_mode", json!(state.heart_mode));
+    set("fm_on_start", json!(state.fm_on_start));
+    set("usb_exclusive", json!(state.usb_exclusive));
+    set("together", json!(state.together));
+    set("order", json!(format!("{:?}", state.order)));
+    set("order_reversed", json!(state.order_reversed));
+    set("show_plays", json!(state.show_plays));
+    set("default_playlist", json!(state.default_playlist));
+    set("ui_font", json!(state.ui_font));
+    set("lyric_font", json!(state.lyric_font));
+    set("track_font", json!(state.track_font));
+    set("custom_fonts", fonts::save_custom_fonts(&state.custom_fonts));
+    Value::Object(map)
 }
 
 /// How long to wait before each new try at a song's address, all told a
@@ -802,6 +904,23 @@ impl Shared {
     }
 }
 
+struct LocalReader {
+    url: String,
+    stream: Stream,
+    done: Arc<(Mutex<bool>, Condvar)>,
+}
+
+struct DoneGuard(Arc<(Mutex<bool>, Condvar)>);
+
+impl Drop for DoneGuard {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.0;
+        let mut done = lock.lock().unwrap_or_else(|e| e.into_inner());
+        *done = true;
+        cvar.notify_all();
+    }
+}
+
 struct Worker {
     http: reqwest::Client,
     jobs: mpsc::UnboundedSender<Job>,
@@ -828,6 +947,9 @@ struct Worker {
     paused: bool,
     /// The song downloading, stopped when another starts.
     stream: Option<Stream>,
+    /// Active local-file reader thread, tracked so its OS file handle can be
+    /// deterministically closed before deleting the file on Windows.
+    local_reader: Option<LocalReader>,
     /// The lyrics are being scrolled by hand right now, and when that last
     /// stopped.
     scrolling: bool,
@@ -957,6 +1079,10 @@ struct Worker {
     /// `tick()` does not flip `mini_window` back to false before the UI thread
     /// registers the newly opened window.
     mini_opening_until: Option<Instant>,
+    /// System-installed font family names enumerated at startup.
+    system_fonts: Vec<String>,
+    /// Last observed host UI language tag so the "Follow System" font option stays localized.
+    ui_lang_observed: String,
 }
 
 pub struct PlaylistBatch {
@@ -1209,12 +1335,28 @@ pub async fn run(
 ) {
     let shared = Shared { state, waker, changed };
     let opens_links = bern::platform::can_open_https(BERN_HOMEPAGE);
+    let github_links = bern::platform::can_open_https(update::GITHUB_REPO_URL);
     let web_ui_available = bern::web_ui::available();
+    let saved_custom_fonts = shared.read(|s| s.custom_fonts.clone());
+    let init_fonts = fonts::initialize(&saved_custom_fonts);
+    let ui_lang_observed = bern::platform::ui_language();
     shared.update(|s| {
         s.bern_link_supported = opens_links;
+        s.github_link_supported = github_links;
         s.desktop_style_supported = bern::overlay::supported();
         s.desktop_lyrics_supported = bern::overlay::supported();
         s.web_ui_available = web_ui_available;
+        s.fonts_available = init_fonts.fonts_available;
+        s.custom_fonts = init_fonts.custom_fonts;
+        s.has_custom_fonts = !s.custom_fonts.is_empty();
+        s.font_options = fonts::build_options(
+            &s.custom_fonts,
+            &init_fonts.system_fonts,
+            &[&s.ui_font, &s.lyric_font, &s.track_font],
+        );
+        if init_fonts.cleaned {
+            save_settings(s);
+        }
     });
     if shared.read(|s| s.web_ui_enabled) {
         apply_web_ui(&shared);
@@ -1245,6 +1387,7 @@ pub async fn run(
         position: 0.0,
         paused: false,
         stream: None,
+        local_reader: None,
         scrolling: false,
         scrolled_at: Instant::now(),
         shuffle: Shuffle::default(),
@@ -1315,12 +1458,25 @@ pub async fn run(
         dirty_playlists: Default::default(),
         web_ui_observed,
         mini_opening_until: None,
+        system_fonts: init_fonts.system_fonts,
+        ui_lang_observed,
     };
     worker.load_history();
     if let Some(folder) = store::phone_music_dir() {
         let _ = std::fs::create_dir_all(&folder);
         worker.library.folders = vec![local::Folder::new(local::file_url(&folder))];
         worker.shared.update(|s| s.phone_folder = folder.to_string_lossy().to_string());
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "tvos", target_os = "watchos")))]
+    if !worker.library.default_music_seeded {
+        worker.library.default_music_seeded = true;
+        if let Some(music) = dirs::audio_dir().filter(|dir| dir.is_dir()) {
+            let url = local::file_url(&music);
+            if !worker.library.folders.iter().any(|folder| folder.url == url) {
+                worker.library.folders.push(local::Folder::new(url));
+            }
+        }
+        worker.library.save();
     }
     worker.publish_library();
     worker.open_left();
@@ -1529,6 +1685,14 @@ impl Worker {
                 self.push(Detail::Artist, id);
                 self.load_artist(id);
             }
+            Job::OpenUser(id) => {
+                if id <= 0 {
+                    return;
+                }
+                self.cancel_open_for_leave();
+                self.push(Detail::User, id);
+                self.load_user(id);
+            }
             Job::Back => {
                 if self.details.pop() {
                     self.sync_details();
@@ -1558,6 +1722,10 @@ impl Worker {
                     s.album_scroll_key.clear();
                     s.artist = None;
                     s.artist_scroll_key.clear();
+                    s.user = None;
+                    s.user_scroll_key.clear();
+                    s.user_loading = false;
+                    s.user_error.clear();
                 });
             }
             Job::Play(source, index) => {
@@ -1884,6 +2052,124 @@ impl Worker {
                 s.mini_window_lyric_effect = effect;
                 save_settings(s);
             }),
+            Job::SetUiFont(family) => {
+                let family = family.trim().to_string();
+                let system_fonts = self.system_fonts.clone();
+                self.shared.update(|s| {
+                    s.ui_font = family;
+                    s.font_options = fonts::build_options(
+                        &s.custom_fonts,
+                        &system_fonts,
+                        &[&s.ui_font, &s.lyric_font, &s.track_font],
+                    );
+                    save_settings(s);
+                });
+                self.show_desktop_lyrics();
+            }
+            Job::SetLyricFont(family) => {
+                let family = family.trim().to_string();
+                let system_fonts = self.system_fonts.clone();
+                self.shared.update(|s| {
+                    s.lyric_font = family;
+                    s.font_options = fonts::build_options(
+                        &s.custom_fonts,
+                        &system_fonts,
+                        &[&s.ui_font, &s.lyric_font, &s.track_font],
+                    );
+                    save_settings(s);
+                });
+                self.show_desktop_lyrics();
+            }
+            Job::SetTrackFont(family) => {
+                let family = family.trim().to_string();
+                let system_fonts = self.system_fonts.clone();
+                self.shared.update(|s| {
+                    s.track_font = family;
+                    s.font_options = fonts::build_options(
+                        &s.custom_fonts,
+                        &system_fonts,
+                        &[&s.ui_font, &s.lyric_font, &s.track_font],
+                    );
+                    save_settings(s);
+                });
+            }
+            Job::ImportFont(url) => {
+                let jobs = self.jobs.clone();
+                let existing_custom = self.shared.read(|s| s.custom_fonts.clone());
+                tokio::task::spawn_blocking(move || {
+                    let result = fonts::import_font_file(&url, &existing_custom);
+                    let _ = jobs.send(Job::FontImported(result));
+                });
+            }
+            Job::FontImported(result) => match result {
+                Ok(imported) => {
+                    let imported_label = imported.family.clone();
+                    let imported_key = imported.family.to_lowercase();
+                    let system_fonts = self.system_fonts.clone();
+                    let mut obsolete_files = Vec::new();
+                    self.shared.update(|s| {
+                        s.custom_fonts.retain(|existing| {
+                            let duplicate = existing.file == imported.file
+                                || existing.family.to_lowercase() == imported_key;
+                            if duplicate && existing.file != imported.file {
+                                obsolete_files.push(existing.file.clone());
+                            }
+                            !duplicate
+                        });
+                        s.custom_fonts.push(imported);
+                        s.has_custom_fonts = !s.custom_fonts.is_empty();
+                        s.font_options = fonts::build_options(
+                            &s.custom_fonts,
+                            &system_fonts,
+                            &[&s.ui_font, &s.lyric_font, &s.track_font],
+                        );
+                        save_settings(s);
+                    });
+                    for old in obsolete_files {
+                        fonts::delete_font_file(&old);
+                    }
+                    self.shared.tell(format!("已导入字体「{imported_label}」"));
+                }
+                Err(message) => self.shared.fail(message),
+            },
+            Job::RemoveCustomFont(file) => {
+                let system_fonts = self.system_fonts.clone();
+                let mut overlay_changed = false;
+                let mut removed_file: Option<String> = None;
+                self.shared.update(|s| {
+                    let Some(pos) = s.custom_fonts.iter().position(|f| f.file == file) else {
+                        return;
+                    };
+                    let removed = s.custom_fonts.remove(pos);
+                    removed_file = Some(removed.file);
+                    let removed_families = if removed.families.is_empty() {
+                        vec![removed.family]
+                    } else {
+                        removed.families
+                    };
+                    overlay_changed = fonts::reset_removed_slots(
+                        &mut s.ui_font,
+                        &mut s.lyric_font,
+                        &mut s.track_font,
+                        &removed_families,
+                        &s.custom_fonts,
+                        &system_fonts,
+                    );
+                    s.has_custom_fonts = !s.custom_fonts.is_empty();
+                    s.font_options = fonts::build_options(
+                        &s.custom_fonts,
+                        &system_fonts,
+                        &[&s.ui_font, &s.lyric_font, &s.track_font],
+                    );
+                    save_settings(s);
+                });
+                if let Some(file) = removed_file {
+                    fonts::delete_font_file(&file);
+                }
+                if overlay_changed {
+                    self.show_desktop_lyrics();
+                }
+            }
             Job::SetBernCredit(on) => self.shared.update(|s| {
                 s.bern_credit = on;
                 save_settings(s);
@@ -1894,6 +2180,66 @@ impl Worker {
                 {
                     let supported = bern::platform::can_open_https(BERN_HOMEPAGE);
                     self.shared.update(|s| s.bern_link_supported = supported);
+                    self.shared.fail(error.message);
+                }
+            }
+            Job::CheckUpdate => {
+                if self.shared.read(|s| s.update_checking) {
+                    return;
+                }
+                self.shared.update(|s| s.update_checking = true);
+                let (http, jobs) = (self.http.clone(), self.jobs.clone());
+                tokio::spawn(async move {
+                    let result = update::fetch_latest(&http, env!("CARGO_PKG_VERSION")).await;
+                    let _ = jobs.send(Job::UpdateChecked(result));
+                });
+            }
+            Job::UpdateChecked(result) => match result {
+                Ok(release) => {
+                    if update::is_newer(&release.version, env!("CARGO_PKG_VERSION")) {
+                        self.shared.update(|s| {
+                            s.update_checking = false;
+                            s.update_version = release.version;
+                            s.update_notes = release.notes;
+                            s.update_url = release.url;
+                            s.update_modal_open = true;
+                        });
+                    } else {
+                        self.shared.update(|s| s.update_checking = false);
+                        self.shared.tell("已是最新版本");
+                    }
+                }
+                Err(message) => {
+                    self.shared.update(|s| s.update_checking = false);
+                    self.shared.fail(message);
+                }
+            },
+            Job::DismissUpdateModal => {
+                self.shared.update(|s| s.update_modal_open = false);
+            }
+            Job::OpenUpdateRelease => {
+                let url = self.shared.read(|s| {
+                    if s.update_url.starts_with("https://") {
+                        s.update_url.clone()
+                    } else {
+                        update::GITHUB_RELEASES_LATEST_URL.to_string()
+                    }
+                });
+                self.shared.update(|s| s.update_modal_open = false);
+                if self.shared.read(|s| s.github_link_supported)
+                    && let Err(error) = bern::platform::open_https(&url)
+                {
+                    let supported = bern::platform::can_open_https(&url);
+                    self.shared.update(|s| s.github_link_supported = supported);
+                    self.shared.fail(error.message);
+                }
+            }
+            Job::OpenGithubRepo => {
+                if self.shared.read(|s| s.github_link_supported)
+                    && let Err(error) = bern::platform::open_https(update::GITHUB_REPO_URL)
+                {
+                    let supported = bern::platform::can_open_https(update::GITHUB_REPO_URL);
+                    self.shared.update(|s| s.github_link_supported = supported);
                     self.shared.fail(error.message);
                 }
             }
@@ -1981,6 +2327,18 @@ impl Worker {
             Job::Downloaded { song, path } => {
                 let url = local::file_url(&path);
                 self.downloaded.insert(url.clone(), downloads::Origin { id: song.id, album: song.album_id, artist: song.artist_id });
+                // The library reads the downloads folder without auto-scan filtering.
+                let covered = self.library.folders.iter().any(|folder| {
+                    !folder.auto_scan && {
+                        let folder = folder.url.trim_end_matches('/');
+                        url.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/'))
+                    }
+                });
+                if !covered {
+                    self.library.folders.push(local::Folder::new(local::file_url(&downloads::dir())));
+                    self.library.save();
+                    self.publish_library();
+                }
                 for queued in &mut self.queue {
                     downloaded_copy(queued, song.id, &url);
                 }
@@ -1988,7 +2346,7 @@ impl Worker {
                     if let Some(current) = &mut s.current {
                         downloaded_copy(current, song.id, &url);
                     }
-                    for list in [&mut s.queue, &mut s.opened_songs, &mut s.album_songs, &mut s.artist_songs] {
+                    for list in [&mut s.queue, &mut s.opened_songs, &mut s.album_songs, &mut s.artist_songs, &mut s.user_top_songs, &mut s.top_songs] {
                         for listed in list {
                             downloaded_copy(listed, song.id, &url);
                         }
@@ -1997,16 +2355,6 @@ impl Worker {
                     downloads_changed(s);
                 });
                 self.shared.tell(format!("《{}》已下载", song.name));
-                // The library reads the downloads folder.
-                let covered = self.library.folders.iter().any(|folder| {
-                    let folder = folder.url.trim_end_matches('/');
-                    url.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/'))
-                });
-                if !covered {
-                    self.library.folders.push(local::Folder::new(local::file_url(&downloads::dir())));
-                    self.library.save();
-                    self.publish_library();
-                }
                 self.rescan();
             }
             Job::DownloadFailed { id, message } => {
@@ -2092,6 +2440,7 @@ impl Worker {
                     self.publish_library();
                 }
             }
+            Job::AutoScanLocal => self.auto_scan_local(),
             Job::Rescan => self.rescan(),
             Job::RefuseFolder => self.shared.update(|s| {
                 s.folder_refused = true;
@@ -2124,9 +2473,11 @@ impl Worker {
                 self.downloaded_origins(&mut library.tracks);
                 // Folders added or removed while it read stay as they are now.
                 let folders = self.library.folders.clone();
+                let default_music_seeded = self.library.default_music_seeded;
                 self.library = local::Library {
                     tracks: library.tracks.into_iter().filter(|track| folders.iter().any(|folder| track.folder == folder.url)).collect(),
                     folders,
+                    default_music_seeded,
                 };
                 self.library.save();
                 self.scanning = false;
@@ -2479,6 +2830,21 @@ impl Worker {
             }),
             Job::CancelDelete => self.shared.update(|s| s.deleting = None),
             Job::ConfirmDelete => self.delete_playlist(),
+            Job::AskDeleteDownload { url, title } => {
+                if downloads::holds(&url) {
+                    self.shared.update(|s| {
+                        s.delete_download_url = url;
+                        s.delete_download_title = title;
+                        s.delete_download_open = true;
+                    });
+                }
+            }
+            Job::CancelDeleteDownload => self.shared.update(|s| {
+                s.delete_download_open = false;
+                s.delete_download_url.clear();
+                s.delete_download_title.clear();
+            }),
+            Job::ConfirmDeleteDownload => self.delete_download(),
             Job::PlayPlaylist(id) => {
                 self.play_opened = Some(id);
                 self.open(id, None);
@@ -2785,6 +3151,7 @@ impl Worker {
                 Source::Album => &s.album_songs,
                 Source::Top => &s.top_songs,
                 Source::Artist => &s.artist_songs,
+                Source::UserTop => &s.user_top_songs,
             };
             select(&mut songs.iter())
         })
@@ -2858,6 +3225,236 @@ impl Worker {
         });
         self.tell_queue();
         self.report_to_room(false);
+    }
+
+    /// Add automatic whole-device / home-directory scan roots (without
+    /// duplicating existing entries) and trigger a scan.
+    fn auto_scan_local(&mut self) {
+        let roots = local::auto_scan_roots();
+        if roots.is_empty() {
+            return self.shared.fail("未找到可扫描的本机目录");
+        }
+        let mut added = false;
+        for root in roots {
+            if !self.library.folders.iter().any(|folder| folder.url == root.url) {
+                self.library.folders.push(root);
+                added = true;
+            }
+        }
+        if added {
+            self.library.save();
+            self.publish_library();
+        }
+        self.rescan();
+    }
+
+    /// Wait until any active local-file reader thread holding `url` has exited
+    /// and closed its OS file handle (required on Windows before `remove_file`).
+    fn release_local_reader(&mut self, url: &str) {
+        if self.local_reader.as_ref().is_some_and(|reader| reader.url == url)
+            && let Some(reader) = self.local_reader.take()
+        {
+            reader.stream.cancel();
+            let (lock, cvar) = &*reader.done;
+            let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = cvar.wait_timeout_while(guard, Duration::from_secs(2), |done| !*done);
+        }
+    }
+
+    /// Remove entries from `self.queue` that do not satisfy `playable`,
+    /// preserving `self.at` and `self.play_next_count`.
+    fn remove_unplayable_from_queue(&mut self, playable: impl Fn(&Song) -> bool) -> bool {
+        let mut changed = false;
+        let mut i = 0;
+        while i < self.queue.len() {
+            if playable(&self.queue[i]) {
+                i += 1;
+                continue;
+            }
+            changed = true;
+            self.queue.remove(i);
+            if up_next::range(self.at, self.play_next_count).contains(&i) {
+                self.play_next_count = self.play_next_count.saturating_sub(1);
+            }
+            if i < self.at {
+                self.at = self.at.saturating_sub(1);
+            }
+        }
+        if self.queue.is_empty() {
+            self.at = 0;
+            self.play_next_count = 0;
+            self.shuffle.clear();
+        } else {
+            self.at = self.at.min(self.queue.len() - 1);
+            let max_next = self.queue.len().saturating_sub(self.at + 1);
+            self.play_next_count = self.play_next_count.min(max_next);
+        }
+        changed
+    }
+
+    /// Clear playback completely when no playable track remains in the queue.
+    fn clear_playback(&mut self) {
+        self.at = 0;
+        self.play_next_count = 0;
+        self.shuffle.clear();
+        self.position = 0.0;
+        self.left_at = None;
+        self.start_at = None;
+        self.paused = false;
+        self.lines.clear();
+        self.resume.update(&[], 0, 0.0, 0);
+        self.shared.update(|s| {
+            s.current = None;
+            s.current_id = 0;
+            s.current_liked = false;
+            s.playing = false;
+            s.buffering = false;
+            s.preview = false;
+            s.total = "0:00".into();
+            s.format.clear();
+            s.lyrics.clear();
+            s.lyrics_near.clear();
+            s.has_lyrics = false;
+            s.line = 0;
+            s.browsing = false;
+            downloads_changed(s);
+            sung(s);
+        });
+        self.shared.live(|live| {
+            live.progress = 0.0;
+            live.elapsed = "0:00".into();
+            live.lit = -1.0;
+        });
+        self.publish_queue();
+        self.tell_lyrics();
+        self.show_now_playing(None);
+        self.desktop_lyrics();
+        self.speaker_lyrics();
+        self.tell_playback();
+    }
+
+    /// Delete the Enji-downloaded local file awaiting confirmation, releasing
+    /// any active playback file handle first and synchronizing all lists.
+    fn delete_download(&mut self) {
+        let (url, title) = self.shared.read(|s| {
+            if s.delete_download_open {
+                (s.delete_download_url.clone(), s.delete_download_title.clone())
+            } else {
+                (String::new(), String::new())
+            }
+        });
+        self.shared.update(|s| {
+            s.delete_download_open = false;
+            s.delete_download_url.clear();
+            s.delete_download_title.clear();
+        });
+        if url.is_empty() {
+            return;
+        }
+        if !downloads::holds(&url) {
+            return self.shared.fail("只能删除 Enji 下载的本地文件");
+        }
+        let (was_current, was_playing) = self.shared.read(|s| {
+            let current_hit = s.current.as_ref().is_some_and(|song| song.file == url);
+            (current_hit, s.playing || s.buffering)
+        });
+        let reader_hit = self.local_reader.as_ref().is_some_and(|reader| reader.url == url);
+        let saved_position = self.position;
+        if was_current || reader_hit {
+            self.finish_listening();
+            self.token += 1;
+            self.audio.stop();
+            if let Some(stream) = self.stream.take() {
+                stream.cancel();
+            }
+            self.release_local_reader(&url);
+            self.paused = true;
+            self.seeking = None;
+            self.normalization.reset_track();
+        }
+        if let Err(message) = downloads::remove_download(&mut self.downloaded, &url) {
+            if was_current {
+                self.shared.update(|s| {
+                    s.playing = false;
+                    s.buffering = false;
+                });
+                self.show_left(saved_position, false);
+                self.show_now_playing(None);
+                self.show_desktop_lyrics();
+                self.speaker_lyrics();
+                self.tell_playback();
+            }
+            return self.shared.fail(message);
+        }
+        if self.library.remove_track(&url) {
+            let library = self.library.clone();
+            tokio::task::spawn_blocking(move || local::tidy_covers(&library));
+        }
+        self.publish_library();
+        let netease = self.shared.read(|s| s.netease);
+        let playable = |song: &Song| !song.file.is_empty() || (netease && song.id > 0);
+        if was_current {
+            if self.queue.get(self.at).is_some_and(playable) {
+                self.lines.clear();
+                self.shared.update(|s| {
+                    s.playing = false;
+                    s.buffering = false;
+                    s.format.clear();
+                    s.lyrics.clear();
+                    s.lyrics_near.clear();
+                    s.has_lyrics = false;
+                    s.line = 0;
+                    s.browsing = false;
+                    sung(s);
+                });
+                self.show_left(0.0, true);
+                self.publish_queue();
+                self.tell_lyrics();
+                self.show_now_playing(Some(0.0));
+                self.desktop_lyrics();
+                self.speaker_lyrics();
+                self.tell_playback();
+            } else {
+                self.remove_unplayable_from_queue(playable);
+                if self.queue.is_empty() {
+                    self.clear_playback();
+                } else if was_playing {
+                    self.start(self.at);
+                } else {
+                    let next = self.queue[self.at].clone();
+                    let liked = self.liked.contains(&next.id);
+                    self.lines.clear();
+                    self.shared.update(|s| {
+                        s.current = Some(next.clone());
+                        s.current_id = next.id;
+                        s.current_liked = liked;
+                        s.playing = false;
+                        s.buffering = false;
+                        s.preview = false;
+                        s.total = next.duration.clone();
+                        s.format.clear();
+                        s.lyrics.clear();
+                        s.lyrics_near.clear();
+                        s.has_lyrics = false;
+                        s.line = 0;
+                        s.browsing = false;
+                        downloads_changed(s);
+                        sung(s);
+                    });
+                    self.show_left(0.0, true);
+                    self.publish_queue();
+                    self.tell_lyrics();
+                    self.show_now_playing(Some(0.0));
+                    self.desktop_lyrics();
+                    self.speaker_lyrics();
+                    self.tell_playback();
+                }
+            }
+        } else {
+            self.remove_unplayable_from_queue(playable);
+            self.queue_edited();
+        }
+        self.shared.tell(format!("已删除《{title}》的本地文件"));
     }
 
     /// Read the local folders again, away from the worker; while a scan
@@ -2940,9 +3537,10 @@ impl Worker {
                 && !(s.show_translation && !s.lyric_now_translation.is_empty()) {
                 s.lyric_next_ruby.clone()
             } else { String::new() };
-            Some((first, second, first_ruby, second_ruby, route, s.desktop_lyrics_locked, s.playing, s.desktop_style.clone(), s.desktop_style_supported))
+            let font_family = fonts::effective_lyric_font(&s.lyric_font, &s.ui_font);
+            Some((first, second, first_ruby, second_ruby, route, s.desktop_lyrics_locked, s.playing, s.desktop_style.clone(), s.desktop_style_supported, font_family))
         });
-        let Some((first, second, first_ruby, second_ruby, route, locked, playing, mut style, adjustable)) = shown else {
+        let Some((first, second, first_ruby, second_ruby, route, locked, playing, mut style, adjustable, font_family)) = shown else {
             return bern::overlay::hide(desktop_style::OVERLAY_ID);
         };
         if let Some(rgb) = self.plugin_desktop_color(true) {
@@ -2973,7 +3571,7 @@ impl Worker {
                 locked,
                 buttons,
             },
-            desktop_style::text(&style),
+            desktop_style::text(&style, font_family),
         );
     }
 
@@ -3458,15 +4056,38 @@ impl Worker {
     }
 
     /// The songs from NetEase in the lists and the queue played from their
-    /// local copies, where there are.
+    /// local copies, where there are; stale files removed from the library
+    /// are cleared everywhere.
     fn redress(&mut self) {
         enji_kit::dress_all(&mut self.queue);
+        enji_kit::dress_all(&mut self.top_all);
+        enji_kit::dress_all(&mut self.top_week);
+        enji_kit::dress_all(&mut self.daily);
+        enji_kit::dress_all(&mut self.results);
+        if let Some((before, _)) = &mut self.before_heart {
+            enji_kit::dress_all(before);
+        }
+        self.local_results.retain(|song| !song.file.is_empty() && enji_kit::copies::has_file(&song.file));
+        let mut history_changed = false;
+        for entry in &mut self.history {
+            let before = (entry.song.file.clone(), entry.song.downloaded);
+            enji_kit::copies::dress(&mut entry.song);
+            if entry.song.file != before.0 || entry.song.downloaded != before.1 {
+                history_changed = true;
+            }
+        }
+        if history_changed {
+            self.save_history();
+        }
         self.shared.update(|s| {
-            for list in [&mut s.opened_songs, &mut s.album_songs, &mut s.artist_songs, &mut s.queue] {
+            for list in [&mut s.opened_songs, &mut s.album_songs, &mut s.artist_songs, &mut s.queue, &mut s.top_songs] {
                 enji_kit::dress_all(list);
             }
+            for song in &mut s.user_top_songs {
+                enji_kit::copies::dress(song);
+            }
             // The playing song too: once it is downloaded, there is no more
-            // to download.
+            // to download; once its download is deleted, clear stale local state.
             if let Some(current) = &mut s.current {
                 enji_kit::copies::dress(current);
             }
@@ -3685,6 +4306,9 @@ impl Worker {
                 Detail::Artist if s.artist.as_ref().map(|artist| artist.id) != Some(id) => {
                     s.artist_scroll_key.clear();
                 }
+                Detail::User if s.user.as_ref().map(|user| user.id) != Some(id) => {
+                    s.user_scroll_key.clear();
+                }
                 Detail::Account => {
                     s.account_scroll_key = scroll_key("account", id);
                 }
@@ -3718,6 +4342,10 @@ impl Worker {
                 s.album_scroll_key.clear();
                 s.artist = None;
                 s.artist_scroll_key.clear();
+                s.user = None;
+                s.user_scroll_key.clear();
+                s.user_loading = false;
+                s.user_error.clear();
             });
         };
         if kind != Detail::Playlist {
@@ -3727,6 +4355,7 @@ impl Worker {
             Detail::Playlist => s.opened.as_ref().map(|list| list.id),
             Detail::Album => s.album.as_ref().map(|album| album.id),
             Detail::Artist => s.artist.as_ref().map(|artist| artist.id),
+            Detail::User => s.user.as_ref().map(|user| user.id),
             Detail::Account => Some(id),
             Detail::Page => None,
         });
@@ -3736,6 +4365,7 @@ impl Worker {
                     Detail::Playlist => s.opened_scroll_key.clear(),
                     Detail::Album => s.album_scroll_key.clear(),
                     Detail::Artist => s.artist_scroll_key.clear(),
+                    Detail::User => s.user_scroll_key.clear(),
                     Detail::Account | Detail::Page => {}
                 }
             }
@@ -3749,6 +4379,7 @@ impl Worker {
                 Detail::Playlist => self.open(id, None),
                 Detail::Album => self.load_album(id),
                 Detail::Artist => self.load_artist(id),
+                Detail::User => self.load_user(id),
                 Detail::Account | Detail::Page => {}
             }
         }
@@ -3883,6 +4514,136 @@ impl Worker {
                 Err(e) => {
                     shared.update(|s| s.artist_loading = false);
                     shared.fail(format!("歌手加载失败：{e}"));
+                }
+            }
+        });
+    }
+
+    fn load_user(&self, id: i64) {
+        let (client, shared, self_uid) = (enji_kit::client(), self.shared.clone(), self.uid);
+        shared.update(|s| {
+            s.user = Some(User {
+                id,
+                nickname: String::new(),
+                avatar: MediaSource::new(""),
+                signature: String::new(),
+            });
+            s.user_scroll_key = scroll_key("user", id);
+            s.user_level = 0;
+            s.user_follows.clear();
+            s.user_followeds.clear();
+            s.user_listen_songs.clear();
+            s.user_years.clear();
+            s.user_created_playlists.clear();
+            s.user_has_created_playlists = false;
+            s.user_subscribed_playlists.clear();
+            s.user_has_subscribed_playlists = false;
+            s.user_top_songs.clear();
+            s.user_has_top_songs = false;
+            s.user_error.clear();
+            s.user_loading = true;
+        });
+        tokio::spawn(async move {
+            let uid = param(id);
+            let by_uid = Query::new().param("uid", &uid);
+            let playlist_query = Query::new().param("uid", &uid).param("limit", "100");
+            let record_query = Query::new().param("uid", &uid).param("type", "0");
+            let (detail, playlists, records) = tokio::join!(
+                client.user_detail(&by_uid),
+                client.user_playlist(&playlist_query),
+                client.user_record(&record_query),
+            );
+            let still_open = |s: &State| s.user.as_ref().is_some_and(|user| user.id == id);
+
+            let (created, subscribed) = match playlists {
+                Ok(r) => {
+                    let mut created = Vec::new();
+                    let mut subscribed = Vec::new();
+                    for one in r.body["playlist"].as_array().into_iter().flatten() {
+                        let is_creator = one["creator"]["userId"].as_i64() == Some(id);
+                        let list = Playlist {
+                            owned: is_creator && self_uid != 0 && self_uid == id,
+                            liked: is_creator && one["specialType"].as_i64() == Some(5),
+                            ..convert::playlist(one)
+                        };
+                        if is_creator {
+                            created.push(list);
+                        } else {
+                            subscribed.push(list);
+                        }
+                    }
+                    (created, subscribed)
+                }
+                Err(_) => (Vec::new(), Vec::new()),
+            };
+
+            let mut top = match records {
+                Ok(r) if r.body["code"].as_i64() == Some(200) => top_songs(&r.body["allData"]),
+                _ => Vec::new(),
+            };
+            for song in &mut top {
+                enji_kit::copies::dress(song);
+            }
+
+            match detail {
+                Ok(r) if r.body["profile"].is_object() => shared.update(|s| {
+                    if !still_open(s) {
+                        return;
+                    }
+                    let profile = &r.body["profile"];
+                    let mut user = convert::user(profile);
+                    if user.id <= 0 {
+                        user.id = id;
+                    }
+                    let days = r.body["createDays"].as_i64().unwrap_or(0);
+                    s.user = Some(user);
+                    s.user_scroll_key = scroll_key("user", id);
+                    s.user_level = r.body["level"].as_i64().unwrap_or(0);
+                    s.user_follows = grouped(profile["follows"].as_i64().unwrap_or(0));
+                    s.user_followeds = grouped(profile["followeds"].as_i64().unwrap_or(0));
+                    s.user_listen_songs = grouped(r.body["listenSongs"].as_i64().unwrap_or(0));
+                    s.user_years = if days > 0 {
+                        format!("{:.1}", days as f64 / 365.25)
+                    } else {
+                        String::new()
+                    };
+                    s.user_has_created_playlists = !created.is_empty();
+                    s.user_created_playlists = created;
+                    s.user_has_subscribed_playlists = !subscribed.is_empty();
+                    s.user_subscribed_playlists = subscribed;
+                    s.user_has_top_songs = !top.is_empty();
+                    s.user_top_songs = top;
+                    s.user_error.clear();
+                    s.user_loading = false;
+                }),
+                Ok(_) => {
+                    let mut open = false;
+                    shared.update(|s| {
+                        if !still_open(s) {
+                            return;
+                        }
+                        open = true;
+                        s.user_loading = false;
+                        s.user_error = "未能读取该用户信息".to_string();
+                    });
+                    if open {
+                        shared.fail("未能读取该用户信息");
+                    }
+                }
+                Err(e) => {
+                    let message = format!("用户加载失败：{e}");
+                    let mut open = false;
+                    shared.update(|s| {
+                        if !still_open(s) {
+                            return;
+                        }
+                        open = true;
+                        s.user_loading = false;
+                        s.user_error = message.clone();
+                    });
+                    if open {
+                        shared.fail(message);
+                    }
                 }
             }
         });
@@ -4088,6 +4849,7 @@ impl Worker {
             s.opened_owned = false;
             s.opened_songs.clear();
             s.opened_description.clear();
+            s.opened_owner_id = 0;
             s.opened_owner.clear();
             s.opened_owner_avatar = MediaSource::new("");
             s.opened_meta.clear();
@@ -4667,6 +5429,9 @@ impl Worker {
         if let Some(stream) = self.stream.take() {
             stream.cancel();
         }
+        if let Some(reader) = self.local_reader.take() {
+            reader.stream.cancel();
+        }
         self.comments_for = 0;
         self.comments_page = 0;
         self.details_for = 0;
@@ -4828,6 +5593,13 @@ impl Worker {
         }
         // Some providers hand over a stream without a length.
         let stream = Stream::new(Some(file.len()).filter(|&len| len > 0));
+        let done = Arc::new((Mutex::new(false), Condvar::new()));
+        self.stream = Some(stream.clone());
+        self.local_reader = Some(LocalReader {
+            url: song.file.clone(),
+            stream: stream.clone(),
+            done: done.clone(),
+        });
         let (online, netease) = self.shared.read(|s| (s.online_info, s.netease));
         if online && netease && song.id > 0 && lines.is_empty() {
             self.lyrics_of(song.id);
@@ -4835,6 +5607,9 @@ impl Worker {
             self.look_up(song.clone(), lines.is_empty());
         }
         std::thread::spawn(move || {
+            // Declared before `file` so `file` drops (closing the OS handle)
+            // before `DoneGuard` notifies any waiter deleting this file.
+            let _done = DoneGuard(done);
             let mut file = file;
             let (key, tag) = if inspect_loudness {
                 match local::opened_loudness(scanned.as_ref(), &source_url, &name, &mut file) {
@@ -5725,6 +6500,20 @@ impl Worker {
     /// Where the song is, its lyric line, and the next song when it ends.
     fn tick(&mut self) {
         self.sync_mini_window_open();
+        let ui_lang_now = bern::platform::ui_language();
+        if ui_lang_now != self.ui_lang_observed {
+            self.ui_lang_observed = ui_lang_now;
+            let system_fonts = self.system_fonts.clone();
+            self.shared.update(|s| {
+                if s.fonts_available {
+                    s.font_options = fonts::build_options(
+                        &s.custom_fonts,
+                        &system_fonts,
+                        &[&s.ui_font, &s.lyric_font, &s.track_font],
+                    );
+                }
+            });
+        }
         let web_ui_now = (bern::web_ui::available(), bern::web_ui::status());
         if web_ui_now != self.web_ui_observed {
             let became_available = !self.web_ui_observed.0 && web_ui_now.0;
@@ -6254,6 +7043,7 @@ fn show_opened_meta(s: &mut State, id: i64, info: &Value, uid: i64) {
     s.opened = Some(convert::playlist(info));
     s.opened_scroll_key = scroll_key("playlist", id);
     s.opened_description = info["description"].as_str().unwrap_or("").trim().to_string();
+    s.opened_owner_id = info["creator"]["userId"].as_i64().unwrap_or(0);
     s.opened_owner = info["creator"]["nickname"].as_str().unwrap_or("").to_string();
     s.opened_owner_avatar = convert::cover(info["creator"]["avatarUrl"].as_str().unwrap_or(""), 64);
     s.opened_meta = convert::playlist_meta(info);
@@ -6940,5 +7730,44 @@ mod mini_window_tests {
         s.lyric_now = "  Active lyric line  ".into();
         sync_mini_derived(&mut s);
         assert_eq!(s.mini_lyric_text, "Active lyric line");
+    }
+}
+
+#[cfg(test)]
+mod font_settings_tests {
+    use super::{settings_value, state_from_settings};
+    use serde_json::json;
+
+    #[test]
+    fn font_settings_persist_and_restore() {
+        let defaults = state_from_settings(&json!({}));
+        assert!(defaults.ui_font.is_empty());
+        assert!(defaults.lyric_font.is_empty());
+        assert!(defaults.track_font.is_empty());
+        assert!(!defaults.has_custom_fonts);
+        assert!(defaults.custom_fonts.is_empty());
+
+        let custom = state_from_settings(&json!({
+            "ui_font": "Inter",
+            "lyric_font": "LXGW WenKai",
+            "track_font": "Noto Serif SC",
+            "custom_fonts": [
+                { "file": "wenkai.ttf", "families": ["LXGW WenKai"] }
+            ]
+        }));
+        assert_eq!(custom.ui_font, "Inter");
+        assert_eq!(custom.lyric_font, "LXGW WenKai");
+        assert_eq!(custom.track_font, "Noto Serif SC");
+        assert!(custom.has_custom_fonts);
+        assert_eq!(custom.custom_fonts.len(), 1);
+        assert_eq!(custom.custom_fonts[0].file, "wenkai.ttf");
+        assert_eq!(custom.custom_fonts[0].family, "LXGW WenKai");
+
+        let saved = settings_value(&custom);
+        let restored = state_from_settings(&saved);
+        assert_eq!(restored.ui_font, "Inter");
+        assert_eq!(restored.lyric_font, "LXGW WenKai");
+        assert_eq!(restored.track_font, "Noto Serif SC");
+        assert_eq!(restored.custom_fonts, custom.custom_fonts);
     }
 }

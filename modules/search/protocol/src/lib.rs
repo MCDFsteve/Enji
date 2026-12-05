@@ -4,7 +4,7 @@
 #[bern::protocol(namespace = "search", version = 1)]
 pub mod search {
     use bern::prelude::*;
-    use enji_protocol::enji::{Album, Artist, Playlist, Song};
+    use enji_protocol::enji::{Album, Artist, Playlist, Song, User};
 
     /// What a search on NetEase looks for.
     #[value]
@@ -17,6 +17,8 @@ pub mod search {
         Artists,
         #[label(tr! { "zh-Hans" => "歌单", "en" => "Playlists" })]
         Playlists,
+        #[label(tr! { "zh-Hans" => "用户", "en" => "Users" })]
+        Users,
     }
 
     /// A word to search for: one searched before, or one of NetEase's most
@@ -58,6 +60,8 @@ pub mod search {
         pub artist_results: Vec<Artist>,
         #[keyed(id)]
         pub playlist_results: Vec<Playlist>,
+        #[keyed(id)]
+        pub user_results: Vec<User>,
         /// The songs of the local music that match.
         #[keyed(index)]
         pub local_results: Vec<Song>,

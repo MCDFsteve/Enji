@@ -37,6 +37,11 @@ pub fn save_settings(settings: &serde_json::Value) {
     let _ = fs::write(settings_path(), settings.to_string());
 }
 
+/// Directory storing user-imported custom font files (`.ttf`, `.otf`, `.ttc`).
+pub fn fonts_dir() -> PathBuf {
+    dir().join("fonts")
+}
+
 fn history_path() -> PathBuf {
     dir().join("history.json")
 }

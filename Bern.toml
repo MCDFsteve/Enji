@@ -110,7 +110,7 @@ platform = "android"
 javascript = true
 channels = ["ipc"]
 web_ui = "web_ui"
-android = { audio_settings = true }
+android = { audio_settings = true, all_files_access = true }
 # One APK for each, in a release.
 abis = ["arm64-v8a", "armeabi-v7a", "x86_64"]
 

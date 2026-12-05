@@ -17,6 +17,7 @@ mod resume;
 mod shuffle;
 mod store;
 mod together;
+mod update;
 #[cfg(any(target_os = "android", test))]
 #[cfg_attr(test, allow(dead_code))]
 mod android_audio;
@@ -52,6 +53,10 @@ pub struct EnjiEngine {
     /// The last `wake` found `shared` as it was.
     quiet: bool,
     jobs: Option<mpsc::UnboundedSender<Job>>,
+    /// Set on Android after requesting All Files Access so `wake()` starts the
+    /// whole-storage scan automatically once permission is granted.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pending_auto_scan: Option<std::time::Instant>,
 }
 
 impl Default for EnjiEngine {
@@ -63,6 +68,7 @@ impl Default for EnjiEngine {
             quiet: false,
             state,
             jobs: None,
+            pending_auto_scan: None,
         }
     }
 }
@@ -114,6 +120,15 @@ impl enji::Engine for EnjiEngine {
 
     fn wake(&mut self) {
         self.start();
+        #[cfg(target_os = "android")]
+        if let Some(asked_at) = self.pending_auto_scan {
+            if bern::platform::all_files_allowed() {
+                self.pending_auto_scan = None;
+                let _ = self.submit(Job::AutoScanLocal);
+            } else if asked_at.elapsed() >= std::time::Duration::from_secs(600) {
+                self.pending_auto_scan = None;
+            }
+        }
         self.quiet = !self.changed.swap(false, Ordering::Acquire);
         if self.quiet {
             self.sync_live();
@@ -172,6 +187,19 @@ impl enji::Commands for EnjiEngine {
     }
     fn remove_folder(&mut self, key: i64) -> Result<(), CommandError> {
         self.submit(Job::RemoveFolder(place(key)?))
+    }
+    fn auto_scan_local(&mut self) -> Result<(), CommandError> {
+        #[cfg(target_os = "android")]
+        if !bern::platform::all_files_allowed() {
+            self.pending_auto_scan = Some(std::time::Instant::now());
+            if let Err(err) = bern::platform::ask_all_files() {
+                self.pending_auto_scan = None;
+                let _ = self.submit(Job::Fail(format!("无法打开存储权限设置：{}", err.message)));
+            }
+            return Ok(());
+        }
+        self.pending_auto_scan = None;
+        self.submit(Job::AutoScanLocal)
     }
     fn rescan(&mut self) -> Result<(), CommandError> {
         self.submit(Job::Rescan)
@@ -242,6 +270,15 @@ impl enji::Commands for EnjiEngine {
     fn cancel_delete(&mut self) -> Result<(), CommandError> {
         self.submit(Job::CancelDelete)
     }
+    fn ask_delete_download(&mut self, url: String, title: String) -> Result<(), CommandError> {
+        self.submit(Job::AskDeleteDownload { url, title })
+    }
+    fn confirm_delete_download(&mut self) -> Result<(), CommandError> {
+        self.submit(Job::ConfirmDeleteDownload)
+    }
+    fn cancel_delete_download(&mut self) -> Result<(), CommandError> {
+        self.submit(Job::CancelDeleteDownload)
+    }
     fn play_playlist(&mut self, id: i64) -> Result<(), CommandError> {
         self.submit(Job::PlayPlaylist(id))
     }
@@ -307,6 +344,21 @@ impl enji::Commands for EnjiEngine {
     }
     fn set_mini_window_lyric_effect(&mut self, effect: DesktopLyricEffect) -> Result<(), CommandError> {
         self.submit(Job::SetMiniWindowLyricEffect(effect))
+    }
+    fn set_ui_font(&mut self, family: String) -> Result<(), CommandError> {
+        self.submit(Job::SetUiFont(family))
+    }
+    fn set_lyric_font(&mut self, family: String) -> Result<(), CommandError> {
+        self.submit(Job::SetLyricFont(family))
+    }
+    fn set_track_font(&mut self, family: String) -> Result<(), CommandError> {
+        self.submit(Job::SetTrackFont(family))
+    }
+    fn import_font(&mut self, file: MediaSource) -> Result<(), CommandError> {
+        self.submit(Job::ImportFont(file.url))
+    }
+    fn remove_custom_font(&mut self, file: String) -> Result<(), CommandError> {
+        self.submit(Job::RemoveCustomFont(file))
     }
     fn set_loudness_enabled(&mut self, on: bool) -> Result<(), CommandError> {
         self.submit(Job::SetLoudnessEnabled(on))
@@ -516,6 +568,18 @@ impl enji::Commands for EnjiEngine {
     fn open_bern_homepage(&mut self) -> Result<(), CommandError> {
         self.submit(Job::OpenBernHomepage)
     }
+    fn check_update(&mut self) -> Result<(), CommandError> {
+        self.submit(Job::CheckUpdate)
+    }
+    fn dismiss_update_modal(&mut self) -> Result<(), CommandError> {
+        self.submit(Job::DismissUpdateModal)
+    }
+    fn open_update_release(&mut self) -> Result<(), CommandError> {
+        self.submit(Job::OpenUpdateRelease)
+    }
+    fn open_github_repo(&mut self) -> Result<(), CommandError> {
+        self.submit(Job::OpenGithubRepo)
+    }
     fn set_speaker_lyrics(&mut self, shown: bool) -> Result<(), CommandError> {
         self.submit(Job::SetSpeakerLyrics(shown))
     }
@@ -545,6 +609,9 @@ impl enji::Commands for EnjiEngine {
     }
     fn open_artist(&mut self, id: i64) -> Result<(), CommandError> {
         self.submit(Job::OpenArtist(id))
+    }
+    fn open_user(&mut self, id: i64) -> Result<(), CommandError> {
+        self.submit(Job::OpenUser(id))
     }
     fn back(&mut self) -> Result<(), CommandError> {
         self.submit(Job::Back)
