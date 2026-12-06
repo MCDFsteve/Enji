@@ -4442,7 +4442,7 @@ pub fn settings_page(app: enji::Client, #[session] draft: MainDraft) -> impl Vie
                                         Text(content: tr! { "zh-Hans" => "外观与语言", "en" => "Appearance & Language" })
                                     }
                                 }
-                                if app.fonts_available {
+                                if app.fonts_available && !window.tv {
                                     Column(padding_x: 16) { Divider }
                                     NavLink(id: settings_fonts, route: SettingsRoute::Fonts) {
                                         Row(gap: 12, align: center) {
@@ -4524,7 +4524,11 @@ pub fn settings_page(app: enji::Client, #[session] draft: MainDraft) -> impl Vie
                             }
                         }
                         SettingsRoute::Appearance => { appearance_settings(app: app) }
-                        SettingsRoute::Fonts => { fonts_settings(app: app) }
+                        SettingsRoute::Fonts => {
+                            if !window.tv {
+                                fonts_settings(app: app)
+                            }
+                        }
                         SettingsRoute::MiniWindow => { mini_window_settings(app: app) }
                         SettingsRoute::Features => { optional_settings(app: app) }
                         SettingsRoute::Plugins => { plugins_settings(app: app) }
