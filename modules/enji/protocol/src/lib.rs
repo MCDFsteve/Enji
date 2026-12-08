@@ -312,6 +312,45 @@ pub mod enji {
         On,
     }
 
+    /// Five discrete lyric text sizes for the full-screen player.
+    #[value]
+    pub enum LyricSize {
+        #[label(tr! { "zh-Hans" => "极小", "en" => "XS" })]
+        ExtraSmall,
+        #[label(tr! { "zh-Hans" => "小", "en" => "S" })]
+        Small,
+        #[label(tr! { "zh-Hans" => "标准", "en" => "M" })]
+        Standard,
+        #[label(tr! { "zh-Hans" => "大", "en" => "L" })]
+        Large,
+        #[label(tr! { "zh-Hans" => "特大", "en" => "XL" })]
+        ExtraLarge,
+    }
+
+    /// Horizontal alignment of lyrics in the player.
+    #[value]
+    pub enum LyricAlign {
+        #[label(tr! { "zh-Hans" => "左对齐", "en" => "Left" })]
+        Leading,
+        #[label(tr! { "zh-Hans" => "居中", "en" => "Center" })]
+        Center,
+        #[label(tr! { "zh-Hans" => "右对齐", "en" => "Right" })]
+        Trailing,
+    }
+
+    /// Derived typography sizes and vertical padding for the active `LyricSize`.
+    #[value]
+    pub struct LyricMetrics {
+        pub desktop_current: i64,
+        pub desktop_other: i64,
+        pub desktop_tr_current: i64,
+        pub desktop_tr_other: i64,
+        pub compact_current: i64,
+        pub compact_other: i64,
+        pub compact_tr: i64,
+        pub padding_y: i64,
+    }
+
     #[value]
     pub struct Playlist {
         pub id: i64,
@@ -973,6 +1012,12 @@ pub mod enji {
         pub show_translation: bool,
         /// Readings above Japanese characters in lyrics.
         pub show_furigana: bool,
+        /// Full-screen player lyric size preset.
+        pub lyric_size: LyricSize,
+        /// Full-screen player lyric horizontal alignment.
+        pub lyric_align: LyricAlign,
+        /// Derived font sizes and row padding for `lyric_size`.
+        pub lyric_metrics: LyricMetrics,
         /// The playing song's cover, blurred, behind the whole window.
         pub backdrop: bool,
         /// Low performance mode: `Auto` follows `window.low_ram`, `Off`/`On` override it.
@@ -1245,6 +1290,9 @@ pub mod enji {
         fn page_changed(&mut self, library: bool) -> Result<(), CommandError>;
         fn set_show_translation(&mut self, shown: bool) -> Result<(), CommandError>;
         fn set_show_furigana(&mut self, shown: bool) -> Result<(), CommandError>;
+        fn set_lyric_size(&mut self, size: LyricSize) -> Result<(), CommandError>;
+        fn step_lyric_size(&mut self, larger: bool) -> Result<(), CommandError>;
+        fn set_lyric_align(&mut self, align: LyricAlign) -> Result<(), CommandError>;
         fn set_backdrop(&mut self, shown: bool) -> Result<(), CommandError>;
         fn set_low_power(&mut self, enabled: bool) -> Result<(), CommandError>;
         fn set_show_format(&mut self, shown: bool) -> Result<(), CommandError>;

@@ -6,7 +6,8 @@
 
 use bern::prelude::*;
 use enji_protocol::enji::{
-    self, DesktopLyricValue, Detail, Login, LowPowerMode, Panel, PlayMode, Source,
+    self, DesktopLyricValue, Detail, Login, LowPowerMode, LyricAlign, LyricLine, LyricSize, Panel,
+    PlayMode, Source,
 };
 
 /// What a phone's own tab shows: its overview, or one of the lists it
@@ -50,6 +51,8 @@ pub struct MainDraft {
     /// presentation bindings must not be shared.
     pub bar_queue_open: bool,
     pub now_queue_open: bool,
+    /// The lyric size and alignment popover in the full-screen player.
+    pub lyric_display_open: bool,
     /// The lyric line the lyrics stand at.
     pub line: i64,
     /// The lyrics are being scrolled by hand.
@@ -2724,6 +2727,9 @@ pub fn side_now_playing(
                             }
                             Spacer
                             like_button(app: app)
+                            if app.panel_open && app.panel == Panel::Lyrics {
+                                lyric_display_button(app: app)
+                            }
                             player_plugin_button(app: app, song: song)
                             IconButton(id: side_close_now, icon: "chevron.down", font_size: 20, prominence: plain, label: tr! { "zh-Hans" => "收起", "en" => "Close" }) => draft.now.set(false)
                         }
@@ -2768,6 +2774,9 @@ pub fn phone_now_playing(
                     Row(padding_x: 16, padding_y: 4, align: center) {
                         IconButton(id: phone_close_now, icon: "chevron.down", font_size: 20, prominence: plain, label: tr! { "zh-Hans" => "收起", "en" => "Close" }) => draft.now.set(false)
                         Spacer
+                        if app.panel_open && app.panel == Panel::Lyrics {
+                            lyric_display_button(app: app)
+                        }
                         player_plugin_button(app: app, song: song)
                     }
                     if app.panel_open {
@@ -2898,8 +2907,10 @@ pub fn now_playing(
                     Shape(kind: rect, fill: surface.canvas, opacity: 0.4)
                 }
                 // Each part a layer of its own: a layer is as tall as the
-                // window, so the lyrics scroll within it.
-                Row(gap: if window.large { 56 } else { 48 }, padding_x: if window.large { 64 } else { 48 }, align: center) {
+                // window, so the lyrics scroll within it. On wide desktop
+                // screens the two-column stage caps at 1320pt and stays
+                // centered within the full-bleed backdrop.
+                Row(gap: if window.large { 72 } else { 48 }, padding_x: if window.large { 64 } else { 48 }, max_width: 1320, align: center) {
                     Column(gap: 18, width: if app.android { 340 } else { 400 }) {
                         // A spinner on the cover's place until a picture of it
                         // comes: the small cover, often loaded already for the
@@ -3013,6 +3024,9 @@ pub fn now_playing(
                 Column(gap: 0) {
                     Row(variant: close_now, padding_x: 24, padding_y: 18) {
                         Spacer
+                        if app.panel == Panel::Lyrics {
+                            lyric_display_button(app: app)
+                        }
                         player_plugin_button(app: app, song: song)
                         IconButton(id: close_now, icon: "chevron.down", font_size: 20, prominence: plain, label: tr! { "zh-Hans" => "收起", "en" => "Close" }) => draft.now.set(false)
                     }
@@ -3020,8 +3034,127 @@ pub fn now_playing(
                 }
                 Watch(value: app.scroll_tick) => draft.line.set(app.scroll_to)
                 Shortcut(key: "escape") => draft.now.set(false)
+                Shortcut(key: "cmd+=", enabled: app.panel == Panel::Lyrics) => app.step_lyric_size(true)
+                Shortcut(key: "cmd+-", enabled: app.panel == Panel::Lyrics) => app.step_lyric_size(false)
+                Shortcut(key: "cmd+0", enabled: app.panel == Panel::Lyrics) => app.set_lyric_size(LyricSize::Standard)
             }
         }
+    }
+}
+
+#[component]
+pub fn lyric_display_button(
+    app: enji::Client,
+    #[session] draft: MainDraft,
+) -> impl View {
+    ui! {
+        PopoverButton(
+            id: now_lyric_display,
+            presented: draft.lyric_display_open,
+            label: tr! { "zh-Hans" => "歌词显示", "en" => "Lyrics Display" },
+            icon: "textformat.size",
+            font_size: 18,
+            prominence: plain,
+        ) {
+            lyric_display_popover(app: app)
+        }
+    }
+}
+
+#[component]
+pub fn lyric_display_popover(app: enji::Client) -> impl View {
+    ui! {
+        Column(gap: 12, padding: 14, width: 276) {
+            Picker(
+                id: now_lyric_size,
+                label: tr! { "zh-Hans" => "歌词字号", "en" => "Lyric Size" },
+                label_hidden: true,
+                selected: app.lyric_size,
+                style: segmented,
+            ) => app.set_lyric_size(app.lyric_size)
+            Picker(
+                id: now_lyric_align,
+                label: tr! { "zh-Hans" => "歌词对齐", "en" => "Lyric Alignment" },
+                label_hidden: true,
+                selected: app.lyric_align,
+                style: segmented,
+            ) => app.set_lyric_align(app.lyric_align)
+        }
+    }
+}
+
+#[component]
+pub fn lyric_line_button(app: enji::Client, line: LyricLine) -> impl View {
+    ui! {
+        Button(id: lyric, label: line.text, variant: lyric) {
+            if window.watch || app.lyric_align == LyricAlign::Leading {
+                Column(
+                    gap: 4,
+                    padding_x: if window.watch { 8 } else { 14 },
+                    padding_y: if window.watch { 6 } else { app.lyric_metrics.padding_y },
+                    align: leading,
+                    blur: if app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram) { 0.0 } else { line.blur },
+                    animate: smooth,
+                ) {
+                    if app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram) {
+                        if line.current {
+                            Text(content: line.text, style: title2, font_size: if window.watch { 17 } else if window.compact { app.lyric_metrics.compact_current } else { app.lyric_metrics.desktop_current }, bold: true, align: leading, font_family: app.lyric_font)
+                        } else {
+                            Text(content: line.text, style: title2, font_size: if window.watch { 13 } else if window.compact { app.lyric_metrics.compact_other } else { app.lyric_metrics.desktop_other }, emphasis: secondary, align: leading, font_family: app.lyric_font)
+                        }
+                    } else {
+                        Text(content: line.text, ruby: if app.show_furigana { line.ruby } else { "" }, lit: if line.current { app.lyric_lit } else { -1.0 }, lit_path: line.word_path, lit_clock: app.lyric_clock, lit_since: app.lyric_since, style: title2, font_size: if window.watch && line.current { 17 } else if window.watch { 13 } else if line.current && window.compact { app.lyric_metrics.compact_current } else if line.current { app.lyric_metrics.desktop_current } else if window.compact { app.lyric_metrics.compact_other } else { app.lyric_metrics.desktop_other }, bold: line.current, align: leading, animate: smooth, font_family: app.lyric_font)
+                    }
+                    if line.translated && app.show_translation {
+                        Text(content: line.translation, font_size: if window.watch { 11 } else if window.compact { app.lyric_metrics.compact_tr } else if line.current { app.lyric_metrics.desktop_tr_current } else { app.lyric_metrics.desktop_tr_other }, emphasis: secondary, align: leading, animate: smooth, font_family: app.lyric_font)
+                    }
+                }
+            } else if app.lyric_align == LyricAlign::Center {
+                Column(
+                    gap: 4,
+                    padding_x: 14,
+                    padding_y: app.lyric_metrics.padding_y,
+                    align: center,
+                    blur: if app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram) { 0.0 } else { line.blur },
+                    animate: smooth,
+                ) {
+                    if app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram) {
+                        if line.current {
+                            Text(content: line.text, style: title2, font_size: if window.compact { app.lyric_metrics.compact_current } else { app.lyric_metrics.desktop_current }, bold: true, align: center, font_family: app.lyric_font)
+                        } else {
+                            Text(content: line.text, style: title2, font_size: if window.compact { app.lyric_metrics.compact_other } else { app.lyric_metrics.desktop_other }, emphasis: secondary, align: center, font_family: app.lyric_font)
+                        }
+                    } else {
+                        Text(content: line.text, ruby: if app.show_furigana { line.ruby } else { "" }, lit: if line.current { app.lyric_lit } else { -1.0 }, lit_path: line.word_path, lit_clock: app.lyric_clock, lit_since: app.lyric_since, style: title2, font_size: if line.current && window.compact { app.lyric_metrics.compact_current } else if line.current { app.lyric_metrics.desktop_current } else if window.compact { app.lyric_metrics.compact_other } else { app.lyric_metrics.desktop_other }, bold: line.current, align: center, animate: smooth, font_family: app.lyric_font)
+                    }
+                    if line.translated && app.show_translation {
+                        Text(content: line.translation, font_size: if window.compact { app.lyric_metrics.compact_tr } else if line.current { app.lyric_metrics.desktop_tr_current } else { app.lyric_metrics.desktop_tr_other }, emphasis: secondary, align: center, animate: smooth, font_family: app.lyric_font)
+                    }
+                }
+            } else {
+                Column(
+                    gap: 4,
+                    padding_x: 14,
+                    padding_y: app.lyric_metrics.padding_y,
+                    align: trailing,
+                    blur: if app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram) { 0.0 } else { line.blur },
+                    animate: smooth,
+                ) {
+                    if app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram) {
+                        if line.current {
+                            Text(content: line.text, style: title2, font_size: if window.compact { app.lyric_metrics.compact_current } else { app.lyric_metrics.desktop_current }, bold: true, align: trailing, font_family: app.lyric_font)
+                        } else {
+                            Text(content: line.text, style: title2, font_size: if window.compact { app.lyric_metrics.compact_other } else { app.lyric_metrics.desktop_other }, emphasis: secondary, align: trailing, font_family: app.lyric_font)
+                        }
+                    } else {
+                        Text(content: line.text, ruby: if app.show_furigana { line.ruby } else { "" }, lit: if line.current { app.lyric_lit } else { -1.0 }, lit_path: line.word_path, lit_clock: app.lyric_clock, lit_since: app.lyric_since, style: title2, font_size: if line.current && window.compact { app.lyric_metrics.compact_current } else if line.current { app.lyric_metrics.desktop_current } else if window.compact { app.lyric_metrics.compact_other } else { app.lyric_metrics.desktop_other }, bold: line.current, align: trailing, animate: smooth, font_family: app.lyric_font)
+                    }
+                    if line.translated && app.show_translation {
+                        Text(content: line.translation, font_size: if window.compact { app.lyric_metrics.compact_tr } else if line.current { app.lyric_metrics.desktop_tr_current } else { app.lyric_metrics.desktop_tr_other }, emphasis: secondary, align: trailing, animate: smooth, font_family: app.lyric_font)
+                    }
+                }
+            }
+        } => app.seek_line(line.key)
     }
 }
 
@@ -3034,29 +3167,37 @@ pub fn lyrics(app: enji::Client, #[session] draft: MainDraft) -> impl View {
     ui! {
         if app.has_lyrics {
             ScrollView(position: draft.line, anchor: 0.35, browsing: draft.browsing, indicators: hidden) {
-                Column(gap: 4, padding_x: if window.watch { 12 } else if window.compact { 10 } else { 0 }, padding_y: if window.watch { 16 } else if window.compact { 40 } else { 88 }) {
-                    ForEach(items: app.lyrics, key: key) |line| {
-                        Button(id: lyric, label: line.text, variant: lyric) {
-                            Column(gap: 4, padding_x: if window.watch { 8 } else { 14 }, padding_y: if window.watch { 6 } else { 10 }, blur: if app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram) { 0.0 } else { line.blur }, animate: smooth) {
-                                if app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram) {
-                                    if line.current {
-                                        Text(content: line.text, style: title2, font_size: if window.watch { 17 } else if window.compact { 26 } else { 32 }, bold: true, font_family: app.lyric_font)
-                                    } else {
-                                        Text(content: line.text, style: title2, font_size: if window.watch { 13 } else if window.compact { 21 } else { 26 }, emphasis: secondary, font_family: app.lyric_font)
-                                    }
-                                } else {
-                                    Text(content: line.text, ruby: if app.show_furigana { line.ruby } else { "" }, lit: if line.current { app.lyric_lit } else { -1.0 }, lit_path: line.word_path, lit_clock: app.lyric_clock, lit_since: app.lyric_since, style: title2, font_size: if window.watch && line.current { 17 } else if window.watch { 13 } else if line.current && window.compact { 26 } else if line.current { 32 } else if window.compact { 21 } else { 26 }, bold: line.current, animate: smooth, font_family: app.lyric_font)
-                                }
-                                if line.translated && app.show_translation {
-                                    Text(content: line.translation, font_size: if window.watch { 11 } else if window.compact { 15 } else if line.current { 18 } else { 16 }, emphasis: secondary, animate: smooth, font_family: app.lyric_font)
-                                }
-                            }
-                        } => app.seek_line(line.key)
+                if window.watch || app.lyric_align == LyricAlign::Leading {
+                    Column(gap: 4, align: leading, padding_x: if window.watch { 12 } else if window.compact { 10 } else { 0 }, padding_y: if window.watch { 16 } else if window.compact { 40 } else { 88 }) {
+                        Row(gap: 0) { Spacer }
+                        ForEach(items: app.lyrics, key: key) |line| {
+                            lyric_line_button(app: app, line: line)
+                        }
+                        // Room under the last lines, so they too can come up to
+                        // the sung line's place.
+                        Column(height: if window.watch { 96 } else { 460 }) {
+                            Spacer
+                        }
                     }
-                    // Room under the last lines, so they too can come up to
-                    // the sung line's place.
-                    Column(height: if window.watch { 96 } else { 460 }) {
-                        Spacer
+                } else if app.lyric_align == LyricAlign::Center {
+                    Column(gap: 4, align: center, padding_x: if window.compact { 10 } else { 0 }, padding_y: if window.compact { 40 } else { 88 }) {
+                        Row(gap: 0) { Spacer }
+                        ForEach(items: app.lyrics, key: key) |line| {
+                            lyric_line_button(app: app, line: line)
+                        }
+                        Column(height: 460) {
+                            Spacer
+                        }
+                    }
+                } else {
+                    Column(gap: 4, align: trailing, padding_x: if window.compact { 10 } else { 0 }, padding_y: if window.compact { 40 } else { 88 }) {
+                        Row(gap: 0) { Spacer }
+                        ForEach(items: app.lyrics, key: key) |line| {
+                            lyric_line_button(app: app, line: line)
+                        }
+                        Column(height: 460) {
+                            Spacer
+                        }
                     }
                 }
             }
@@ -3074,10 +3215,15 @@ pub fn lyrics(app: enji::Client, #[session] draft: MainDraft) -> impl View {
             // where it is.
             Column(gap: 0, padding_y: if window.watch { 24 } else { 88 }) {
                 Row(gap: 0) {
-                    Column(gap: 4, padding_x: 14, padding_y: 10) {
-                        Text(content: tr! { "zh-Hans" => "暂无歌词", "en" => "No Lyrics" }, style: title2, font_size: if window.watch { 16 } else { 32 }, bold: true)
+                    if !window.watch && app.lyric_align != LyricAlign::Leading {
+                        Spacer
                     }
-                    Spacer
+                    Column(gap: 4, padding_x: 14, padding_y: 10) {
+                        Text(content: tr! { "zh-Hans" => "暂无歌词", "en" => "No Lyrics" }, style: title2, font_size: if window.watch { 16 } else if window.compact { app.lyric_metrics.compact_current } else { app.lyric_metrics.desktop_current }, bold: true)
+                    }
+                    if window.watch || app.lyric_align != LyricAlign::Trailing {
+                        Spacer
+                    }
                 }
                 Spacer
             }
@@ -5118,6 +5264,34 @@ pub fn lyrics_settings(app: enji::Client) -> impl View {
                 Text(content: tr! { "zh-Hans" => "歌词", "en" => "Lyrics" }, style: large_title)
                 Stack(variant: card) {
                     Column(gap: 0) {
+                        if !window.tv && !window.watch {
+                            Row(gap: 12, padding_x: 16, padding_y: 10, align: center) {
+                                Column(width: 22, align: center) {
+                                    Stack(variant: quiet) {
+                                        Label(title: tr! { "zh-Hans" => "歌词字号", "en" => "Lyric Size" }, icon: "textformat.size", display: icon, font_size: 15)
+                                    }
+                                }
+                                Text(content: tr! { "zh-Hans" => "歌词字号", "en" => "Lyric Size" })
+                                Spacer
+                                if window.compact {
+                                    Picker(id: settings_lyric_size_compact, label: tr! { "zh-Hans" => "歌词字号", "en" => "Lyric Size" }, label_hidden: true, selected: app.lyric_size, style: menu) => app.set_lyric_size(app.lyric_size)
+                                } else {
+                                    Picker(id: settings_lyric_size, label: tr! { "zh-Hans" => "歌词字号", "en" => "Lyric Size" }, label_hidden: true, selected: app.lyric_size, style: segmented) => app.set_lyric_size(app.lyric_size)
+                                }
+                            }
+                            Column(padding_x: 16) { Divider }
+                            Row(gap: 12, padding_x: 16, padding_y: 10, align: center) {
+                                Column(width: 22, align: center) {
+                                    Stack(variant: quiet) {
+                                        Label(title: tr! { "zh-Hans" => "歌词对齐", "en" => "Lyric Alignment" }, icon: "textformat", display: icon, font_size: 15)
+                                    }
+                                }
+                                Text(content: tr! { "zh-Hans" => "歌词对齐", "en" => "Lyric Alignment" })
+                                Spacer
+                                Picker(id: settings_lyric_align, label: tr! { "zh-Hans" => "歌词对齐", "en" => "Lyric Alignment" }, label_hidden: true, selected: app.lyric_align, style: segmented) => app.set_lyric_align(app.lyric_align)
+                            }
+                            Column(padding_x: 16) { Divider }
+                        }
                         Row(gap: 12, padding_x: 16, padding_y: 10, align: center) {
                             Column(width: 22, align: center) {
                                 Stack(variant: quiet) {

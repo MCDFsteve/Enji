@@ -34,8 +34,8 @@ mod watch_audio;
 use bern::{media::MediaSource, CommandError};
 use enji_kit::{convert, plays};
 use enji_protocol::enji::{
-    self, Appearance, CloseAction, DesktopLyricEffect, Login, MiniWindowTheme, Panel, Playlist,
-    Quality, Song, SongOrder, Source, State, TopRange,
+    self, Appearance, CloseAction, DesktopLyricEffect, Login, LyricAlign, LyricSize,
+    MiniWindowTheme, Panel, Playlist, Quality, Song, SongOrder, Source, State, TopRange,
 };
 use net::Job;
 use std::sync::{
@@ -458,6 +458,15 @@ impl enji::Commands for EnjiEngine {
     }
     fn set_show_furigana(&mut self, shown: bool) -> Result<(), CommandError> {
         self.submit(Job::SetFurigana(shown))
+    }
+    fn set_lyric_size(&mut self, size: LyricSize) -> Result<(), CommandError> {
+        self.submit(Job::SetLyricSize(size))
+    }
+    fn step_lyric_size(&mut self, larger: bool) -> Result<(), CommandError> {
+        self.submit(Job::StepLyricSize(larger))
+    }
+    fn set_lyric_align(&mut self, align: LyricAlign) -> Result<(), CommandError> {
+        self.submit(Job::SetLyricAlign(align))
     }
     fn set_backdrop(&mut self, shown: bool) -> Result<(), CommandError> {
         self.submit(Job::SetBackdrop(shown))

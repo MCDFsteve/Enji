@@ -33,9 +33,9 @@ use bern::{media::MediaSource, wake::Waker};
 use enji_kit::{list, renumbered};
 use enji_protocol::enji::{
     Appearance, CloseAction, CustomFont, DesktopLyricEffect, Detail, Download, Folder, ListenYear,
-    Login, LowPowerMode, LyricLine, Medal, MiniQueueRow, MiniWindowTheme, Offer, Panel, PlayMode,
-    Played, Playlist, Plugin, Profile, Quality, Song, SongOrder, Source, State, TogetherUser,
-    TopRange, User,
+    Login, LowPowerMode, LyricAlign, LyricLine, LyricMetrics, LyricSize, Medal, MiniQueueRow,
+    MiniWindowTheme, Offer, Panel, PlayMode, Played, Playlist, Plugin, Profile, Quality, Song,
+    SongOrder, Source, State, TogetherUser, TopRange, User,
 };
 use ncm_api_rs::{ApiClient, ApiResponse, CryptoType, NcmError, Query, RequestOption, util::config::choose_user_agent};
 use rand::Rng;
@@ -123,6 +123,9 @@ pub enum Job {
     SetDefaultPlaylist(i64),
     PageChanged(bool),
     SetTranslation(bool),
+    SetLyricSize(LyricSize),
+    StepLyricSize(bool),
+    SetLyricAlign(LyricAlign),
     SetBackdrop(bool),
     SetLowPower(bool),
     SetShowFormat(bool),
@@ -523,6 +526,9 @@ fn state_from_settings(saved: &Value) -> State {
         },
         show_translation: saved["show_translation"].as_bool().unwrap_or(true),
         show_furigana: saved["show_furigana"].as_bool().unwrap_or(true),
+        lyric_size: parse_lyric_size(&pick("lyric_size")),
+        lyric_align: parse_lyric_align(&pick("lyric_align")),
+        lyric_metrics: lyric_metrics(&parse_lyric_size(&pick("lyric_size"))),
         backdrop: saved["backdrop"].as_bool().unwrap_or(true),
         low_power: match saved["low_power"].as_bool() {
             Some(true) => LowPowerMode::On,
@@ -692,6 +698,94 @@ fn sync_mini_derived(s: &mut State) {
     }
 }
 
+fn parse_lyric_size(raw: &str) -> LyricSize {
+    match raw {
+        "ExtraSmall" => LyricSize::ExtraSmall,
+        "Small" => LyricSize::Small,
+        "Large" => LyricSize::Large,
+        "ExtraLarge" => LyricSize::ExtraLarge,
+        _ => LyricSize::Standard,
+    }
+}
+
+fn parse_lyric_align(raw: &str) -> LyricAlign {
+    match raw {
+        "Center" => LyricAlign::Center,
+        "Trailing" => LyricAlign::Trailing,
+        _ => LyricAlign::Leading,
+    }
+}
+
+fn step_lyric_size(size: &LyricSize, larger: bool) -> LyricSize {
+    match (size, larger) {
+        (LyricSize::ExtraSmall, false) => LyricSize::ExtraSmall,
+        (LyricSize::ExtraSmall, true) => LyricSize::Small,
+        (LyricSize::Small, false) => LyricSize::ExtraSmall,
+        (LyricSize::Small, true) => LyricSize::Standard,
+        (LyricSize::Standard, false) => LyricSize::Small,
+        (LyricSize::Standard, true) => LyricSize::Large,
+        (LyricSize::Large, false) => LyricSize::Standard,
+        (LyricSize::Large, true) => LyricSize::ExtraLarge,
+        (LyricSize::ExtraLarge, false) => LyricSize::Large,
+        (LyricSize::ExtraLarge, true) => LyricSize::ExtraLarge,
+    }
+}
+
+fn lyric_metrics(size: &LyricSize) -> LyricMetrics {
+    match size {
+        LyricSize::ExtraSmall => LyricMetrics {
+            desktop_current: 25,
+            desktop_other: 20,
+            desktop_tr_current: 14,
+            desktop_tr_other: 13,
+            compact_current: 20,
+            compact_other: 16,
+            compact_tr: 12,
+            padding_y: 8,
+        },
+        LyricSize::Small => LyricMetrics {
+            desktop_current: 28,
+            desktop_other: 23,
+            desktop_tr_current: 16,
+            desktop_tr_other: 14,
+            compact_current: 23,
+            compact_other: 18,
+            compact_tr: 13,
+            padding_y: 9,
+        },
+        LyricSize::Standard => LyricMetrics {
+            desktop_current: 32,
+            desktop_other: 26,
+            desktop_tr_current: 18,
+            desktop_tr_other: 16,
+            compact_current: 26,
+            compact_other: 21,
+            compact_tr: 15,
+            padding_y: 10,
+        },
+        LyricSize::Large => LyricMetrics {
+            desktop_current: 37,
+            desktop_other: 30,
+            desktop_tr_current: 21,
+            desktop_tr_other: 18,
+            compact_current: 30,
+            compact_other: 24,
+            compact_tr: 17,
+            padding_y: 11,
+        },
+        LyricSize::ExtraLarge => LyricMetrics {
+            desktop_current: 43,
+            desktop_other: 35,
+            desktop_tr_current: 24,
+            desktop_tr_other: 21,
+            compact_current: 35,
+            compact_other: 28,
+            compact_tr: 20,
+            padding_y: 12,
+        },
+    }
+}
+
 /// The settings of `state` as they are kept.
 fn save_settings(state: &State) {
     store::save_settings(&settings_value(state));
@@ -709,6 +803,8 @@ fn settings_value(state: &State) -> Value {
     set("quality", json!(format!("{:?}", state.quality)));
     set("show_translation", json!(state.show_translation));
     set("show_furigana", json!(state.show_furigana));
+    set("lyric_size", json!(format!("{:?}", state.lyric_size)));
+    set("lyric_align", json!(format!("{:?}", state.lyric_align)));
     set("backdrop", json!(state.backdrop));
     set(
         "low_power",
@@ -1977,6 +2073,23 @@ impl Worker {
             }),
             Job::SetTranslation(shown) => self.shared.update(|s| {
                 s.show_translation = shown;
+                save_settings(s);
+            }),
+            Job::SetLyricSize(size) => self.shared.update(|s| {
+                s.lyric_metrics = lyric_metrics(&size);
+                s.lyric_size = size;
+                save_settings(s);
+            }),
+            Job::StepLyricSize(larger) => self.shared.update(|s| {
+                let next = step_lyric_size(&s.lyric_size, larger);
+                if next != s.lyric_size {
+                    s.lyric_metrics = lyric_metrics(&next);
+                    s.lyric_size = next;
+                    save_settings(s);
+                }
+            }),
+            Job::SetLyricAlign(align) => self.shared.update(|s| {
+                s.lyric_align = align;
                 save_settings(s);
             }),
             Job::SetBackdrop(shown) => self.shared.update(|s| {
@@ -7769,5 +7882,35 @@ mod font_settings_tests {
         assert_eq!(restored.lyric_font, "LXGW WenKai");
         assert_eq!(restored.track_font, "Noto Serif SC");
         assert_eq!(restored.custom_fonts, custom.custom_fonts);
+    }
+
+    #[test]
+    fn lyric_display_settings_round_trip_and_step_within_bounds() {
+        use super::{
+            lyric_metrics, settings_value, state_from_settings, step_lyric_size, LyricAlign,
+            LyricSize,
+        };
+        let defaults = state_from_settings(&json!({}));
+        assert_eq!(defaults.lyric_size, LyricSize::Standard);
+        assert_eq!(defaults.lyric_align, LyricAlign::Leading);
+        assert_eq!(defaults.lyric_metrics.desktop_current, 32);
+        assert_eq!(defaults.lyric_metrics.compact_current, 26);
+
+        assert_eq!(step_lyric_size(&LyricSize::ExtraSmall, false), LyricSize::ExtraSmall);
+        assert_eq!(step_lyric_size(&LyricSize::ExtraSmall, true), LyricSize::Small);
+        assert_eq!(step_lyric_size(&LyricSize::Standard, true), LyricSize::Large);
+        assert_eq!(step_lyric_size(&LyricSize::ExtraLarge, true), LyricSize::ExtraLarge);
+        assert_eq!(step_lyric_size(&LyricSize::ExtraLarge, false), LyricSize::Large);
+
+        let mut custom = defaults;
+        custom.lyric_size = LyricSize::Large;
+        custom.lyric_align = LyricAlign::Center;
+        custom.lyric_metrics = lyric_metrics(&custom.lyric_size);
+        let saved = settings_value(&custom);
+        let restored = state_from_settings(&saved);
+        assert_eq!(restored.lyric_size, LyricSize::Large);
+        assert_eq!(restored.lyric_align, LyricAlign::Center);
+        assert_eq!(restored.lyric_metrics.desktop_current, 37);
+        assert_eq!(restored.lyric_metrics.padding_y, 11);
     }
 }
