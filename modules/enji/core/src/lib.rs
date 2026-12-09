@@ -179,6 +179,9 @@ impl enji::Commands for EnjiEngine {
     fn close_playlist(&mut self) -> Result<(), CommandError> {
         self.submit(Job::Close)
     }
+    fn locate_current_in_playlist(&mut self) -> Result<(), CommandError> {
+        self.submit(Job::LocateCurrentInPlaylist)
+    }
     fn add_folder(&mut self, folder: MediaSource) -> Result<(), CommandError> {
         match bern::files::list(&folder.url) {
             Ok(_) => self.submit(Job::AddFolder(folder.url)),

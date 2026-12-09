@@ -1789,7 +1789,13 @@ pub fn user_top_songs_section(app: enji::Client) -> impl View {
 #[component]
 pub fn playlist_page(app: enji::Client, list: enji::Playlist, active: bool) -> impl View {
     ui! {
-        ScrollView(restore_key: if active { app.opened_scroll_key } else { "" }) {
+        ScrollView(
+            restore_key: if active { app.opened_scroll_key } else { "" },
+            scroll_to: app.opened_locate_index,
+            scroll_key: app.opened_locate_tick,
+            anchor: 0.35,
+            arrival: nudge,
+        ) {
             if window.watch {
                 Column(gap: 0, variant: watch_page) {
                     back_row(app: app)
@@ -1905,6 +1911,9 @@ pub fn playlist_actions(app: enji::Client, list: enji::Playlist) -> impl View {
             Button(id: shuffle_all, label: tr! { "zh-Hans" => "随机播放", "en" => "Shuffle" }, icon: "shuffle", shape: capsule, height: 36, enabled: !app.opened_loading) => app.shuffle(Source::Playlist)
             Picker(id: playlist_order, label: tr! { "zh-Hans" => "排序", "en" => "Sort By" }, label_hidden: true, selected: app.order, style: menu, shape: capsule, height: 36) => app.set_order(app.order)
             reverse_order_button(app: app)
+            if app.opened_has_current {
+                locate_current_button(app: app)
+            }
             if app.login == Login::In && app.opened_is_default {
                 Menu(id: playlist_more_default, label: tr! { "zh-Hans" => "更多", "en" => "More" }, icon: "ellipsis", style: icon, shape: capsule, height: 36) {
                     MenuItem(id: undo_default, label: tr! { "zh-Hans" => "不再直接打开这个歌单", "en" => "Stop Opening This Playlist First" }, icon: "house") => app.set_default_playlist(0)
@@ -1938,6 +1947,9 @@ pub fn phone_playlist_actions(app: enji::Client, list: enji::Playlist) -> impl V
                 Row(gap: 10, align: center) {
                     Picker(id: playlist_order, label: tr! { "zh-Hans" => "排序", "en" => "Sort By" }, label_hidden: true, selected: app.order, style: menu, shape: capsule, height: 36) => app.set_order(app.order)
                     reverse_order_button(app: app)
+                    if app.opened_has_current {
+                        locate_current_button(app: app)
+                    }
                     Spacer
                     if app.login == Login::In && app.opened_is_default {
                         Menu(id: playlist_more_default, label: tr! { "zh-Hans" => "更多", "en" => "More" }, icon: "ellipsis", style: icon, height: 36) {
@@ -1962,7 +1974,28 @@ pub fn watch_playlist_actions(app: enji::Client) -> impl View {
             Button(id: shuffle_all, label: tr! { "zh-Hans" => "随机播放", "en" => "Shuffle" }, icon: "shuffle", width: fill, enabled: !app.opened_loading) => app.shuffle(Source::Playlist)
             Picker(id: playlist_order, label: tr! { "zh-Hans" => "排序", "en" => "Sort By" }, label_hidden: true, selected: app.order, style: menu) => app.set_order(app.order)
             watch_reverse_order_button(app: app)
+            if app.opened_has_current {
+                watch_locate_current_button(app: app)
+            }
         }
+    }
+}
+
+#[component]
+pub fn locate_current_button(app: enji::Client) -> impl View {
+    ui! {
+        if app.opened_locating {
+            IconButton(id: locate_current_waiting, icon: "scope", height: 36, font_size: 15, prominence: prominent, enabled: false, label: tr! { "zh-Hans" => "正在定位当前播放", "en" => "Locating Playing Song" }) => app.locate_current_in_playlist()
+        } else {
+            IconButton(id: locate_current, icon: "scope", height: 36, font_size: 15, label: tr! { "zh-Hans" => "定位当前播放", "en" => "Locate Playing Song" }) => app.locate_current_in_playlist()
+        }
+    }
+}
+
+#[component]
+pub fn watch_locate_current_button(app: enji::Client) -> impl View {
+    ui! {
+        Button(id: watch_locate_current, label: tr! { "zh-Hans" => "定位当前播放", "en" => "Locate Playing" }, icon: "scope", width: fill, enabled: !app.opened_locating) => app.locate_current_in_playlist()
     }
 }
 

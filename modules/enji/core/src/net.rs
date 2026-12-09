@@ -41,7 +41,7 @@ use ncm_api_rs::{ApiClient, ApiResponse, CryptoType, NcmError, Query, RequestOpt
 use rand::Rng;
 use serde_json::{json, Value};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io::Read,
     path::PathBuf,
     sync::{
@@ -63,6 +63,7 @@ pub enum Job {
     /// Open a playlist shown as a card, its name and cover known.
     Show(Playlist),
     Close,
+    LocateCurrentInPlaylist,
     Play(Source, usize),
     Toggle,
     Next,
@@ -255,7 +256,7 @@ pub enum Job {
     /// The open playlist was restored from disk cache while `outline()` validates it.
     PlaylistCached { id: i64, generation: u64, entry: Box<playlist::CachedPlaylist> },
     /// Playlist metadata from `outline()`, shown before track details arrive.
-    PlaylistOutline { id: i64, generation: u64, info: Value, total: usize },
+    PlaylistOutline { id: i64, generation: u64, info: Value, total: usize, track_ids: HashSet<i64> },
     /// A batch of songs for the open playlist (first screen, stream chunk, or diff).
     PlaylistBatch(Box<PlaylistBatch>),
     /// Cached playlist matched `trackUpdateTime`; only metadata refreshed.
@@ -368,6 +369,10 @@ fn state_from_settings(saved: &Value) -> State {
         opened_owner_avatar: MediaSource::new(""),
         opened_meta: String::new(),
         opened_is_default: false,
+        opened_has_current: false,
+        opened_locate_index: 0,
+        opened_locate_tick: 0,
+        opened_locating: false,
         order: match pick("order").as_str() {
             "Plays" => SongOrder::Plays,
             "Name" => SongOrder::Name,
@@ -1167,6 +1172,12 @@ struct Worker {
     open_generation: u64,
     /// Playlist whose background load was interrupted before completion, reloaded if returned to.
     open_incomplete: Option<i64>,
+    /// All track ids reported by the open playlist's `outline()`, used while batches stream in.
+    opened_track_ids: HashSet<i64>,
+    /// Queued `(playlist_id, song_id)` locate request waiting for streaming batches or final sort.
+    pending_playlist_locate: Option<(i64, i64)>,
+    /// Last located `(playlist_id, song_id, row_index)` so repeated clicks cycle duplicate tracks.
+    last_playlist_locate: Option<(i64, i64, i64)>,
     /// Playlists whose cached tracks changed locally and must diff on next open.
     dirty_playlists: std::collections::HashSet<(i64, i64)>,
     /// Last observed `(available, status)` from `bern::web_ui`.
@@ -1551,6 +1562,9 @@ pub async fn run(
         open_task: None,
         open_generation: 0,
         open_incomplete: None,
+        opened_track_ids: HashSet::new(),
+        pending_playlist_locate: None,
+        last_playlist_locate: None,
         dirty_playlists: Default::default(),
         web_ui_observed,
         mini_opening_until: None,
@@ -1802,6 +1816,7 @@ impl Worker {
             Job::Close => {
                 self.cancel_open();
                 self.open_incomplete = None;
+                self.clear_opened_locate_state();
                 self.details.clear();
                 let overlay_active = self.details.overlay_active;
                 self.shared.update(|s| {
@@ -1814,6 +1829,8 @@ impl Worker {
                     s.opened_more = false;
                     s.opened_loaded = 0;
                     s.opened_total = 0;
+                    s.opened_has_current = false;
+                    s.opened_locating = false;
                     s.album = None;
                     s.album_scroll_key.clear();
                     s.artist = None;
@@ -1824,6 +1841,7 @@ impl Worker {
                     s.user_error.clear();
                 });
             }
+            Job::LocateCurrentInPlaylist => self.locate_current_in_playlist(true),
             Job::Play(source, index) => {
                 let list = self.list_of(&source);
                 if index < list.len() {
@@ -2039,18 +2057,26 @@ impl Worker {
                     }
                 });
             }
-            Job::SetOrder(order) => self.shared.update(|s| {
-                arrange(&mut s.opened_songs, &order, s.order_reversed);
-                arrange(&mut s.local, &order, s.order_reversed);
-                s.order = order;
-                save_settings(s);
-            }),
-            Job::SetOrderReversed(reversed) => self.shared.update(|s| {
-                arrange(&mut s.opened_songs, &s.order, reversed);
-                arrange(&mut s.local, &s.order, reversed);
-                s.order_reversed = reversed;
-                save_settings(s);
-            }),
+            Job::SetOrder(order) => {
+                self.last_playlist_locate = None;
+                self.shared.update(|s| {
+                    arrange(&mut s.opened_songs, &order, s.order_reversed);
+                    arrange(&mut s.local, &order, s.order_reversed);
+                    s.order = order;
+                    save_settings(s);
+                });
+                self.fulfill_pending_playlist_locate();
+            }
+            Job::SetOrderReversed(reversed) => {
+                self.last_playlist_locate = None;
+                self.shared.update(|s| {
+                    arrange(&mut s.opened_songs, &s.order, reversed);
+                    arrange(&mut s.local, &s.order, reversed);
+                    s.order_reversed = reversed;
+                    save_settings(s);
+                });
+                self.fulfill_pending_playlist_locate();
+            }
             Job::SetShowPlays(shown) => self.shared.update(|s| {
                 s.show_plays = shown;
                 save_settings(s);
@@ -2987,27 +3013,33 @@ impl Worker {
                 self.kept.lock().unwrap_or_else(|e| e.into_inner()).insert((self.uid, id), entry.clone());
                 let uid = self.uid;
                 let mut shown = false;
+                let track_ids = &self.opened_track_ids;
                 self.shared.update(|s| {
                     if s.opened.as_ref().is_some_and(|p| p.id == id) {
                         show_opened(s, id, &entry.info, entry.songs, uid);
+                        s.opened_has_current = opened_has_current_in(s, track_ids);
                         shown = true;
                     }
                 });
                 if shown {
                     let _ = self.jobs.send(Job::Opened(id));
+                    self.fulfill_pending_playlist_locate();
                 }
             }
-            Job::PlaylistOutline { id, generation, info, total } => {
+            Job::PlaylistOutline { id, generation, info, total, track_ids } => {
                 if generation != self.open_generation {
                     return;
                 }
+                self.opened_track_ids = track_ids;
                 let uid = self.uid;
+                let track_ids = &self.opened_track_ids;
                 self.shared.update(|s| {
                     if s.opened.as_ref().is_some_and(|p| p.id == id) {
                         show_opened_meta(s, id, &info, uid);
                         if s.opened_loading {
                             s.opened_total = total as i64;
                         }
+                        s.opened_has_current = opened_has_current_in(s, track_ids);
                     }
                 });
             }
@@ -3018,11 +3050,13 @@ impl Worker {
                 }
                 self.open_task = None;
                 self.open_incomplete = None;
+                self.opened_track_ids.clear();
                 if let Some(entry) = self.kept.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&(self.uid, id)) {
                     entry.changed = changed;
                     entry.info = info.clone();
                 }
                 let uid = self.uid;
+                let track_ids = &self.opened_track_ids;
                 self.shared.update(|s| {
                     if s.opened.as_ref().is_some_and(|p| p.id == id) {
                         show_opened_meta(s, id, &info, uid);
@@ -3030,8 +3064,10 @@ impl Worker {
                         s.opened_more = false;
                         s.opened_loaded = s.opened_songs.len() as i64;
                         s.opened_total = s.opened_songs.len() as i64;
+                        s.opened_has_current = opened_has_current_in(s, track_ids);
                     }
                 });
+                self.fulfill_pending_playlist_locate();
             }
             Job::PlaylistLoadEnded { id, generation } => {
                 if generation != self.open_generation {
@@ -3039,12 +3075,16 @@ impl Worker {
                 }
                 self.open_task = None;
                 self.open_incomplete = None;
+                self.opened_track_ids.clear();
+                let track_ids = &self.opened_track_ids;
                 self.shared.update(|s| {
                     if s.opened.as_ref().is_some_and(|p| p.id == id) {
                         s.opened_loading = false;
                         s.opened_more = false;
+                        s.opened_has_current = opened_has_current_in(s, track_ids);
                     }
                 });
+                self.fulfill_pending_playlist_locate();
             }
             Job::PlaylistFailed { id, generation, message } => {
                 if generation != self.open_generation {
@@ -3052,18 +3092,23 @@ impl Worker {
                 }
                 self.open_task = None;
                 self.open_incomplete = None;
+                self.opened_track_ids.clear();
+                let track_ids = &self.opened_track_ids;
                 self.shared.update(|s| {
                     if s.opened.as_ref().is_some_and(|p| p.id == id) {
                         s.opened_loading = false;
                         s.opened_more = false;
+                        s.opened_has_current = opened_has_current_in(s, track_ids);
                     }
                 });
+                self.fulfill_pending_playlist_locate();
                 self.shared.fail(format!("歌单加载失败：{message}"));
             }
             Job::SetNetease(on) => {
                 if !on {
                     self.cancel_open();
                     self.open_incomplete = None;
+                    self.clear_opened_locate_state();
                 }
                 self.shared.update(|s| {
                     s.netease = on;
@@ -3074,6 +3119,8 @@ impl Worker {
                         s.opened_more = false;
                         s.opened_loaded = 0;
                         s.opened_total = 0;
+                        s.opened_has_current = false;
+                        s.opened_locating = false;
                     }
                     save_settings(s);
                 });
@@ -3433,6 +3480,7 @@ impl Worker {
             downloads_changed(s);
             sung(s);
         });
+        self.sync_opened_current();
         self.shared.live(|live| {
             live.progress = 0.0;
             live.elapsed = "0:00".into();
@@ -3554,6 +3602,7 @@ impl Worker {
                         downloads_changed(s);
                         sung(s);
                     });
+                    self.sync_opened_current();
                     self.show_left(0.0, true);
                     self.publish_queue();
                     self.tell_lyrics();
@@ -4441,6 +4490,7 @@ impl Worker {
         let Some((kind, id)) = self.details.active_top() else {
             self.cancel_open();
             self.open_incomplete = None;
+            self.clear_opened_locate_state();
             return self.shared.update(|s| {
                 s.detail = Detail::Page;
                 s.overlay_detail = Detail::Page;
@@ -4451,6 +4501,8 @@ impl Worker {
                 s.opened_more = false;
                 s.opened_loaded = 0;
                 s.opened_total = 0;
+                s.opened_has_current = false;
+                s.opened_locating = false;
                 s.album = None;
                 s.album_scroll_key.clear();
                 s.artist = None;
@@ -4809,6 +4861,8 @@ impl Worker {
                             if !s.opened_more {
                                 s.opened_total = s.opened_songs.len() as i64;
                             }
+                            s.opened_has_current = s.current_id != 0
+                                && s.opened_songs.iter().any(|one| one.id == s.current_id);
                         }
                     });
                 }
@@ -4861,6 +4915,8 @@ impl Worker {
                             s.opened_more = false;
                             s.opened_loaded = 0;
                             s.opened_total = 0;
+                            s.opened_has_current = false;
+                            s.opened_locating = false;
                         }
                     });
                     shared.tell(format!("已删除歌单「{}」", list.name));
@@ -4913,15 +4969,102 @@ impl Worker {
         if let Some(task) = self.open_task.take() {
             task.abort();
         }
+        self.opened_track_ids.clear();
+        self.pending_playlist_locate = None;
+    }
+
+    fn clear_opened_locate_state(&mut self) {
+        self.opened_track_ids.clear();
+        self.pending_playlist_locate = None;
+        self.last_playlist_locate = None;
+    }
+
+    fn sync_opened_current(&mut self) {
+        let track_ids = &self.opened_track_ids;
+        let (opened_id, current_id) = self.shared.read(|s| (s.opened.as_ref().map(|p| p.id), s.current_id));
+        if self.pending_playlist_locate.is_some_and(|(pid, sid)| opened_id != Some(pid) || current_id != sid) {
+            self.pending_playlist_locate = None;
+        }
+        if self.last_playlist_locate.is_some_and(|(pid, sid, _)| opened_id != Some(pid) || current_id != sid) {
+            self.last_playlist_locate = None;
+        }
+        let locating = self.pending_playlist_locate.is_some();
+        self.shared.update(|s| {
+            s.opened_has_current = opened_has_current_in(s, track_ids);
+            s.opened_locating = locating;
+        });
+    }
+
+    fn locate_current_in_playlist(&mut self, advance: bool) {
+        let track_ids = &self.opened_track_ids;
+        let snapshot = self.shared.read(|s| {
+            let pid = s.opened.as_ref().map(|p| p.id)?;
+            if s.current_id == 0 {
+                return None;
+            }
+            let matches = playlist_match_indices(&s.opened_songs, s.current_id);
+            let loading_or_more = s.opened_loading || s.opened_more;
+            let needs_final_sort = playlist_needs_final_sort(s);
+            let in_outline = loading_or_more && track_ids.contains(&s.current_id);
+            Some((pid, s.current_id, matches, needs_final_sort, in_outline))
+        });
+        let Some((pid, song_id, matches, needs_final_sort, in_outline)) = snapshot else {
+            self.pending_playlist_locate = None;
+            self.shared.update(|s| s.opened_locating = false);
+            return;
+        };
+        if !needs_final_sort && !matches.is_empty() {
+            let prev = if advance {
+                self.last_playlist_locate
+                    .filter(|&(last_pid, last_sid, _)| last_pid == pid && last_sid == song_id)
+                    .map(|(_, _, idx)| idx)
+            } else {
+                None
+            };
+            let target = next_match_index(&matches, prev);
+            self.last_playlist_locate = Some((pid, song_id, target));
+            self.pending_playlist_locate = None;
+            self.shared.update(|s| {
+                s.opened_locate_index = target;
+                s.opened_locate_tick = s.opened_locate_tick.wrapping_add(1);
+                s.opened_locating = false;
+            });
+            return;
+        }
+        if in_outline {
+            self.pending_playlist_locate = Some((pid, song_id));
+            self.shared.update(|s| s.opened_locating = true);
+        } else {
+            self.pending_playlist_locate = None;
+            self.shared.update(|s| s.opened_locating = false);
+        }
+    }
+
+    fn fulfill_pending_playlist_locate(&mut self) {
+        let Some((pid, song_id)) = self.pending_playlist_locate else {
+            return;
+        };
+        let still_matches = self.shared.read(|s| {
+            s.opened.as_ref().is_some_and(|p| p.id == pid) && s.current_id == song_id
+        });
+        if !still_matches {
+            self.pending_playlist_locate = None;
+            self.shared.update(|s| s.opened_locating = false);
+            return;
+        }
+        self.locate_current_in_playlist(false);
     }
 
     fn cancel_open_for_leave(&mut self) {
         if self.open_task.is_some() {
             self.cancel_open();
             self.open_incomplete = self.shared.read(|s| s.opened.as_ref().map(|p| p.id));
+            let track_ids = &self.opened_track_ids;
             self.shared.update(|s| {
                 s.opened_loading = false;
                 s.opened_more = false;
+                s.opened_locating = false;
+                s.opened_has_current = opened_has_current_in(s, track_ids);
             });
         }
     }
@@ -4940,6 +5083,7 @@ impl Worker {
     /// streaming the remaining tracks concurrently in the background.
     fn open(&mut self, id: i64, known: Option<Playlist>) {
         self.cancel_open();
+        self.last_playlist_locate = None;
         let generation = self.open_generation;
         self.open_incomplete = Some(id);
         let client = enji_kit::client();
@@ -4970,8 +5114,11 @@ impl Worker {
             s.opened_more = false;
             s.opened_loaded = 0;
             s.opened_total = 0;
+            s.opened_has_current = false;
+            s.opened_locating = false;
             if let Some(before) = &before_mem {
                 show_opened(s, id, &before.info, before.songs.clone(), uid);
+                s.opened_has_current = opened_has_current_in(s, &HashSet::new());
             }
         });
         if before_mem.is_some() {
@@ -5004,8 +5151,9 @@ impl Worker {
 
             let changed = info["trackUpdateTime"].as_i64().unwrap_or(0);
             let tracks = playlist::parse_track_ids(&info);
+            let track_ids: HashSet<i64> = tracks.iter().map(|entry| entry.id).collect();
             let slim = playlist::slim_info(&info);
-            let _ = jobs.send(Job::PlaylistOutline { id, generation, info: slim.clone(), total: tracks.len() });
+            let _ = jobs.send(Job::PlaylistOutline { id, generation, info: slim.clone(), total: tracks.len(), track_ids });
 
             // Cache hit with matching `trackUpdateTime`: zero extra song_detail requests.
             if let Some(cached) = &before
@@ -5221,6 +5369,7 @@ impl Worker {
         if batch.finished {
             self.open_task = None;
             self.open_incomplete = None;
+            self.opened_track_ids.clear();
             if let Some(canonical) = batch.canonical {
                 let entry = playlist::CachedPlaylist {
                     changed: batch.changed,
@@ -5275,7 +5424,9 @@ impl Worker {
                 batch.total.max(s.opened_songs.len()) as i64
             };
             s.opened_more = !batch.finished;
+            s.opened_has_current = opened_has_current_in(s, &self.opened_track_ids);
         });
+        self.fulfill_pending_playlist_locate();
         if batch.first_screen {
             let _ = self.jobs.send(Job::Opened(batch.id));
         }
@@ -5474,6 +5625,7 @@ impl Worker {
             s.queue_at = self.at as i64;
             s.total = song.duration.clone();
         });
+        self.sync_opened_current();
         self.show_left(left.position, false);
         self.publish_queue();
         self.load_panel();
@@ -5580,6 +5732,7 @@ impl Worker {
             s.format.clear();
             sung(s);
         });
+        self.sync_opened_current();
         self.shared.live(|live| {
             live.progress = 0.0;
             live.elapsed = "0:00".into();
@@ -7186,6 +7339,37 @@ fn show_opened(s: &mut State, id: i64, info: &Value, mut songs: Vec<Song>, uid: 
     s.opened_total = len;
 }
 
+/// Whether the currently playing song belongs to the open playlist (already
+/// loaded into `opened_songs`, or present in its outline while streaming).
+fn opened_has_current_in(s: &State, track_ids: &HashSet<i64>) -> bool {
+    if s.current_id == 0 || s.opened.is_none() {
+        return false;
+    }
+    s.opened_songs.iter().any(|song| song.id == s.current_id)
+        || ((s.opened_loading || s.opened_more) && track_ids.contains(&s.current_id))
+}
+
+/// While streaming tracks in `Name` or `Artist` order, rows are re-sorted once
+/// all batches arrive; defer jumping until that final arrangement finishes.
+fn playlist_needs_final_sort(s: &State) -> bool {
+    s.opened_more && matches!(s.order, SongOrder::Name | SongOrder::Artist)
+}
+
+/// Current row indices of every occurrence of `song_id` in `songs`.
+fn playlist_match_indices(songs: &[Song], song_id: i64) -> Vec<i64> {
+    songs.iter().filter(|song| song.id == song_id).map(|song| song.index).collect()
+}
+
+/// Pick the next matching row index after `previous`, wrapping to the first.
+fn next_match_index(matches: &[i64], previous: Option<i64>) -> i64 {
+    if let Some(prev) = previous
+        && let Some(&next) = matches.iter().find(|&&idx| idx > prev)
+    {
+        return next;
+    }
+    matches[0]
+}
+
 /// Publish the successful file before a library scan can finish.
 fn downloaded_copy(song: &mut Song, id: i64, url: &str) {
     if song.id == id && song.file.is_empty() {
@@ -7388,7 +7572,7 @@ mod tests {
     use bern::media::MediaSource;
     use enji_protocol::enji::Song;
 
-    fn song(place: i64, name: &str, artists: &str, plays: i64, added: i64) -> Song {
+    pub(super) fn song(place: i64, name: &str, artists: &str, plays: i64, added: i64) -> Song {
         Song {
             id: place + 1,
             index: place,
@@ -7882,6 +8066,61 @@ mod font_settings_tests {
         assert_eq!(restored.lyric_font, "LXGW WenKai");
         assert_eq!(restored.track_font, "Noto Serif SC");
         assert_eq!(restored.custom_fonts, custom.custom_fonts);
+    }
+
+    #[test]
+    fn playlist_locate_helpers_cover_streaming_duplicates_and_sorting() {
+        use super::{
+            HashSet, MediaSource, Playlist, SongOrder, next_match_index, opened_has_current_in,
+            playlist_match_indices, playlist_needs_final_sort, tests::song,
+        };
+        let mut state = super::state_from_settings(&json!({}));
+        let empty = HashSet::new();
+        assert!(!opened_has_current_in(&state, &empty));
+
+        state.opened = Some(Playlist {
+            id: 100,
+            name: "Liked".into(),
+            cover: MediaSource::new(""),
+            detail: String::new(),
+            owned: true,
+            liked: true,
+        });
+        state.current_id = 42;
+        state.opened_loading = true;
+        let outline: HashSet<i64> = [10, 42, 99].into_iter().collect();
+        assert!(opened_has_current_in(&state, &outline), "outline hits before first screen arrives");
+
+        state.opened_loading = false;
+        state.opened_more = true;
+        assert!(opened_has_current_in(&state, &outline), "outline hits while remaining batches stream");
+        state.order = SongOrder::Default;
+        assert!(!playlist_needs_final_sort(&state));
+        state.order = SongOrder::Name;
+        assert!(playlist_needs_final_sort(&state), "name order waits until final arrange");
+        state.order = SongOrder::Artist;
+        assert!(playlist_needs_final_sort(&state), "artist order waits until final arrange");
+
+        state.opened_more = false;
+        assert!(!opened_has_current_in(&state, &outline), "finished load relies on opened_songs");
+
+        let mut dup_a = song(0, "a", "x", 0, 0);
+        dup_a.id = 42;
+        dup_a.index = 2;
+        let mut other = song(1, "b", "y", 0, 0);
+        other.id = 99;
+        other.index = 5;
+        let mut dup_b = song(2, "a", "x", 0, 0);
+        dup_b.id = 42;
+        dup_b.index = 9;
+        state.opened_songs = vec![dup_a, other, dup_b];
+        assert!(opened_has_current_in(&state, &empty));
+
+        let matches = playlist_match_indices(&state.opened_songs, 42);
+        assert_eq!(matches, vec![2, 9]);
+        assert_eq!(next_match_index(&matches, None), 2);
+        assert_eq!(next_match_index(&matches, Some(2)), 9);
+        assert_eq!(next_match_index(&matches, Some(9)), 2, "wraps back to the first match");
     }
 
     #[test]

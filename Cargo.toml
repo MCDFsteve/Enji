@@ -36,8 +36,8 @@ opt-level = 3
 
 [workspace.dependencies]
 # Framework and build tool use the same immutable source commit.
-bern = { git = "https://github.com/AimesSoft/Bern.git", rev = "18a5e83ea3c0073cf568d71e0ace837bc0e96af2" }
-bern-script = { git = "https://github.com/AimesSoft/Bern.git", rev = "18a5e83ea3c0073cf568d71e0ace837bc0e96af2" }
+bern = { git = "https://github.com/AimesSoft/Bern.git", rev = "31ccb76903213793bd1b0ff85e69d062955027d5" }
+bern-script = { git = "https://github.com/AimesSoft/Bern.git", rev = "31ccb76903213793bd1b0ff85e69d062955027d5" }
 enji-protocol = { path = "modules/enji/protocol" }
 enji-kit = { path = "modules/enji/kit" }
 enji-ui = { path = "modules/enji/ui" }

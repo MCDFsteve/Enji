@@ -739,6 +739,14 @@ pub mod enji {
         pub opened_owned: bool,
         /// The open playlist is the one the account's page opens into.
         pub opened_is_default: bool,
+        /// The playing song appears in the open playlist (already loaded or in its track list).
+        pub opened_has_current: bool,
+        /// Row index of the playing song to scroll to in the open playlist.
+        pub opened_locate_index: i64,
+        /// Incremented on each locate request to drive `ScrollView(scroll_key:)`.
+        pub opened_locate_tick: i64,
+        /// A locate request is waiting for background playlist batches or final sorting.
+        pub opened_locating: bool,
         /// How the songs of a playlist and of the local folders are ordered.
         pub order: SongOrder,
         /// The chosen song order is reversed.
@@ -1166,6 +1174,9 @@ pub mod enji {
         fn show_playlist(&mut self, list: Playlist) -> Result<(), CommandError>;
         /// Close everything opened over the page.
         fn close_playlist(&mut self) -> Result<(), CommandError>;
+        /// Scroll the open playlist to the currently playing song (or queue the
+        /// jump until its batch arrives).
+        fn locate_current_in_playlist(&mut self) -> Result<(), CommandError>;
         fn open_album(&mut self, id: i64) -> Result<(), CommandError>;
         fn open_artist(&mut self, id: i64) -> Result<(), CommandError>;
         fn open_user(&mut self, id: i64) -> Result<(), CommandError>;
