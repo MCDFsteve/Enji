@@ -243,6 +243,10 @@ The iPhone 17 simulator (iOS 26.5) has been checked for the furigana toggle, per
 - Follow NetEase Cloud Music's terms of service and the laws where you live; you are responsible for how you use this project.
 - If you hold rights and believe this project infringes them, open an issue and it will be handled promptly.
 
+## Community
+
+Feel free to join QQ group **961207150** (AimesSoft交流群) for discussion.
+
 ## License and thanks
 
 [MIT](LICENSE).
