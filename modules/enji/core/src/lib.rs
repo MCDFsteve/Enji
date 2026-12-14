@@ -34,7 +34,7 @@ mod watch_audio;
 use bern::{media::MediaSource, CommandError};
 use enji_kit::{convert, plays};
 use enji_protocol::enji::{
-    self, Appearance, CloseAction, DesktopLyricEffect, Login, LyricAlign, LyricSize,
+    self, Appearance, CloseAction, CopyKind, DesktopLyricEffect, Login, LyricAlign, LyricSize,
     MiniWindowTheme, Panel, Playlist, Quality, Song, SongOrder, Source, State, TopRange,
 };
 use net::Job;
@@ -655,6 +655,9 @@ impl enji::Commands for EnjiEngine {
     }
     fn copy_web_ui_url(&mut self, url: String) -> Result<(), CommandError> {
         self.submit(Job::CopyWebUiUrl(url))
+    }
+    fn copy_text(&mut self, kind: CopyKind, text: String) -> Result<(), CommandError> {
+        self.submit(Job::CopyText(kind, text))
     }
     fn toggle_like(&mut self) -> Result<(), CommandError> {
         self.submit(Job::ToggleLike)

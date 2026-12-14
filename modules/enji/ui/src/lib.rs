@@ -6,8 +6,8 @@
 
 use bern::prelude::*;
 use enji_protocol::enji::{
-    self, DesktopLyricValue, Detail, Login, LowPowerMode, LyricAlign, LyricLine, LyricSize, Panel,
-    PlayMode, Source,
+    self, CopyKind, DesktopLyricValue, Detail, Login, LowPowerMode, LyricAlign, LyricLine,
+    LyricSize, Panel, PlayMode, Source,
 };
 
 /// What a phone's own tab shows: its overview, or one of the lists it
@@ -903,6 +903,8 @@ pub fn history_row(app: enji::Client, played: enji::Played) -> impl View {
                     MenuItem(id: played_add, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus", enabled: played.song.id > 0 && app.login == Login::In) => app.choose_playlist(Source::History, played.key)
                     MenuItem(id: played_artist, label: tr! { "zh-Hans" => "查看歌手", "en" => "Go to Artist" }, icon: "person.crop.circle", enabled: played.song.artist_id > 0) => app.open_artist(played.song.artist_id)
                     MenuItem(id: played_album, label: tr! { "zh-Hans" => "查看专辑", "en" => "Go to Album" }, icon: "square.grid.2x2", enabled: played.song.album_id > 0) => app.open_album(played.song.album_id)
+                    MenuItem(id: played_copy_name, label: tr! { "zh-Hans" => "复制歌曲名", "en" => "Copy Song Name" }, icon: "square.on.square", enabled: played.song.name != "") => app.copy_text(CopyKind::SongName, played.song.name)
+                    MenuItem(id: played_copy_artist, label: tr! { "zh-Hans" => "复制歌手名", "en" => "Copy Artist Name" }, icon: "square.on.square", enabled: played.song.artists != "") => app.copy_text(CopyKind::ArtistName, played.song.artists)
                     MenuItem(id: played_plugins, label: tr! { "zh-Hans" => "插件操作…", "en" => "Plugin Actions…" }, icon: "puzzlepiece.extension") => app.open_plugin_actions(played.song, false)
                     Divider
                     MenuItem(id: played_remove, label: tr! { "zh-Hans" => "从播放记录中删除", "en" => "Remove from History" }, icon: "trash", role: destructive) => app.remove_history(played.key)
@@ -917,6 +919,8 @@ pub fn history_row(app: enji::Client, played: enji::Played) -> impl View {
                     MenuItem(id: history_add, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus", enabled: played.song.id > 0 && app.login == Login::In) => app.choose_playlist(Source::History, played.key)
                     MenuItem(id: history_artist, label: tr! { "zh-Hans" => "查看歌手", "en" => "Go to Artist" }, icon: "person.crop.circle", enabled: played.song.artist_id > 0) => app.open_artist(played.song.artist_id)
                     MenuItem(id: history_album, label: tr! { "zh-Hans" => "查看专辑", "en" => "Go to Album" }, icon: "square.grid.2x2", enabled: played.song.album_id > 0) => app.open_album(played.song.album_id)
+                    MenuItem(id: history_copy_name, label: tr! { "zh-Hans" => "复制歌曲名", "en" => "Copy Song Name" }, icon: "square.on.square", enabled: played.song.name != "") => app.copy_text(CopyKind::SongName, played.song.name)
+                    MenuItem(id: history_copy_artist, label: tr! { "zh-Hans" => "复制歌手名", "en" => "Copy Artist Name" }, icon: "square.on.square", enabled: played.song.artists != "") => app.copy_text(CopyKind::ArtistName, played.song.artists)
                     Divider
                     MenuItem(id: history_remove, label: tr! { "zh-Hans" => "从播放记录中删除", "en" => "Remove from History" }, icon: "trash", role: destructive) => app.remove_history(played.key)
                 }
@@ -1216,12 +1220,18 @@ pub fn account_top(app: enji::Client) -> impl View {
                             Button(id: top_song_with_plugins, label: song.name, variant: row) {
                                 top_song_line(app: app, song: song)
                                 ContextMenu {
+                                    MenuItem(id: top_song_copy_name_p, label: tr! { "zh-Hans" => "复制歌曲名", "en" => "Copy Song Name" }, icon: "square.on.square", enabled: song.name != "") => app.copy_text(CopyKind::SongName, song.name)
+                                    MenuItem(id: top_song_copy_artist_p, label: tr! { "zh-Hans" => "复制歌手名", "en" => "Copy Artist Name" }, icon: "square.on.square", enabled: song.artists != "") => app.copy_text(CopyKind::ArtistName, song.artists)
                                     MenuItem(id: top_song_plugins, label: tr! { "zh-Hans" => "插件操作…", "en" => "Plugin Actions…" }, icon: "puzzlepiece.extension") => app.open_plugin_actions(song, false)
                                 }
                             } => app.play(Source::Top, song.index)
                         } else {
                             Button(id: top_song, label: song.name, variant: row) {
                                 top_song_line(app: app, song: song)
+                                ContextMenu {
+                                    MenuItem(id: top_song_copy_name, label: tr! { "zh-Hans" => "复制歌曲名", "en" => "Copy Song Name" }, icon: "square.on.square", enabled: song.name != "") => app.copy_text(CopyKind::SongName, song.name)
+                                    MenuItem(id: top_song_copy_artist, label: tr! { "zh-Hans" => "复制歌手名", "en" => "Copy Artist Name" }, icon: "square.on.square", enabled: song.artists != "") => app.copy_text(CopyKind::ArtistName, song.artists)
+                                }
                             } => app.play(Source::Top, song.index)
                         }
                     }
@@ -1889,12 +1899,18 @@ pub fn user_top_songs_section(app: enji::Client) -> impl View {
                             Button(id: user_top_song_with_plugins, label: song.name, variant: row) {
                                 top_song_line(app: app, song: song)
                                 ContextMenu {
+                                    MenuItem(id: user_top_song_copy_name_p, label: tr! { "zh-Hans" => "复制歌曲名", "en" => "Copy Song Name" }, icon: "square.on.square", enabled: song.name != "") => app.copy_text(CopyKind::SongName, song.name)
+                                    MenuItem(id: user_top_song_copy_artist_p, label: tr! { "zh-Hans" => "复制歌手名", "en" => "Copy Artist Name" }, icon: "square.on.square", enabled: song.artists != "") => app.copy_text(CopyKind::ArtistName, song.artists)
                                     MenuItem(id: user_top_song_plugins, label: tr! { "zh-Hans" => "插件操作…", "en" => "Plugin Actions…" }, icon: "puzzlepiece.extension") => app.open_plugin_actions(song, false)
                                 }
                             } => app.play(Source::UserTop, song.index)
                         } else {
                             Button(id: user_top_song, label: song.name, variant: row) {
                                 top_song_line(app: app, song: song)
+                                ContextMenu {
+                                    MenuItem(id: user_top_song_copy_name, label: tr! { "zh-Hans" => "复制歌曲名", "en" => "Copy Song Name" }, icon: "square.on.square", enabled: song.name != "") => app.copy_text(CopyKind::SongName, song.name)
+                                    MenuItem(id: user_top_song_copy_artist, label: tr! { "zh-Hans" => "复制歌手名", "en" => "Copy Artist Name" }, icon: "square.on.square", enabled: song.artists != "") => app.copy_text(CopyKind::ArtistName, song.artists)
+                                }
                             } => app.play(Source::UserTop, song.index)
                         }
                     }
@@ -2300,6 +2316,8 @@ pub fn song_row(
                     MenuItem(id: own_dl_song_add, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus", enabled: song.id > 0 && app.login == Login::In) => app.choose_playlist(source, song.index)
                     MenuItem(id: own_dl_song_artist, label: tr! { "zh-Hans" => "查看歌手", "en" => "Go to Artist" }, icon: "person.crop.circle", enabled: song.artist_id > 0) => app.open_artist(song.artist_id)
                     MenuItem(id: own_dl_song_album, label: tr! { "zh-Hans" => "查看专辑", "en" => "Go to Album" }, icon: "square.grid.2x2", enabled: song.album_id > 0) => app.open_album(song.album_id)
+                    MenuItem(id: own_dl_song_copy_name, label: tr! { "zh-Hans" => "复制歌曲名", "en" => "Copy Song Name" }, icon: "square.on.square", enabled: song.name != "") => app.copy_text(CopyKind::SongName, song.name)
+                    MenuItem(id: own_dl_song_copy_artist, label: tr! { "zh-Hans" => "复制歌手名", "en" => "Copy Artist Name" }, icon: "square.on.square", enabled: song.artists != "") => app.copy_text(CopyKind::ArtistName, song.artists)
                     Divider
                     MenuItem(id: own_dl_song_delete, label: tr! { "zh-Hans" => "删除本地文件", "en" => "Delete Local File" }, icon: "trash", role: destructive) => app.ask_delete_download(song.file, song.name)
                     MenuItem(id: own_dl_song_remove, label: tr! { "zh-Hans" => "从歌单中删除", "en" => "Remove from Playlist" }, icon: "trash", role: destructive) => app.remove_from_playlist(song.index)
@@ -2315,6 +2333,8 @@ pub fn song_row(
                     MenuItem(id: own_song_artist, label: tr! { "zh-Hans" => "查看歌手", "en" => "Go to Artist" }, icon: "person.crop.circle", enabled: song.artist_id > 0) => app.open_artist(song.artist_id)
                     MenuItem(id: own_song_album, label: tr! { "zh-Hans" => "查看专辑", "en" => "Go to Album" }, icon: "square.grid.2x2", enabled: song.album_id > 0) => app.open_album(song.album_id)
                     MenuItem(id: own_song_download, label: tr! { "zh-Hans" => "下载", "en" => "Download" }, icon: "arrow.down.circle", enabled: song.id > 0 && !song.unavailable) => app.download(source, song.index)
+                    MenuItem(id: own_song_copy_name, label: tr! { "zh-Hans" => "复制歌曲名", "en" => "Copy Song Name" }, icon: "square.on.square", enabled: song.name != "") => app.copy_text(CopyKind::SongName, song.name)
+                    MenuItem(id: own_song_copy_artist, label: tr! { "zh-Hans" => "复制歌手名", "en" => "Copy Artist Name" }, icon: "square.on.square", enabled: song.artists != "") => app.copy_text(CopyKind::ArtistName, song.artists)
                     Divider
                     MenuItem(id: song_remove, label: tr! { "zh-Hans" => "从歌单中删除", "en" => "Remove from Playlist" }, icon: "trash", role: destructive) => app.remove_from_playlist(song.index)
                 }
@@ -2328,6 +2348,8 @@ pub fn song_row(
                     MenuItem(id: dl_song_add, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus", enabled: song.id > 0 && app.login == Login::In) => app.choose_playlist(source, song.index)
                     MenuItem(id: dl_song_artist, label: tr! { "zh-Hans" => "查看歌手", "en" => "Go to Artist" }, icon: "person.crop.circle", enabled: song.artist_id > 0) => app.open_artist(song.artist_id)
                     MenuItem(id: dl_song_album, label: tr! { "zh-Hans" => "查看专辑", "en" => "Go to Album" }, icon: "square.grid.2x2", enabled: song.album_id > 0) => app.open_album(song.album_id)
+                    MenuItem(id: dl_song_copy_name, label: tr! { "zh-Hans" => "复制歌曲名", "en" => "Copy Song Name" }, icon: "square.on.square", enabled: song.name != "") => app.copy_text(CopyKind::SongName, song.name)
+                    MenuItem(id: dl_song_copy_artist, label: tr! { "zh-Hans" => "复制歌手名", "en" => "Copy Artist Name" }, icon: "square.on.square", enabled: song.artists != "") => app.copy_text(CopyKind::ArtistName, song.artists)
                     Divider
                     MenuItem(id: dl_song_match, label: tr! { "zh-Hans" => "匹配网易云歌曲…", "en" => "Match on NetEase…" }, icon: "link") => app.begin_matching(source, song.index)
                     MenuItem(id: dl_song_delete, label: tr! { "zh-Hans" => "删除本地文件", "en" => "Delete Local File" }, icon: "trash", role: destructive) => app.ask_delete_download(song.file, song.name)
@@ -2342,6 +2364,8 @@ pub fn song_row(
                     MenuItem(id: file_song_add, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus", enabled: song.id > 0 && app.login == Login::In) => app.choose_playlist(source, song.index)
                     MenuItem(id: file_song_artist, label: tr! { "zh-Hans" => "查看歌手", "en" => "Go to Artist" }, icon: "person.crop.circle", enabled: song.artist_id > 0) => app.open_artist(song.artist_id)
                     MenuItem(id: file_song_album, label: tr! { "zh-Hans" => "查看专辑", "en" => "Go to Album" }, icon: "square.grid.2x2", enabled: song.album_id > 0) => app.open_album(song.album_id)
+                    MenuItem(id: file_song_copy_name, label: tr! { "zh-Hans" => "复制歌曲名", "en" => "Copy Song Name" }, icon: "square.on.square", enabled: song.name != "") => app.copy_text(CopyKind::SongName, song.name)
+                    MenuItem(id: file_song_copy_artist, label: tr! { "zh-Hans" => "复制歌手名", "en" => "Copy Artist Name" }, icon: "square.on.square", enabled: song.artists != "") => app.copy_text(CopyKind::ArtistName, song.artists)
                     Divider
                     MenuItem(id: file_song_match, label: tr! { "zh-Hans" => "匹配网易云歌曲…", "en" => "Match on NetEase…" }, icon: "link") => app.begin_matching(source, song.index)
                 }
@@ -2352,6 +2376,8 @@ pub fn song_row(
                 ContextMenu {
                     MenuItem(id: plain_dl_song_next, label: tr! { "zh-Hans" => "下一首播放", "en" => "Play Next" }, icon: "forward.fill") => app.play_next(source, song.index)
                     MenuItem(id: plain_dl_song_queue, label: tr! { "zh-Hans" => "加入播放队列", "en" => "Add to Queue" }, icon: "list.bullet") => app.add_to_queue(source, song.index)
+                    MenuItem(id: plain_dl_song_copy_name, label: tr! { "zh-Hans" => "复制歌曲名", "en" => "Copy Song Name" }, icon: "square.on.square", enabled: song.name != "") => app.copy_text(CopyKind::SongName, song.name)
+                    MenuItem(id: plain_dl_song_copy_artist, label: tr! { "zh-Hans" => "复制歌手名", "en" => "Copy Artist Name" }, icon: "square.on.square", enabled: song.artists != "") => app.copy_text(CopyKind::ArtistName, song.artists)
                     Divider
                     MenuItem(id: plain_dl_song_delete, label: tr! { "zh-Hans" => "删除本地文件", "en" => "Delete Local File" }, icon: "trash", role: destructive) => app.ask_delete_download(song.file, song.name)
                 }
@@ -2362,6 +2388,8 @@ pub fn song_row(
                 ContextMenu {
                     MenuItem(id: plain_song_next, label: tr! { "zh-Hans" => "下一首播放", "en" => "Play Next" }, icon: "forward.fill") => app.play_next(source, song.index)
                     MenuItem(id: plain_song_queue, label: tr! { "zh-Hans" => "加入播放队列", "en" => "Add to Queue" }, icon: "list.bullet") => app.add_to_queue(source, song.index)
+                    MenuItem(id: plain_song_copy_name, label: tr! { "zh-Hans" => "复制歌曲名", "en" => "Copy Song Name" }, icon: "square.on.square", enabled: song.name != "") => app.copy_text(CopyKind::SongName, song.name)
+                    MenuItem(id: plain_song_copy_artist, label: tr! { "zh-Hans" => "复制歌手名", "en" => "Copy Artist Name" }, icon: "square.on.square", enabled: song.artists != "") => app.copy_text(CopyKind::ArtistName, song.artists)
                 }
             } => app.play(source, song.index)
         } else {
@@ -2374,6 +2402,8 @@ pub fn song_row(
                     MenuItem(id: song_artist, label: tr! { "zh-Hans" => "查看歌手", "en" => "Go to Artist" }, icon: "person.crop.circle", enabled: song.artist_id > 0) => app.open_artist(song.artist_id)
                     MenuItem(id: song_album, label: tr! { "zh-Hans" => "查看专辑", "en" => "Go to Album" }, icon: "square.grid.2x2", enabled: song.album_id > 0) => app.open_album(song.album_id)
                     MenuItem(id: song_download, label: tr! { "zh-Hans" => "下载", "en" => "Download" }, icon: "arrow.down.circle", enabled: song.id > 0 && !song.unavailable) => app.download(source, song.index)
+                    MenuItem(id: song_copy_name, label: tr! { "zh-Hans" => "复制歌曲名", "en" => "Copy Song Name" }, icon: "square.on.square", enabled: song.name != "") => app.copy_text(CopyKind::SongName, song.name)
+                    MenuItem(id: song_copy_artist, label: tr! { "zh-Hans" => "复制歌手名", "en" => "Copy Artist Name" }, icon: "square.on.square", enabled: song.artists != "") => app.copy_text(CopyKind::ArtistName, song.artists)
                 }
             } => app.play(source, song.index)
         }
@@ -2401,6 +2431,8 @@ pub fn song_row_with_plugin_actions(
                     MenuItem(id: own_dl_song_add, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus", enabled: song.id > 0 && app.login == Login::In) => app.choose_playlist(source, song.index)
                     MenuItem(id: own_dl_song_artist, label: tr! { "zh-Hans" => "查看歌手", "en" => "Go to Artist" }, icon: "person.crop.circle", enabled: song.artist_id > 0) => app.open_artist(song.artist_id)
                     MenuItem(id: own_dl_song_album, label: tr! { "zh-Hans" => "查看专辑", "en" => "Go to Album" }, icon: "square.grid.2x2", enabled: song.album_id > 0) => app.open_album(song.album_id)
+                    MenuItem(id: own_dl_song_copy_name_p, label: tr! { "zh-Hans" => "复制歌曲名", "en" => "Copy Song Name" }, icon: "square.on.square", enabled: song.name != "") => app.copy_text(CopyKind::SongName, song.name)
+                    MenuItem(id: own_dl_song_copy_artist_p, label: tr! { "zh-Hans" => "复制歌手名", "en" => "Copy Artist Name" }, icon: "square.on.square", enabled: song.artists != "") => app.copy_text(CopyKind::ArtistName, song.artists)
                     MenuItem(id: own_dl_song_plugins, label: tr! { "zh-Hans" => "插件操作…", "en" => "Plugin Actions…" }, icon: "puzzlepiece.extension") => app.open_plugin_actions(song, false)
                     Divider
                     MenuItem(id: own_dl_song_delete, label: tr! { "zh-Hans" => "删除本地文件", "en" => "Delete Local File" }, icon: "trash", role: destructive) => app.ask_delete_download(song.file, song.name)
@@ -2417,6 +2449,8 @@ pub fn song_row_with_plugin_actions(
                     MenuItem(id: own_song_artist, label: tr! { "zh-Hans" => "查看歌手", "en" => "Go to Artist" }, icon: "person.crop.circle", enabled: song.artist_id > 0) => app.open_artist(song.artist_id)
                     MenuItem(id: own_song_album, label: tr! { "zh-Hans" => "查看专辑", "en" => "Go to Album" }, icon: "square.grid.2x2", enabled: song.album_id > 0) => app.open_album(song.album_id)
                     MenuItem(id: own_song_download, label: tr! { "zh-Hans" => "下载", "en" => "Download" }, icon: "arrow.down.circle", enabled: song.id > 0 && !song.unavailable) => app.download(source, song.index)
+                    MenuItem(id: own_song_copy_name_p, label: tr! { "zh-Hans" => "复制歌曲名", "en" => "Copy Song Name" }, icon: "square.on.square", enabled: song.name != "") => app.copy_text(CopyKind::SongName, song.name)
+                    MenuItem(id: own_song_copy_artist_p, label: tr! { "zh-Hans" => "复制歌手名", "en" => "Copy Artist Name" }, icon: "square.on.square", enabled: song.artists != "") => app.copy_text(CopyKind::ArtistName, song.artists)
                     MenuItem(id: own_song_plugins, label: tr! { "zh-Hans" => "插件操作…", "en" => "Plugin Actions…" }, icon: "puzzlepiece.extension") => app.open_plugin_actions(song, false)
                     Divider
                     MenuItem(id: song_remove, label: tr! { "zh-Hans" => "从歌单中删除", "en" => "Remove from Playlist" }, icon: "trash", role: destructive) => app.remove_from_playlist(song.index)
@@ -2431,6 +2465,8 @@ pub fn song_row_with_plugin_actions(
                     MenuItem(id: dl_song_add, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus", enabled: song.id > 0 && app.login == Login::In) => app.choose_playlist(source, song.index)
                     MenuItem(id: dl_song_artist, label: tr! { "zh-Hans" => "查看歌手", "en" => "Go to Artist" }, icon: "person.crop.circle", enabled: song.artist_id > 0) => app.open_artist(song.artist_id)
                     MenuItem(id: dl_song_album, label: tr! { "zh-Hans" => "查看专辑", "en" => "Go to Album" }, icon: "square.grid.2x2", enabled: song.album_id > 0) => app.open_album(song.album_id)
+                    MenuItem(id: dl_song_copy_name_p, label: tr! { "zh-Hans" => "复制歌曲名", "en" => "Copy Song Name" }, icon: "square.on.square", enabled: song.name != "") => app.copy_text(CopyKind::SongName, song.name)
+                    MenuItem(id: dl_song_copy_artist_p, label: tr! { "zh-Hans" => "复制歌手名", "en" => "Copy Artist Name" }, icon: "square.on.square", enabled: song.artists != "") => app.copy_text(CopyKind::ArtistName, song.artists)
                     MenuItem(id: dl_song_plugins, label: tr! { "zh-Hans" => "插件操作…", "en" => "Plugin Actions…" }, icon: "puzzlepiece.extension") => app.open_plugin_actions(song, false)
                     Divider
                     MenuItem(id: dl_song_match, label: tr! { "zh-Hans" => "匹配网易云歌曲…", "en" => "Match on NetEase…" }, icon: "link") => app.begin_matching(source, song.index)
@@ -2446,6 +2482,8 @@ pub fn song_row_with_plugin_actions(
                     MenuItem(id: file_song_add, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus", enabled: song.id > 0 && app.login == Login::In) => app.choose_playlist(source, song.index)
                     MenuItem(id: file_song_artist, label: tr! { "zh-Hans" => "查看歌手", "en" => "Go to Artist" }, icon: "person.crop.circle", enabled: song.artist_id > 0) => app.open_artist(song.artist_id)
                     MenuItem(id: file_song_album, label: tr! { "zh-Hans" => "查看专辑", "en" => "Go to Album" }, icon: "square.grid.2x2", enabled: song.album_id > 0) => app.open_album(song.album_id)
+                    MenuItem(id: file_song_copy_name_p, label: tr! { "zh-Hans" => "复制歌曲名", "en" => "Copy Song Name" }, icon: "square.on.square", enabled: song.name != "") => app.copy_text(CopyKind::SongName, song.name)
+                    MenuItem(id: file_song_copy_artist_p, label: tr! { "zh-Hans" => "复制歌手名", "en" => "Copy Artist Name" }, icon: "square.on.square", enabled: song.artists != "") => app.copy_text(CopyKind::ArtistName, song.artists)
                     MenuItem(id: file_song_plugins, label: tr! { "zh-Hans" => "插件操作…", "en" => "Plugin Actions…" }, icon: "puzzlepiece.extension") => app.open_plugin_actions(song, false)
                     Divider
                     MenuItem(id: file_song_match, label: tr! { "zh-Hans" => "匹配网易云歌曲…", "en" => "Match on NetEase…" }, icon: "link") => app.begin_matching(source, song.index)
@@ -2457,6 +2495,8 @@ pub fn song_row_with_plugin_actions(
                 ContextMenu {
                     MenuItem(id: plain_dl_song_next, label: tr! { "zh-Hans" => "下一首播放", "en" => "Play Next" }, icon: "forward.fill") => app.play_next(source, song.index)
                     MenuItem(id: plain_dl_song_queue, label: tr! { "zh-Hans" => "加入播放队列", "en" => "Add to Queue" }, icon: "list.bullet") => app.add_to_queue(source, song.index)
+                    MenuItem(id: plain_dl_song_copy_name_p, label: tr! { "zh-Hans" => "复制歌曲名", "en" => "Copy Song Name" }, icon: "square.on.square", enabled: song.name != "") => app.copy_text(CopyKind::SongName, song.name)
+                    MenuItem(id: plain_dl_song_copy_artist_p, label: tr! { "zh-Hans" => "复制歌手名", "en" => "Copy Artist Name" }, icon: "square.on.square", enabled: song.artists != "") => app.copy_text(CopyKind::ArtistName, song.artists)
                     MenuItem(id: plain_dl_song_plugins, label: tr! { "zh-Hans" => "插件操作…", "en" => "Plugin Actions…" }, icon: "puzzlepiece.extension") => app.open_plugin_actions(song, false)
                     Divider
                     MenuItem(id: plain_dl_song_delete, label: tr! { "zh-Hans" => "删除本地文件", "en" => "Delete Local File" }, icon: "trash", role: destructive) => app.ask_delete_download(song.file, song.name)
@@ -2468,6 +2508,8 @@ pub fn song_row_with_plugin_actions(
                 ContextMenu {
                     MenuItem(id: plain_song_next, label: tr! { "zh-Hans" => "下一首播放", "en" => "Play Next" }, icon: "forward.fill") => app.play_next(source, song.index)
                     MenuItem(id: plain_song_queue, label: tr! { "zh-Hans" => "加入播放队列", "en" => "Add to Queue" }, icon: "list.bullet") => app.add_to_queue(source, song.index)
+                    MenuItem(id: plain_song_copy_name_p, label: tr! { "zh-Hans" => "复制歌曲名", "en" => "Copy Song Name" }, icon: "square.on.square", enabled: song.name != "") => app.copy_text(CopyKind::SongName, song.name)
+                    MenuItem(id: plain_song_copy_artist_p, label: tr! { "zh-Hans" => "复制歌手名", "en" => "Copy Artist Name" }, icon: "square.on.square", enabled: song.artists != "") => app.copy_text(CopyKind::ArtistName, song.artists)
                     MenuItem(id: plain_song_plugins, label: tr! { "zh-Hans" => "插件操作…", "en" => "Plugin Actions…" }, icon: "puzzlepiece.extension") => app.open_plugin_actions(song, false)
                 }
             } => app.play(source, song.index)
@@ -2481,6 +2523,8 @@ pub fn song_row_with_plugin_actions(
                     MenuItem(id: song_artist, label: tr! { "zh-Hans" => "查看歌手", "en" => "Go to Artist" }, icon: "person.crop.circle", enabled: song.artist_id > 0) => app.open_artist(song.artist_id)
                     MenuItem(id: song_album, label: tr! { "zh-Hans" => "查看专辑", "en" => "Go to Album" }, icon: "square.grid.2x2", enabled: song.album_id > 0) => app.open_album(song.album_id)
                     MenuItem(id: song_download, label: tr! { "zh-Hans" => "下载", "en" => "Download" }, icon: "arrow.down.circle", enabled: song.id > 0 && !song.unavailable) => app.download(source, song.index)
+                    MenuItem(id: song_copy_name_p, label: tr! { "zh-Hans" => "复制歌曲名", "en" => "Copy Song Name" }, icon: "square.on.square", enabled: song.name != "") => app.copy_text(CopyKind::SongName, song.name)
+                    MenuItem(id: song_copy_artist_p, label: tr! { "zh-Hans" => "复制歌手名", "en" => "Copy Artist Name" }, icon: "square.on.square", enabled: song.artists != "") => app.copy_text(CopyKind::ArtistName, song.artists)
                     MenuItem(id: song_plugins, label: tr! { "zh-Hans" => "插件操作…", "en" => "Plugin Actions…" }, icon: "puzzlepiece.extension") => app.open_plugin_actions(song, false)
                 }
             } => app.play(source, song.index)
@@ -3419,75 +3463,95 @@ pub fn sleep_timer_popover(
 #[component]
 pub fn lyric_line_button(app: enji::Client, line: LyricLine) -> impl View {
     ui! {
-        Button(id: lyric, label: line.text, variant: lyric) {
-            if window.watch || app.lyric_align == LyricAlign::Leading {
-                Column(
-                    gap: 4,
-                    padding_x: if window.watch { 8 } else { 14 },
-                    padding_y: if window.watch { 6 } else { app.lyric_metrics.padding_y },
-                    align: leading,
-                    blur: if app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram) { 0.0 } else { line.blur },
-                    animate: smooth,
-                ) {
-                    if app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram) {
-                        if line.current {
-                            Text(content: line.text, style: title2, font_size: if window.watch { 17 } else if window.compact { app.lyric_metrics.compact_current } else { app.lyric_metrics.desktop_current }, bold: true, align: leading, font_family: app.lyric_font)
-                        } else {
-                            Text(content: line.text, style: title2, font_size: if window.watch { 13 } else if window.compact { app.lyric_metrics.compact_other } else { app.lyric_metrics.desktop_other }, emphasis: secondary, align: leading, font_family: app.lyric_font)
-                        }
-                    } else {
-                        Text(content: line.text, ruby: if app.show_furigana { line.ruby } else { "" }, lit: if line.current { app.lyric_lit } else { -1.0 }, lit_path: line.word_path, lit_clock: app.lyric_clock, lit_since: app.lyric_since, style: title2, font_size: if window.watch && line.current { 17 } else if window.watch { 13 } else if line.current && window.compact { app.lyric_metrics.compact_current } else if line.current { app.lyric_metrics.desktop_current } else if window.compact { app.lyric_metrics.compact_other } else { app.lyric_metrics.desktop_other }, bold: line.current, align: leading, animate: smooth, font_family: app.lyric_font)
-                    }
-                    if line.translated && app.show_translation {
-                        Text(content: line.translation, font_size: if window.watch { 11 } else if window.compact { app.lyric_metrics.compact_tr } else if line.current { app.lyric_metrics.desktop_tr_current } else { app.lyric_metrics.desktop_tr_other }, emphasis: secondary, align: leading, animate: smooth, font_family: app.lyric_font)
-                    }
+        if line.translated && line.translation != "" {
+            Button(id: lyric_translated, label: line.text, variant: lyric) {
+                lyric_line_content(app: app, line: line)
+                ContextMenu {
+                    MenuItem(id: lyric_copy_original, label: tr! { "zh-Hans" => "复制歌词原文", "en" => "Copy Lyric" }, icon: "square.on.square", enabled: line.text != "") => app.copy_text(CopyKind::LyricText, line.text)
+                    MenuItem(id: lyric_copy_translation, label: tr! { "zh-Hans" => "复制歌词翻译", "en" => "Copy Translation" }, icon: "square.on.square") => app.copy_text(CopyKind::LyricTranslation, line.translation)
                 }
-            } else if app.lyric_align == LyricAlign::Center {
-                Column(
-                    gap: 4,
-                    padding_x: 14,
-                    padding_y: app.lyric_metrics.padding_y,
-                    align: center,
-                    blur: if app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram) { 0.0 } else { line.blur },
-                    animate: smooth,
-                ) {
-                    if app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram) {
-                        if line.current {
-                            Text(content: line.text, style: title2, font_size: if window.compact { app.lyric_metrics.compact_current } else { app.lyric_metrics.desktop_current }, bold: true, align: center, font_family: app.lyric_font)
-                        } else {
-                            Text(content: line.text, style: title2, font_size: if window.compact { app.lyric_metrics.compact_other } else { app.lyric_metrics.desktop_other }, emphasis: secondary, align: center, font_family: app.lyric_font)
-                        }
-                    } else {
-                        Text(content: line.text, ruby: if app.show_furigana { line.ruby } else { "" }, lit: if line.current { app.lyric_lit } else { -1.0 }, lit_path: line.word_path, lit_clock: app.lyric_clock, lit_since: app.lyric_since, style: title2, font_size: if line.current && window.compact { app.lyric_metrics.compact_current } else if line.current { app.lyric_metrics.desktop_current } else if window.compact { app.lyric_metrics.compact_other } else { app.lyric_metrics.desktop_other }, bold: line.current, align: center, animate: smooth, font_family: app.lyric_font)
-                    }
-                    if line.translated && app.show_translation {
-                        Text(content: line.translation, font_size: if window.compact { app.lyric_metrics.compact_tr } else if line.current { app.lyric_metrics.desktop_tr_current } else { app.lyric_metrics.desktop_tr_other }, emphasis: secondary, align: center, animate: smooth, font_family: app.lyric_font)
-                    }
+            } => app.seek_line(line.key)
+        } else {
+            Button(id: lyric, label: line.text, variant: lyric) {
+                lyric_line_content(app: app, line: line)
+                ContextMenu {
+                    MenuItem(id: lyric_copy_only, label: tr! { "zh-Hans" => "复制歌词原文", "en" => "Copy Lyric" }, icon: "square.on.square", enabled: line.text != "") => app.copy_text(CopyKind::LyricText, line.text)
                 }
-            } else {
-                Column(
-                    gap: 4,
-                    padding_x: 14,
-                    padding_y: app.lyric_metrics.padding_y,
-                    align: trailing,
-                    blur: if app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram) { 0.0 } else { line.blur },
-                    animate: smooth,
-                ) {
-                    if app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram) {
-                        if line.current {
-                            Text(content: line.text, style: title2, font_size: if window.compact { app.lyric_metrics.compact_current } else { app.lyric_metrics.desktop_current }, bold: true, align: trailing, font_family: app.lyric_font)
-                        } else {
-                            Text(content: line.text, style: title2, font_size: if window.compact { app.lyric_metrics.compact_other } else { app.lyric_metrics.desktop_other }, emphasis: secondary, align: trailing, font_family: app.lyric_font)
-                        }
+            } => app.seek_line(line.key)
+        }
+    }
+}
+
+#[component]
+pub fn lyric_line_content(app: enji::Client, line: LyricLine) -> impl View {
+    ui! {
+        if window.watch || app.lyric_align == LyricAlign::Leading {
+            Column(
+                gap: 4,
+                padding_x: if window.watch { 8 } else { 14 },
+                padding_y: if window.watch { 6 } else { app.lyric_metrics.padding_y },
+                align: leading,
+                blur: if app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram) { 0.0 } else { line.blur },
+                animate: smooth,
+            ) {
+                if app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram) {
+                    if line.current {
+                        Text(content: line.text, style: title2, font_size: if window.watch { 17 } else if window.compact { app.lyric_metrics.compact_current } else { app.lyric_metrics.desktop_current }, bold: true, align: leading, font_family: app.lyric_font)
                     } else {
-                        Text(content: line.text, ruby: if app.show_furigana { line.ruby } else { "" }, lit: if line.current { app.lyric_lit } else { -1.0 }, lit_path: line.word_path, lit_clock: app.lyric_clock, lit_since: app.lyric_since, style: title2, font_size: if line.current && window.compact { app.lyric_metrics.compact_current } else if line.current { app.lyric_metrics.desktop_current } else if window.compact { app.lyric_metrics.compact_other } else { app.lyric_metrics.desktop_other }, bold: line.current, align: trailing, animate: smooth, font_family: app.lyric_font)
+                        Text(content: line.text, style: title2, font_size: if window.watch { 13 } else if window.compact { app.lyric_metrics.compact_other } else { app.lyric_metrics.desktop_other }, emphasis: secondary, align: leading, font_family: app.lyric_font)
                     }
-                    if line.translated && app.show_translation {
-                        Text(content: line.translation, font_size: if window.compact { app.lyric_metrics.compact_tr } else if line.current { app.lyric_metrics.desktop_tr_current } else { app.lyric_metrics.desktop_tr_other }, emphasis: secondary, align: trailing, animate: smooth, font_family: app.lyric_font)
-                    }
+                } else {
+                    Text(content: line.text, ruby: if app.show_furigana { line.ruby } else { "" }, lit: if line.current { app.lyric_lit } else { -1.0 }, lit_path: line.word_path, lit_clock: app.lyric_clock, lit_since: app.lyric_since, style: title2, font_size: if window.watch && line.current { 17 } else if window.watch { 13 } else if line.current && window.compact { app.lyric_metrics.compact_current } else if line.current { app.lyric_metrics.desktop_current } else if window.compact { app.lyric_metrics.compact_other } else { app.lyric_metrics.desktop_other }, bold: line.current, align: leading, animate: smooth, font_family: app.lyric_font)
+                }
+                if line.translated && app.show_translation {
+                    Text(content: line.translation, font_size: if window.watch { 11 } else if window.compact { app.lyric_metrics.compact_tr } else if line.current { app.lyric_metrics.desktop_tr_current } else { app.lyric_metrics.desktop_tr_other }, emphasis: secondary, align: leading, animate: smooth, font_family: app.lyric_font)
                 }
             }
-        } => app.seek_line(line.key)
+        } else if app.lyric_align == LyricAlign::Center {
+            Column(
+                gap: 4,
+                padding_x: 14,
+                padding_y: app.lyric_metrics.padding_y,
+                align: center,
+                blur: if app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram) { 0.0 } else { line.blur },
+                animate: smooth,
+            ) {
+                if app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram) {
+                    if line.current {
+                        Text(content: line.text, style: title2, font_size: if window.compact { app.lyric_metrics.compact_current } else { app.lyric_metrics.desktop_current }, bold: true, align: center, font_family: app.lyric_font)
+                    } else {
+                        Text(content: line.text, style: title2, font_size: if window.compact { app.lyric_metrics.compact_other } else { app.lyric_metrics.desktop_other }, emphasis: secondary, align: center, font_family: app.lyric_font)
+                    }
+                } else {
+                    Text(content: line.text, ruby: if app.show_furigana { line.ruby } else { "" }, lit: if line.current { app.lyric_lit } else { -1.0 }, lit_path: line.word_path, lit_clock: app.lyric_clock, lit_since: app.lyric_since, style: title2, font_size: if line.current && window.compact { app.lyric_metrics.compact_current } else if line.current { app.lyric_metrics.desktop_current } else if window.compact { app.lyric_metrics.compact_other } else { app.lyric_metrics.desktop_other }, bold: line.current, align: center, animate: smooth, font_family: app.lyric_font)
+                }
+                if line.translated && app.show_translation {
+                    Text(content: line.translation, font_size: if window.compact { app.lyric_metrics.compact_tr } else if line.current { app.lyric_metrics.desktop_tr_current } else { app.lyric_metrics.desktop_tr_other }, emphasis: secondary, align: center, animate: smooth, font_family: app.lyric_font)
+                }
+            }
+        } else {
+            Column(
+                gap: 4,
+                padding_x: 14,
+                padding_y: app.lyric_metrics.padding_y,
+                align: trailing,
+                blur: if app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram) { 0.0 } else { line.blur },
+                animate: smooth,
+            ) {
+                if app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram) {
+                    if line.current {
+                        Text(content: line.text, style: title2, font_size: if window.compact { app.lyric_metrics.compact_current } else { app.lyric_metrics.desktop_current }, bold: true, align: trailing, font_family: app.lyric_font)
+                    } else {
+                        Text(content: line.text, style: title2, font_size: if window.compact { app.lyric_metrics.compact_other } else { app.lyric_metrics.desktop_other }, emphasis: secondary, align: trailing, font_family: app.lyric_font)
+                    }
+                } else {
+                    Text(content: line.text, ruby: if app.show_furigana { line.ruby } else { "" }, lit: if line.current { app.lyric_lit } else { -1.0 }, lit_path: line.word_path, lit_clock: app.lyric_clock, lit_since: app.lyric_since, style: title2, font_size: if line.current && window.compact { app.lyric_metrics.compact_current } else if line.current { app.lyric_metrics.desktop_current } else if window.compact { app.lyric_metrics.compact_other } else { app.lyric_metrics.desktop_other }, bold: line.current, align: trailing, animate: smooth, font_family: app.lyric_font)
+                }
+                if line.translated && app.show_translation {
+                    Text(content: line.translation, font_size: if window.compact { app.lyric_metrics.compact_tr } else if line.current { app.lyric_metrics.desktop_tr_current } else { app.lyric_metrics.desktop_tr_other }, emphasis: secondary, align: trailing, animate: smooth, font_family: app.lyric_font)
+                }
+            }
+        }
     }
 }
 
@@ -4150,6 +4214,8 @@ pub fn queue_song_row(app: enji::Client, song: enji::Song) -> impl View {
             Button(id: queued_with_plugins, label: song.name, variant: row) {
                 queue_song_line(app: app, song: song)
                 ContextMenu {
+                    MenuItem(id: queued_copy_name_p, label: tr! { "zh-Hans" => "复制歌曲名", "en" => "Copy Song Name" }, icon: "square.on.square", enabled: song.name != "") => app.copy_text(CopyKind::SongName, song.name)
+                    MenuItem(id: queued_copy_artist_p, label: tr! { "zh-Hans" => "复制歌手名", "en" => "Copy Artist Name" }, icon: "square.on.square", enabled: song.artists != "") => app.copy_text(CopyKind::ArtistName, song.artists)
                     MenuItem(id: queued_plugins, label: tr! { "zh-Hans" => "插件操作…", "en" => "Plugin Actions…" }, icon: "puzzlepiece.extension") => app.open_plugin_actions(song, false)
                     Divider
                     MenuItem(id: queued_remove, label: tr! { "zh-Hans" => "从播放队列中删除", "en" => "Remove from Queue" }, icon: "trash", role: destructive, enabled: song.index != app.queue_at) => app.remove_from_queue(song.index)
@@ -4159,6 +4225,9 @@ pub fn queue_song_row(app: enji::Client, song: enji::Song) -> impl View {
             Button(id: queued, label: song.name, variant: row) {
                 queue_song_line(app: app, song: song)
                 ContextMenu {
+                    MenuItem(id: queued_copy_name, label: tr! { "zh-Hans" => "复制歌曲名", "en" => "Copy Song Name" }, icon: "square.on.square", enabled: song.name != "") => app.copy_text(CopyKind::SongName, song.name)
+                    MenuItem(id: queued_copy_artist, label: tr! { "zh-Hans" => "复制歌手名", "en" => "Copy Artist Name" }, icon: "square.on.square", enabled: song.artists != "") => app.copy_text(CopyKind::ArtistName, song.artists)
+                    Divider
                     MenuItem(id: unqueue, label: tr! { "zh-Hans" => "从播放队列中删除", "en" => "Remove from Queue" }, icon: "trash", role: destructive, enabled: song.index != app.queue_at) => app.remove_from_queue(song.index)
                 }
             } => app.play_queued(song.index)

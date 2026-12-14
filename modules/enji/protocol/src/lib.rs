@@ -337,6 +337,15 @@ pub mod enji {
         ExtraLarge,
     }
 
+    /// What kind of text a clipboard copy command copies, so the toast names it.
+    #[value]
+    pub enum CopyKind {
+        SongName,
+        ArtistName,
+        LyricText,
+        LyricTranslation,
+    }
+
     /// Horizontal alignment of lyrics in the player.
     #[value]
     pub enum LyricAlign {
@@ -1424,6 +1433,8 @@ pub mod enji {
         fn set_web_ui_port(&mut self, port: String) -> Result<(), CommandError>;
         fn open_web_ui(&mut self) -> Result<(), CommandError>;
         fn copy_web_ui_url(&mut self, url: String) -> Result<(), CommandError>;
+        /// Copy a song name, artist name, lyric line, or lyric translation to the clipboard.
+        fn copy_text(&mut self, kind: CopyKind, text: String) -> Result<(), CommandError>;
         fn dismiss_error(&mut self) -> Result<(), CommandError>;
         /// The songs a module lists under `source`, so the commands that
         /// take a song by its place in a list find it: today's songs, what

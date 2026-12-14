@@ -35,10 +35,10 @@ use crate::{
 use bern::{media::MediaSource, wake::Waker};
 use enji_kit::{list, renumbered};
 use enji_protocol::enji::{
-    Appearance, CloseAction, CustomFont, DesktopLyricEffect, Detail, Download, Folder, ListenYear,
-    Login, LowPowerMode, LyricAlign, LyricLine, LyricMetrics, LyricSize, Medal, MiniQueueRow,
-    MiniWindowTheme, Offer, Panel, PlayMode, Played, Playlist, Plugin, Profile, Quality, Song,
-    SongOrder, Source, State, TogetherUser, TopRange, User,
+    Appearance, CloseAction, CopyKind, CustomFont, DesktopLyricEffect, Detail, Download, Folder,
+    ListenYear, Login, LowPowerMode, LyricAlign, LyricLine, LyricMetrics, LyricSize, Medal,
+    MiniQueueRow, MiniWindowTheme, Offer, Panel, PlayMode, Played, Playlist, Plugin, Profile,
+    Quality, Song, SongOrder, Source, State, TogetherUser, TopRange, User,
 };
 use ncm_api_rs::{ApiClient, ApiResponse, CryptoType, NcmError, Query, RequestOption, util::config::choose_user_agent};
 use rand::Rng;
@@ -205,6 +205,7 @@ pub enum Job {
     SetWebUiPort(String),
     OpenWebUi,
     CopyWebUiUrl(String),
+    CopyText(CopyKind, String),
     ToggleLike,
     Shuffle(Source),
     OpenAlbum(i64),
@@ -2694,6 +2695,21 @@ impl Worker {
                     match bern::platform::copy_text(url) {
                         Ok(()) => self.shared.tell("已复制地址"),
                         Err(_) => self.shared.fail("无法复制地址"),
+                    }
+                }
+            }
+            Job::CopyText(kind, text) => {
+                let text = text.trim();
+                if !text.is_empty() {
+                    let (ok_msg, err_msg) = match kind {
+                        CopyKind::SongName => ("已复制歌曲名", "无法复制歌曲名"),
+                        CopyKind::ArtistName => ("已复制歌手名", "无法复制歌手名"),
+                        CopyKind::LyricText => ("已复制歌词原文", "无法复制歌词原文"),
+                        CopyKind::LyricTranslation => ("已复制歌词翻译", "无法复制歌词翻译"),
+                    };
+                    match bern::platform::copy_text(text) {
+                        Ok(()) => self.shared.tell(ok_msg),
+                        Err(_) => self.shared.fail(err_msg),
                     }
                 }
             }
