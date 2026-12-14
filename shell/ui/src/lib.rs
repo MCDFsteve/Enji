@@ -96,13 +96,12 @@ style! {
     }
 
     // The playing page's close button, at the top trailing corner. On iOS
-    // the status bar is there over the page, across the top of an iPad and
-    // down the trailing edge of the unfolded iPhone Duo: the button stands
-    // left of its icons, the battery's percentage among them. On an Android
-    // tablet it stands below them.
+    // and Android tablets the full-bleed playing sheet reaches under the
+    // status bar and top multitasking/menu chrome, so the controls sit clearly
+    // below the system bar rather than inside its non-interactive safe-area strip.
     Row.close_now { padding_x: 24, padding_y: 18 }
     #[target(ios)]
-    Row.close_now { padding_x: 130, padding_y: 18 }
+    Row.close_now { padding_x: 24, padding_y: 44 }
     #[target(android)]
     Row.close_now { padding_x: 24, padding_y: 44 }
 

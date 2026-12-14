@@ -2764,7 +2764,7 @@ pub fn side_now_playing(
                                 lyric_display_button(app: app)
                             }
                             player_plugin_button(app: app, song: song)
-                            IconButton(id: side_close_now, icon: "chevron.down", font_size: 20, prominence: plain, label: tr! { "zh-Hans" => "收起", "en" => "Close" }) => draft.now.set(false)
+                            IconButton(id: side_close_now, icon: "chevron.down", height: 36, font_size: 20, prominence: plain, label: tr! { "zh-Hans" => "收起", "en" => "Close" }) => draft.now.set(false)
                         }
                         Spacer
                         phone_controls(app: app, song: song)
@@ -2806,7 +2806,7 @@ pub fn phone_now_playing(
                 }
                 Column(gap: 0) {
                     Row(padding_x: 16, padding_y: 4, align: center) {
-                        IconButton(id: phone_close_now, icon: "chevron.down", font_size: 20, prominence: plain, label: tr! { "zh-Hans" => "收起", "en" => "Close" }) => draft.now.set(false)
+                        IconButton(id: phone_close_now, icon: "chevron.down", height: 36, font_size: 20, prominence: plain, label: tr! { "zh-Hans" => "收起", "en" => "Close" }) => draft.now.set(false)
                         Spacer
                         if app.panel_open && app.panel == Panel::Lyrics {
                             lyric_display_button(app: app)
@@ -3057,13 +3057,13 @@ pub fn now_playing(
                 // Clear of the window's own buttons, which stay over the layer,
                 // and on iOS of the status bar (see `Row.close_now`).
                 Column(gap: 0) {
-                    Row(variant: close_now, padding_x: 24, padding_y: 18) {
+                    Row(variant: close_now, gap: 6, align: center) {
                         Spacer
                         if app.panel == Panel::Lyrics {
                             lyric_display_button(app: app)
                         }
                         player_plugin_button(app: app, song: song)
-                        IconButton(id: close_now, icon: "chevron.down", font_size: 20, prominence: plain, label: tr! { "zh-Hans" => "收起", "en" => "Close" }) => draft.now.set(false)
+                        IconButton(id: close_now, icon: "chevron.down", height: 36, font_size: 20, prominence: plain, label: tr! { "zh-Hans" => "收起", "en" => "Close" }) => draft.now.set(false)
                     }
                     Spacer
                 }
@@ -3089,6 +3089,7 @@ pub fn lyric_display_button(
             presented: draft.lyric_display_open,
             label: tr! { "zh-Hans" => "歌词显示", "en" => "Lyrics Display" },
             icon: "textformat.size",
+            height: 36,
             font_size: 18,
             prominence: plain,
         ) {
