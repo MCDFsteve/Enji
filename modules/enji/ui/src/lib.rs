@@ -53,6 +53,12 @@ pub struct MainDraft {
     pub now_queue_open: bool,
     /// The lyric size and alignment popover in the full-screen player.
     pub lyric_display_open: bool,
+    /// The sleep timer popover in the full-screen player.
+    pub sleep_timer_open: bool,
+    /// The sleep timer popover in Playback & Audio settings.
+    pub sleep_timer_settings_open: bool,
+    /// Custom minutes typed into the sleep timer popover.
+    pub sleep_timer_custom: String,
     /// The lyric line the lyrics stand at.
     pub line: i64,
     /// The lyrics are being scrolled by hand.
@@ -2796,6 +2802,7 @@ pub fn side_now_playing(
                             }
                             Spacer
                             like_button(app: app)
+                            sleep_timer_button(app: app)
                             if app.panel_open && app.panel == Panel::Lyrics {
                                 lyric_display_button(app: app)
                             }
@@ -2841,9 +2848,10 @@ pub fn phone_now_playing(
                     }
                 }
                 Column(gap: 0) {
-                    Row(padding_x: 16, padding_y: 4, align: center) {
+                    Row(gap: 4, padding_x: 16, padding_y: 4, align: center) {
                         IconButton(id: phone_close_now, icon: "chevron.down", height: 36, font_size: 20, prominence: plain, label: tr! { "zh-Hans" => "收起", "en" => "Close" }) => draft.now.set(false)
                         Spacer
+                        sleep_timer_button(app: app)
                         if app.panel_open && app.panel == Panel::Lyrics {
                             lyric_display_button(app: app)
                         }
@@ -3103,6 +3111,7 @@ pub fn now_playing(
                 Column(gap: 0) {
                     Row(variant: close_now, gap: 6, align: center) {
                         Spacer
+                        sleep_timer_button(app: app)
                         if app.panel == Panel::Lyrics {
                             lyric_display_button(app: app)
                         }
@@ -3160,6 +3169,145 @@ pub fn lyric_display_popover(app: enji::Client) -> impl View {
                 selected: app.lyric_align,
                 style: segmented,
             ) => app.set_lyric_align(app.lyric_align)
+        }
+    }
+}
+
+#[component]
+pub fn sleep_timer_button(
+    app: enji::Client,
+    #[session] draft: MainDraft,
+) -> impl View {
+    ui! {
+        Row(gap: 2, align: center) {
+            PopoverButton(
+                id: now_sleep_timer,
+                presented: draft.sleep_timer_open,
+                label: tr! { "zh-Hans" => "定时关闭", "en" => "Sleep Timer" },
+                icon: "moon",
+                height: 36,
+                font_size: 18,
+                prominence: plain,
+            ) {
+                sleep_timer_popover(app: app)
+            }
+            if app.sleep_timer_active {
+                Stack(variant: tint) {
+                    if app.sleep_timer_end_of_track {
+                        Label(
+                            title: tr! { "zh-Hans" => "播完当前歌曲", "en" => "End of Track" },
+                            icon: "circle.fill",
+                            display: icon,
+                            font_size: 6,
+                        )
+                    } else {
+                        Text(content: app.sleep_timer_countdown, style: caption, bold: true, lines: 1)
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn sleep_timer_popover(
+    app: enji::Client,
+    #[session] draft: MainDraft,
+) -> impl View {
+    ui! {
+        Column(gap: 8, padding: 12, width: 248) {
+            if app.sleep_timer_active {
+                Row(gap: 8, padding_x: 6, padding_y: 2, align: center) {
+                    Stack(variant: tint) {
+                        if app.sleep_timer_end_of_track {
+                            Text(content: tr! { "zh-Hans" => "播完当前歌曲", "en" => "End of Track" }, style: subheadline, bold: true, lines: 1)
+                        } else {
+                            Text(content: app.sleep_timer_countdown, style: headline, bold: true, lines: 1)
+                        }
+                    }
+                    Spacer
+                    Button(
+                        id: sleep_timer_off,
+                        label: tr! { "zh-Hans" => "关闭", "en" => "Off" },
+                        prominence: plain,
+                    ) => app.clear_sleep_timer()
+                }
+                Divider
+            }
+            Column(gap: 2) {
+                Button(id: sleep_timer_15, label: tr! { "zh-Hans" => "15 分钟", "en" => "15 Minutes" }, variant: row, width: fill) {
+                    Row(gap: 8, padding_x: 8, padding_y: 6, align: center) {
+                        Text(content: tr! { "zh-Hans" => "15 分钟", "en" => "15 Minutes" }, lines: 1)
+                        Spacer
+                        if app.sleep_timer_active && !app.sleep_timer_end_of_track && app.sleep_timer_minutes == 15 {
+                            Stack(variant: tint) {
+                                Label(title: tr! { "zh-Hans" => "已选中", "en" => "Selected" }, icon: "checkmark", display: icon, font_size: 13)
+                            }
+                        }
+                    }
+                } => app.set_sleep_timer(15)
+                Button(id: sleep_timer_30, label: tr! { "zh-Hans" => "30 分钟", "en" => "30 Minutes" }, variant: row, width: fill) {
+                    Row(gap: 8, padding_x: 8, padding_y: 6, align: center) {
+                        Text(content: tr! { "zh-Hans" => "30 分钟", "en" => "30 Minutes" }, lines: 1)
+                        Spacer
+                        if app.sleep_timer_active && !app.sleep_timer_end_of_track && app.sleep_timer_minutes == 30 {
+                            Stack(variant: tint) {
+                                Label(title: tr! { "zh-Hans" => "已选中", "en" => "Selected" }, icon: "checkmark", display: icon, font_size: 13)
+                            }
+                        }
+                    }
+                } => app.set_sleep_timer(30)
+                Button(id: sleep_timer_45, label: tr! { "zh-Hans" => "45 分钟", "en" => "45 Minutes" }, variant: row, width: fill) {
+                    Row(gap: 8, padding_x: 8, padding_y: 6, align: center) {
+                        Text(content: tr! { "zh-Hans" => "45 分钟", "en" => "45 Minutes" }, lines: 1)
+                        Spacer
+                        if app.sleep_timer_active && !app.sleep_timer_end_of_track && app.sleep_timer_minutes == 45 {
+                            Stack(variant: tint) {
+                                Label(title: tr! { "zh-Hans" => "已选中", "en" => "Selected" }, icon: "checkmark", display: icon, font_size: 13)
+                            }
+                        }
+                    }
+                } => app.set_sleep_timer(45)
+                Button(id: sleep_timer_60, label: tr! { "zh-Hans" => "60 分钟", "en" => "60 Minutes" }, variant: row, width: fill) {
+                    Row(gap: 8, padding_x: 8, padding_y: 6, align: center) {
+                        Text(content: tr! { "zh-Hans" => "60 分钟", "en" => "60 Minutes" }, lines: 1)
+                        Spacer
+                        if app.sleep_timer_active && !app.sleep_timer_end_of_track && app.sleep_timer_minutes == 60 {
+                            Stack(variant: tint) {
+                                Label(title: tr! { "zh-Hans" => "已选中", "en" => "Selected" }, icon: "checkmark", display: icon, font_size: 13)
+                            }
+                        }
+                    }
+                } => app.set_sleep_timer(60)
+                Button(id: sleep_timer_end_of_track, label: tr! { "zh-Hans" => "播完当前歌曲", "en" => "End of Track" }, variant: row, width: fill) {
+                    Row(gap: 8, padding_x: 8, padding_y: 6, align: center) {
+                        Text(content: tr! { "zh-Hans" => "播完当前歌曲", "en" => "End of Track" }, lines: 1)
+                        Spacer
+                        if app.sleep_timer_active && app.sleep_timer_end_of_track {
+                            Stack(variant: tint) {
+                                Label(title: tr! { "zh-Hans" => "已选中", "en" => "Selected" }, icon: "checkmark", display: icon, font_size: 13)
+                            }
+                        }
+                    }
+                } => app.set_sleep_timer_end_of_track()
+            }
+            Divider
+            Row(gap: 8, align: center) {
+                TextInput(
+                    id: sleep_timer_minutes,
+                    label: tr! { "zh-Hans" => "自定义分钟", "en" => "Minutes" },
+                    label_hidden: true,
+                    value: draft.sleep_timer_custom,
+                    prompt: tr! { "zh-Hans" => "自定义分钟", "en" => "Minutes" },
+                    submit: clear,
+                ) => app.set_sleep_timer_custom(draft.sleep_timer_custom)
+                Button(
+                    id: sleep_timer_apply,
+                    label: tr! { "zh-Hans" => "设定", "en" => "Set" },
+                    enabled: draft.sleep_timer_custom != "",
+                    clears: draft.sleep_timer_custom,
+                ) => app.set_sleep_timer_custom(draft.sleep_timer_custom)
+            }
         }
     }
 }
@@ -5154,7 +5302,7 @@ pub fn optional_settings(app: enji::Client) -> impl View {
 }
 
 #[component]
-pub fn playback_settings(app: enji::Client) -> impl View {
+pub fn playback_settings(app: enji::Client, #[session] draft: MainDraft) -> impl View {
     ui! {
         ScrollView(restore_key: "settings:playback") {
             Column(gap: 20, padding_x: if window.compact { 16 } else { 32 }, padding_y: if window.compact { 12 } else { 24 }) {
@@ -5170,6 +5318,38 @@ pub fn playback_settings(app: enji::Client) -> impl View {
                             Text(content: tr! { "zh-Hans" => "音质", "en" => "Quality" })
                             Spacer
                             Picker(id: quality, label: tr! { "zh-Hans" => "音质", "en" => "Quality" }, label_hidden: true, selected: app.quality, style: menu) => app.set_quality(app.quality)
+                        }
+                        Column(padding_x: 16) { Divider }
+                        Row(gap: 12, padding_x: 16, padding_y: 10, align: center) {
+                            Column(width: 22, align: center) {
+                                Stack(variant: quiet) {
+                                    Label(title: tr! { "zh-Hans" => "定时关闭", "en" => "Sleep Timer" }, icon: "moon", display: icon, font_size: 15)
+                                }
+                            }
+                            Text(content: tr! { "zh-Hans" => "定时关闭", "en" => "Sleep Timer" })
+                            Spacer
+                            if app.sleep_timer_active {
+                                Stack(variant: tint) {
+                                    if app.sleep_timer_end_of_track {
+                                        Text(content: tr! { "zh-Hans" => "播完当前歌曲", "en" => "End of Track" }, style: subheadline, lines: 1)
+                                    } else {
+                                        Text(content: app.sleep_timer_countdown, style: subheadline, bold: true, lines: 1)
+                                    }
+                                }
+                            } else {
+                                Text(content: tr! { "zh-Hans" => "关闭", "en" => "Off" }, emphasis: secondary, lines: 1)
+                            }
+                            PopoverButton(
+                                id: settings_sleep_timer,
+                                presented: draft.sleep_timer_settings_open,
+                                label: tr! { "zh-Hans" => "定时关闭", "en" => "Sleep Timer" },
+                                icon: "chevron.up.chevron.down",
+                                height: 28,
+                                font_size: 13,
+                                prominence: plain,
+                            ) {
+                                sleep_timer_popover(app: app)
+                            }
                         }
                         Column(padding_x: 16) { Divider }
                         Row(gap: 12, padding_x: 16, padding_y: 10, align: center) {

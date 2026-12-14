@@ -643,6 +643,18 @@ impl enji::Commands for EnjiEngine {
     fn show_error(&mut self, message: String) -> Result<(), CommandError> {
         self.submit(Job::Fail(message))
     }
+    fn set_sleep_timer(&mut self, minutes: i64) -> Result<(), CommandError> {
+        self.submit(Job::SetSleepTimer(minutes))
+    }
+    fn set_sleep_timer_custom(&mut self, text: String) -> Result<(), CommandError> {
+        self.submit(Job::SetSleepTimerCustom(text))
+    }
+    fn set_sleep_timer_end_of_track(&mut self) -> Result<(), CommandError> {
+        self.submit(Job::SetSleepTimerEndOfTrack)
+    }
+    fn clear_sleep_timer(&mut self) -> Result<(), CommandError> {
+        self.submit(Job::ClearSleepTimer)
+    }
 }
 
 /// A place in a list, which starts at 0.

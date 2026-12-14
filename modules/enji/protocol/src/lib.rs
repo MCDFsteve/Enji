@@ -817,6 +817,15 @@ pub mod enji {
         pub buffering: bool,
         /// Only a short preview: the song is for members.
         pub preview: bool,
+        /// Whether a sleep timer (countdown or end-of-track) is active.
+        pub sleep_timer_active: bool,
+        /// Stop playback once the current track finishes instead of using a countdown.
+        pub sleep_timer_end_of_track: bool,
+        /// Configured countdown duration in minutes; 0 when inactive or in end-of-track mode.
+        pub sleep_timer_minutes: i64,
+        /// Remaining countdown (`M:SS` or `H:MM:SS`); empty when inactive or in end-of-track mode.
+        #[content]
+        pub sleep_timer_countdown: String,
         /// The account page's profile, once read.
         pub profile: Option<Profile>,
         /// Scroll restore key (`"account:{uid}"`), empty when signed out.
@@ -1411,6 +1420,14 @@ pub mod enji {
         fn import_font(&mut self, file: MediaSource) -> Result<(), CommandError>;
         /// Remove an imported custom font file and reset any slot using its family.
         fn remove_custom_font(&mut self, file: String) -> Result<(), CommandError>;
+        /// Start a sleep timer countdown for `minutes` minutes (1..=480).
+        fn set_sleep_timer(&mut self, minutes: i64) -> Result<(), CommandError>;
+        /// Parse a custom sleep timer duration in minutes (1..=480) and start the countdown.
+        fn set_sleep_timer_custom(&mut self, text: String) -> Result<(), CommandError>;
+        /// Pause playback when the currently playing track finishes.
+        fn set_sleep_timer_end_of_track(&mut self) -> Result<(), CommandError>;
+        /// Cancel any active sleep timer.
+        fn clear_sleep_timer(&mut self) -> Result<(), CommandError>;
     }
 
     #[events]

@@ -19,6 +19,8 @@ const MINI_BAR_HEIGHT: f64 = 48.0;
 const MINI_VOLUME_HEIGHT: f64 = 34.0;
 const MINI_PLAYLIST_HEIGHT: f64 = 300.0;
 const MINI_OPEN_GRACE: Duration = Duration::from_millis(800);
+const MIN_SLEEP_TIMER_MINUTES: i64 = 1;
+const MAX_SLEEP_TIMER_MINUTES: i64 = 480;
 
 use normalization::{Normalization, SourceLevel};
 use crate::{
@@ -246,6 +248,10 @@ pub enum Job {
     ImportFont(String),
     FontImported(Result<CustomFont, String>),
     RemoveCustomFont(String),
+    SetSleepTimer(i64),
+    SetSleepTimerCustom(String),
+    SetSleepTimerEndOfTrack,
+    ClearSleepTimer,
     // Results of the worker's own tasks.
     /// Files a scan has read so far, and how many of how many.
     ScanRead { tracks: Vec<local::Track>, done: usize, total: usize },
@@ -425,6 +431,10 @@ fn state_from_settings(saved: &Value) -> State {
         playing: false,
         buffering: false,
         preview: false,
+        sleep_timer_active: false,
+        sleep_timer_end_of_track: false,
+        sleep_timer_minutes: 0,
+        sleep_timer_countdown: String::new(),
         profile: None,
         account_scroll_key: String::new(),
         listen_years: Vec::new(),
@@ -1025,6 +1035,37 @@ impl Drop for DoneGuard {
     }
 }
 
+enum SleepTimer {
+    Off,
+    Until { deadline: Instant, minutes: i64 },
+    EndOfTrack,
+}
+
+fn parse_sleep_timer_minutes(text: &str) -> Result<i64, &'static str> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err("请输入 1 到 480 之间的分钟数");
+    }
+    let minutes = trimmed
+        .parse::<i64>()
+        .map_err(|_| "请输入 1 到 480 之间的整数分钟")?;
+    if !(MIN_SLEEP_TIMER_MINUTES..=MAX_SLEEP_TIMER_MINUTES).contains(&minutes) {
+        return Err("定时关闭时长需在 1 到 480 分钟之间");
+    }
+    Ok(minutes)
+}
+
+fn format_sleep_countdown(remaining_secs: u64) -> String {
+    let hours = remaining_secs / 3600;
+    let minutes = (remaining_secs % 3600) / 60;
+    let seconds = remaining_secs % 60;
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
+    }
+}
+
 struct Worker {
     http: reqwest::Client,
     jobs: mpsc::UnboundedSender<Job>,
@@ -1193,6 +1234,8 @@ struct Worker {
     system_fonts: Vec<String>,
     /// Last observed host UI language tag so the "Follow System" font option stays localized.
     ui_lang_observed: String,
+    /// Active sleep timer (countdown or pause at end of the current track).
+    sleep_timer: SleepTimer,
 }
 
 pub struct PlaylistBatch {
@@ -1573,6 +1616,7 @@ pub async fn run(
         mini_opening_until: None,
         system_fonts: init_fonts.system_fonts,
         ui_lang_observed,
+        sleep_timer: SleepTimer::Off,
     };
     worker.load_history();
     if let Some(folder) = store::phone_music_dir() {
@@ -2996,6 +3040,10 @@ impl Worker {
                 self.open(id, None);
             }
             Job::Fail(message) => self.shared.fail(message),
+            Job::SetSleepTimer(minutes) => self.set_sleep_timer(minutes),
+            Job::SetSleepTimerCustom(text) => self.set_sleep_timer_custom(text),
+            Job::SetSleepTimerEndOfTrack => self.set_sleep_timer_end_of_track(),
+            Job::ClearSleepTimer => self.clear_sleep_timer(),
             Job::SetSongs(source, songs) => match source {
                 Source::Daily => self.daily = songs,
                 Source::Search => self.results = songs,
@@ -3219,7 +3267,7 @@ impl Worker {
                     return;
                 }
                 self.failures = 0;
-                self.paused = false;
+                let start_paused = self.paused;
                 self.stream = Some(stream.clone());
                 let gain = self.shared.read(|s| self.normalization.gain_for_play(s.loudness_enabled, &s.loudness_provider));
                 self.audio.play(token, stream, gain);
@@ -3227,6 +3275,13 @@ impl Worker {
                 if from > 0.0 {
                     self.audio.seek(from);
                     self.moved_to(from);
+                }
+                if start_paused {
+                    self.audio.pause();
+                    self.resume.place(self.at, from);
+                    self.shared.live(|live| {
+                        live.since = 0.0;
+                    });
                 }
                 if let Some(song) = self.queue.get(self.at).cloned() {
                     self.record(song);
@@ -3240,7 +3295,7 @@ impl Worker {
                 let shown = shown_lines(&self.lines);
                 self.shared.update(|s| {
                     s.buffering = false;
-                    s.playing = true;
+                    s.playing = !start_paused;
                     s.preview = preview;
                     if !format.is_empty() {
                         s.format = format;
@@ -6762,6 +6817,142 @@ impl Worker {
         }
     }
 
+    fn set_sleep_timer(&mut self, minutes: i64) {
+        if !(MIN_SLEEP_TIMER_MINUTES..=MAX_SLEEP_TIMER_MINUTES).contains(&minutes) {
+            self.shared.fail("定时关闭时长需在 1 到 480 分钟之间");
+            return;
+        }
+        let secs = (minutes as u64) * 60;
+        let deadline = Instant::now() + Duration::from_secs(secs);
+        self.sleep_timer = SleepTimer::Until { deadline, minutes };
+        let configured = match self.sleep_timer {
+            SleepTimer::Until { minutes, .. } => minutes,
+            _ => 0,
+        };
+        let countdown = format_sleep_countdown(secs);
+        self.shared.update(|s| {
+            s.sleep_timer_active = true;
+            s.sleep_timer_end_of_track = false;
+            s.sleep_timer_minutes = configured;
+            s.sleep_timer_countdown = countdown;
+        });
+    }
+
+    fn set_sleep_timer_custom(&mut self, text: String) {
+        match parse_sleep_timer_minutes(&text) {
+            Ok(minutes) => self.set_sleep_timer(minutes),
+            Err(message) => self.shared.fail(message),
+        }
+    }
+
+    fn set_sleep_timer_end_of_track(&mut self) {
+        self.sleep_timer = SleepTimer::EndOfTrack;
+        self.shared.update(|s| {
+            s.sleep_timer_active = true;
+            s.sleep_timer_end_of_track = true;
+            s.sleep_timer_minutes = 0;
+            s.sleep_timer_countdown.clear();
+        });
+    }
+
+    fn clear_sleep_timer(&mut self) {
+        self.sleep_timer = SleepTimer::Off;
+        if self.shared.read(|s| {
+            s.sleep_timer_active
+                || s.sleep_timer_end_of_track
+                || s.sleep_timer_minutes != 0
+                || !s.sleep_timer_countdown.is_empty()
+        }) {
+            self.shared.update(|s| {
+                s.sleep_timer_active = false;
+                s.sleep_timer_end_of_track = false;
+                s.sleep_timer_minutes = 0;
+                s.sleep_timer_countdown.clear();
+            });
+        }
+    }
+
+    /// Idempotently pause playback without ever resuming an already-paused track.
+    fn pause_playback(&mut self) {
+        let (has_song, buffering, playing) =
+            self.shared.read(|s| (s.current.is_some(), s.buffering, s.playing));
+        if !has_song {
+            return;
+        }
+        if buffering {
+            // `Job::Ready` checks `self.paused` and starts the stream paused.
+            self.paused = true;
+            return;
+        }
+        if self.left_at.is_some() {
+            self.paused = true;
+            if playing {
+                self.shared.update(|s| s.playing = false);
+                self.show_now_playing(None);
+                self.show_desktop_lyrics();
+                self.speaker_lyrics();
+                self.tell_playback();
+            }
+            return;
+        }
+        if self.paused && !playing {
+            return;
+        }
+        self.paused = true;
+        self.resume.place(self.at, self.position);
+        self.audio.pause();
+        self.shared.update(|s| s.playing = false);
+        self.shared.live(|live| {
+            live.since = 0.0;
+        });
+        self.report_to_room(false);
+        self.show_now_playing(None);
+        self.show_desktop_lyrics();
+        self.speaker_lyrics();
+        self.tell_playback();
+    }
+
+    /// Park an ended track at 0:00 in the paused state so a subsequent `toggle()`
+    /// reloads it cleanly instead of resuming a drained audio sink.
+    fn stop_at_track_end(&mut self) {
+        self.paused = true;
+        self.left_at = Some(0.0);
+        self.position = 0.0;
+        self.resume.place(self.at, 0.0);
+        self.audio.pause();
+        self.shared.update(|s| s.playing = false);
+        self.shared.live(|live| {
+            live.progress = 0.0;
+            live.elapsed = "0:00".into();
+            live.since = 0.0;
+        });
+        self.report_to_room(false);
+        self.show_now_playing(Some(0.0));
+        self.show_desktop_lyrics();
+        self.speaker_lyrics();
+        self.tell_playback();
+    }
+
+    /// Advance the countdown sleep timer. Returns `true` when the deadline fired.
+    fn tick_sleep_timer(&mut self) -> bool {
+        let SleepTimer::Until { deadline, .. } = self.sleep_timer else {
+            return false;
+        };
+        let now = Instant::now();
+        if now >= deadline {
+            self.clear_sleep_timer();
+            self.pause_playback();
+            return true;
+        }
+        let remaining = deadline.saturating_duration_since(now);
+        let secs = remaining.as_secs() + u64::from(remaining.subsec_nanos() > 0);
+        let formatted = format_sleep_countdown(secs);
+        if self.shared.read(|s| s.sleep_timer_countdown != formatted) {
+            self.shared.update(|s| s.sleep_timer_countdown = formatted);
+        }
+        false
+    }
+
     /// Back from browsing: the lines blurred again and the lyrics at the
     /// sung line, or at `line` when one was chosen.
     fn settle(&mut self, line: Option<i64>) {
@@ -6874,8 +7065,20 @@ impl Worker {
                 s.usb_format = status.usb_format.clone();
             });
         }
+        if self.tick_sleep_timer() {
+            if status.ended == Some(self.token) {
+                self.finish_listening();
+                self.stop_at_track_end();
+            }
+            return;
+        }
         if status.ended == Some(self.token) {
             self.finish_listening();
+            if matches!(self.sleep_timer, SleepTimer::EndOfTrack) {
+                self.clear_sleep_timer();
+                self.stop_at_track_end();
+                return;
+            }
             // In a room one side moves it on, and the other follows.
             if self.room.as_ref().is_some_and(|room| !room.leads()) {
                 self.room_song_ended = Some(Instant::now());
@@ -8166,5 +8369,51 @@ mod font_settings_tests {
         assert_eq!(restored.lyric_align, LyricAlign::Center);
         assert_eq!(restored.lyric_metrics.desktop_current, 37);
         assert_eq!(restored.lyric_metrics.padding_y, 11);
+    }
+}
+
+#[cfg(test)]
+mod sleep_timer_tests {
+    use super::{format_sleep_countdown, parse_sleep_timer_minutes, state_from_settings};
+    use serde_json::json;
+
+    #[test]
+    fn countdown_formatting_switches_between_mm_ss_and_h_mm_ss() {
+        assert_eq!(format_sleep_countdown(0), "0:00");
+        assert_eq!(format_sleep_countdown(5), "0:05");
+        assert_eq!(format_sleep_countdown(59), "0:59");
+        assert_eq!(format_sleep_countdown(60), "1:00");
+        assert_eq!(format_sleep_countdown(899), "14:59");
+        assert_eq!(format_sleep_countdown(900), "15:00");
+        assert_eq!(format_sleep_countdown(3599), "59:59");
+        assert_eq!(format_sleep_countdown(3600), "1:00:00");
+        assert_eq!(format_sleep_countdown(3661), "1:01:01");
+        assert_eq!(format_sleep_countdown(3900), "1:05:00");
+        assert_eq!(format_sleep_countdown(480 * 60), "8:00:00");
+    }
+
+    #[test]
+    fn custom_minutes_parsing_enforces_bounds_and_integers() {
+        assert_eq!(parse_sleep_timer_minutes("1"), Ok(1));
+        assert_eq!(parse_sleep_timer_minutes(" 20 "), Ok(20));
+        assert_eq!(parse_sleep_timer_minutes("480"), Ok(480));
+
+        assert!(parse_sleep_timer_minutes("0").is_err());
+        assert!(parse_sleep_timer_minutes("-5").is_err());
+        assert!(parse_sleep_timer_minutes("481").is_err());
+        assert!(parse_sleep_timer_minutes("999").is_err());
+        assert!(parse_sleep_timer_minutes("").is_err());
+        assert!(parse_sleep_timer_minutes("   ").is_err());
+        assert!(parse_sleep_timer_minutes("abc").is_err());
+        assert!(parse_sleep_timer_minutes("15.5").is_err());
+    }
+
+    #[test]
+    fn sleep_timer_defaults_are_inactive() {
+        let state = state_from_settings(&json!({}));
+        assert!(!state.sleep_timer_active);
+        assert!(!state.sleep_timer_end_of_track);
+        assert_eq!(state.sleep_timer_minutes, 0);
+        assert!(state.sleep_timer_countdown.is_empty());
     }
 }
