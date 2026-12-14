@@ -280,7 +280,7 @@ pub enum Job {
     /// Only clean, complete, non-preview transfers are eligible for whole-track analysis.
     SourceComplete { token: u64, stream: Stream },
     SourceIncomplete { token: u64 },
-    SourceMeasured { token: u64, key: Option<String>, info: Option<loudness::Info> },
+    SourceMeasured { token: u64, key: Option<String>, fallback_key: Option<String>, info: Option<loudness::Info> },
     Ready { token: u64, stream: Stream, preview: bool, lines: Vec<lyrics::Line>, format: String },
     /// How the playing local file is encoded, read from its header.
     Format { token: u64, format: String },
@@ -3202,8 +3202,8 @@ impl Worker {
                     self.tell_loudness();
                 }
             }
-            Job::SourceMeasured { token, key, info } => {
-                self.normalization.measured(token == self.token, key, info);
+            Job::SourceMeasured { token, key, fallback_key, info } => {
+                self.normalization.measured(token == self.token, key, fallback_key, info);
                 if token == self.token { self.tell_loudness(); }
             }
             Job::Ready { token, stream, preview, lines, format } => {
@@ -5769,23 +5769,25 @@ impl Worker {
                 // The service's gain/peak have no verified reference or units. Identify
                 // the actual encode, then measure it; never treat a song id as a master.
                 let key = loudness::online_key(song.id, data);
+                let fallback_key = loudness::online_fallback_key(song.id, data);
                 let _ = jobs.send(Job::SourcePrepared {
-                    token, level: SourceLevel::new(key.clone(), None, preview),
+                    token,
+                    level: SourceLevel::new(key.clone(), None, preview).with_fallback(fallback_key.clone()),
                 });
-                Ok::<_, String>((url, preview, streamed(data), key))
+                Ok::<_, String>((url, preview, streamed(data), key, fallback_key))
             };
             let lyric_query = Query::new().param("id", &id);
             let lyric = client.lyric_new(&lyric_query);
             let (url, lyric) = tokio::join!(url, lyric);
             let lines = lyric.map(|r| lyrics::of_answer(&r.body, by_word)).unwrap_or_default();
             let response = match url {
-                Ok((url, preview, format, key)) => match http.get(&url).send().await.and_then(|r| r.error_for_status()) {
-                    Ok(response) => Ok((response, preview, format, key)),
+                Ok((url, preview, format, key, fallback_key)) => match http.get(&url).send().await.and_then(|r| r.error_for_status()) {
+                    Ok(response) => Ok((response, preview, format, key, fallback_key)),
                     Err(e) => Err(format!("下载《{}》失败：{e}", song.name)),
                 },
                 Err(message) => Err(message),
             };
-            let (mut response, preview, format, key) = match response {
+            let (mut response, preview, format, key, fallback_key) = match response {
                 Ok(found) => found,
                 Err(message) => {
                     let _ = jobs.send(Job::Failed { token, message });
@@ -5793,16 +5795,18 @@ impl Worker {
                 }
             };
             // It plays from the first bytes on; the rest follows.
-            let whole = !preview && response.status() == reqwest::StatusCode::OK
-                && !response.headers().contains_key(reqwest::header::CONTENT_RANGE);
+            let whole = !preview && normalization::is_whole_response(&response);
             if !whole && !preview {
                 let _ = jobs.send(Job::SourcePrepared { token, level: SourceLevel::partial() });
             } else if whole && key.is_none()
                 && let Some(key) = normalization::etag_key(song.id, &response)
             {
-                let _ = jobs.send(Job::SourcePrepared { token, level: SourceLevel::new(Some(key), None, false) });
+                let _ = jobs.send(Job::SourcePrepared {
+                    token,
+                    level: SourceLevel::new(Some(key), None, false).with_fallback(fallback_key.clone()),
+                });
             }
-            let stream = Stream::new(response.content_length());
+            let stream = Stream::new(normalization::response_length(&response));
             let _ = jobs.send(Job::Ready { token, stream: stream.clone(), preview, lines, format });
             loop {
                 match response.chunk().await {

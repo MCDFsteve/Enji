@@ -18,6 +18,8 @@ use symphonia::core::{audio::{Channels, SampleBuffer, SignalSpec}, errors::Error
 
 pub const TARGET_LUFS: f32 = -18.0;
 const CEILING_DB: f32 = -1.0;
+const MAX_LIMITER_HEADROOM_DB: f32 = 6.0;
+const MAX_BOOST_DB: f32 = 9.0;
 const MAX_ENTRIES: usize = 2048;
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
 
@@ -58,6 +60,38 @@ impl Info {
 
     pub fn gain_db(&self) -> f32 {
         self.limit_gain_db(match self.level {
+            Level::Integrated(lufs) => TARGET_LUFS - lufs,
+            Level::ReplayGain(db) => db,
+        })
+    }
+
+    fn playback_linear_ceiling_db(&self) -> f32 {
+        match self.level {
+            Level::Integrated(_) => match (self.true_peak_dbtp, self.sample_peak_dbfs) {
+                (Some(tp), Some(sp)) => (CEILING_DB - tp).min(CEILING_DB - sp),
+                (Some(tp), None) => CEILING_DB - tp,
+                // >= 192 kHz measured tracks already carry >= 4x oversampled resolution.
+                (None, Some(sp)) => CEILING_DB - sp,
+                (None, None) => 0.0,
+            },
+            Level::ReplayGain(_) => {
+                self.sample_peak_dbfs.map_or(0.0, |sp| (CEILING_DB - sp).min(0.0))
+            }
+        }
+    }
+
+    /// Playback gain ceiling paired with the output soft peak limiter on positive
+    /// gains. Preserves exact linear gain when headroom is sufficient, and lets
+    /// high-dynamic quiet tracks (including >= 192 kHz masters) reach target loudness.
+    pub fn limit_playback_gain_db(&self, requested: f32) -> f32 {
+        let requested = if requested.is_finite() { requested.clamp(-120.0, 60.0) } else { 0.0 };
+        let linear = self.playback_linear_ceiling_db();
+        let ceiling = linear.max((linear + MAX_LIMITER_HEADROOM_DB).min(MAX_BOOST_DB));
+        requested.min(ceiling)
+    }
+
+    pub fn playback_gain_db(&self) -> f32 {
+        self.limit_playback_gain_db(match self.level {
             Level::Integrated(lufs) => TARGET_LUFS - lufs,
             Level::ReplayGain(db) => db,
         })
@@ -130,6 +164,30 @@ pub fn online_key(id: i64, data: &Value) -> Option<String> {
     }
     let variant = json!([id, "md5", md5.to_ascii_lowercase()]);
     Some(format!("netease-v1:{}", hex_digest(variant.to_string().as_bytes())))
+}
+
+/// Secondary pre-play lookup key derived from stable `song_url_v1` encoding metadata
+/// when no strong `md5` or ETag is available before download. Always paired with
+/// post-download strong-key (`bytes-v1:` / `etag`) verification so a remaster updates it.
+pub fn online_fallback_key(id: i64, data: &Value) -> Option<String> {
+    if id <= 0 || !data["freeTrialInfo"].is_null() || data["id"].as_i64().is_some_and(|actual| actual != id) {
+        return None;
+    }
+    let level = data["level"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_ascii_lowercase);
+    let codec = data["encodeType"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| data["type"].as_str().map(str::trim).filter(|s| !s.is_empty()))
+        .map(str::to_ascii_lowercase);
+    let br = data["br"].as_u64().filter(|&v| v > 0);
+    let size = data["size"].as_u64().filter(|&v| v > 0);
+    let time = data["time"].as_u64().filter(|&v| v > 0);
+    if size.is_none() && !(br.is_some() && (codec.is_some() || level.is_some())) {
+        return None;
+    }
+    let variant = json!([id, level, codec, br, size, time]);
+    Some(format!("netease-meta-v1:{}", hex_digest(variant.to_string().as_bytes())))
 }
 
 /// Last resort for a complete source with no trustworthy version identifier.
@@ -390,24 +448,36 @@ pub fn measure(stream: &Stream, expected_seconds: f64, cancel: &AtomicBool) -> O
     if raw.as_ref().is_some_and(|r| !r.complete()) { return None; }
     // For ADTS or MP3 without a frame-count tag Symphonia *estimates* the
     // duration from bitrate and the file size, including a possible fragment.
-    // It is not independent evidence. Ogg only publishes n_frames after EOS.
+    // It is not independent evidence. Ogg only publishes n_frames after EOS,
+    // so re-read the live track parameters from the demuxer now.
+    let params = input.format.tracks().iter()
+        .find(|track| track.id == input.track)
+        .map_or(&input.params, |track| &track.codec_params);
     let counted = raw.as_ref().is_none_or(|r| r.counted);
-    let declared = input.params.n_frames.filter(|&v| counted && v > 0);
+    let declared = params.n_frames.or(input.params.n_frames).filter(|&v| counted && v > 0);
+    let start_ts = params.start_ts;
+    let time_base = params.time_base.or(input.params.time_base);
     if let Some(ticks) = declared {
-        if packet_end? < input.params.start_ts.checked_add(ticks)? { return None; }
-        let pcm = input.params.time_base.map_or(ticks as f64, |b| {
+        if packet_end? < start_ts.checked_add(ticks)? { return None; }
+        let pcm = time_base.map_or(ticks as f64, |b| {
             ticks as f64 * f64::from(b.numer) * f64::from(spec.rate) / f64::from(b.denom)
         });
         if frames as f64 + 0.5 < pcm { return None; }
     } else if verified != Some(true) && raw.is_none() {
         return None; // A missing container end/length cannot be proven by rounded catalogue time.
     }
+    let proven = declared.is_some() || verified == Some(true);
     let seconds = frames as f64 / f64::from(spec.rate);
     if expected_seconds.is_finite() && expected_seconds > 0.0 {
-        // Catalogue times may be rounded or include a codec's priming/padding.
-        // A different edit, an undeclared trial or a partial download is not this track.
-        if (seconds - expected_seconds).abs() > 0.5 { return None; }
-    } else if declared.is_none() && verified != Some(true) {
+        // Catalogue times may differ from Hi-Res/remastered files by a few seconds
+        // or include codec priming/padding, while still rejecting short trials and cuts.
+        let tolerance = if proven {
+            (expected_seconds * 0.05).max(5.0)
+        } else {
+            (expected_seconds * 0.02).max(1.5)
+        };
+        if (seconds - expected_seconds).abs() > tolerance { return None; }
+    } else if !proven {
         // A raw fragment ending on a packet boundary looks just like clean EOF.
         return None;
     }
@@ -486,6 +556,51 @@ mod tests {
         let high = measure(&received(&wav(192_000, 192_000, quarter_rate)), 1.0, &cancel).unwrap();
         assert!(high.sample_peak_dbfs().is_some() && high.true_peak_dbtp().is_none());
         assert_eq!(high.limit_gain_db(10.0), 0.0);
+        assert!(high.limit_playback_gain_db(10.0) > 0.0);
+        let quiet_192k = |n: u32| (f64::from(n) * std::f64::consts::TAU * 1_000.0 / 192_000.0).sin() * 10.0f64.powf(-23.0 / 20.0);
+        let high_quiet = measure(&received(&wav(192_000, 192_000, quiet_192k)), 1.0, &cancel).unwrap();
+        assert_eq!(high_quiet.gain_db(), 0.0);
+        assert!((high_quiet.playback_gain_db() - 5.0).abs() < 0.3);
+    }
+
+    #[test]
+    fn playback_gain_lifts_quiet_high_dynamic_and_hires_tracks_within_limiter_budget() {
+        // Loud pop track: attenuated cleanly, never boosted.
+        let pop = Info { level: Level::Integrated(-8.0), sample_peak_dbfs: Some(-0.2), true_peak_dbtp: Some(-0.1) };
+        assert_eq!(pop.playback_gain_db(), -10.0);
+
+        // Quiet ballad with a single hot transient: hits -18 LUFS target (+3 dB) instead of -0.8 dB.
+        let ballad = Info { level: Level::Integrated(-21.0), sample_peak_dbfs: Some(-0.3), true_peak_dbtp: Some(-0.2) };
+        assert!((ballad.gain_db() + 0.8).abs() < 1e-5);
+        assert!((ballad.playback_gain_db() - 3.0).abs() < 1e-5);
+
+        // Very quiet track with loud peak: capped at linear ceiling + MAX_LIMITER_HEADROOM_DB.
+        let limited = Info { level: Level::Integrated(-32.0), sample_peak_dbfs: Some(-3.0), true_peak_dbtp: Some(-1.5) };
+        assert_eq!(limited.gain_db(), 0.5);
+        assert_eq!(limited.playback_gain_db(), 6.5);
+        assert_eq!(limited.limit_playback_gain_db(20.0), 6.5);
+        assert_eq!(limited.limit_playback_gain_db(f32::INFINITY), 0.0);
+
+        // Quiet track with moderate peak: capped at MAX_BOOST_DB.
+        let moderate = Info { level: Level::Integrated(-30.0), sample_peak_dbfs: Some(-5.5), true_peak_dbtp: Some(-5.0) };
+        assert_eq!(moderate.playback_gain_db(), MAX_BOOST_DB);
+
+        // Ultra-quiet track with huge linear headroom: stays monotonic without dropping below linear ceiling.
+        let ultra_quiet = Info { level: Level::Integrated(-30.0), sample_peak_dbfs: Some(-12.5), true_peak_dbtp: Some(-12.0) };
+        assert_eq!(ultra_quiet.playback_gain_db(), 11.0);
+
+        // >= 192 kHz measured track (sample_peak only): uses sample peak as linear baseline + limiter budget.
+        let hires = Info { level: Level::Integrated(-22.0), sample_peak_dbfs: Some(-3.0), true_peak_dbtp: None };
+        assert_eq!(hires.gain_db(), 0.0);
+        assert_eq!(hires.playback_gain_db(), 4.0);
+        assert_eq!(hires.limit_playback_gain_db(12.0), 8.0);
+
+        // ReplayGain tag: attenuation stays untouched; positive boost bounded by limiter budget.
+        let rg_down = Info::replaygain("-6.0 dB", Some("0.9")).unwrap();
+        assert_eq!(rg_down.playback_gain_db(), -6.0);
+        let rg_up = Info::replaygain("+8.0 dB", None).unwrap();
+        assert_eq!(rg_up.gain_db(), 0.0);
+        assert_eq!(rg_up.playback_gain_db(), MAX_LIMITER_HEADROOM_DB);
     }
 
     #[test]
@@ -513,6 +628,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let mut wav = wav(48_000, 48_000, |n| (f64::from(n) * 0.2).sin() / 2.0);
         let full = received(&wav);
+        assert!(measure(&full, 3.5, &cancel).is_some(), "small master/catalogue duration drift is accepted for proven containers");
         assert!(measure(&full, 30.0, &cancel).is_none(), "a short edit/trial is not the full song");
         assert!(measure(&full, 1.0, &AtomicBool::new(true)).is_none());
         wav.truncate(wav.len() - 1);
@@ -551,6 +667,49 @@ mod tests {
         let cancel = AtomicBool::new(false);
         assert_ne!(content_key(&received(b"masterA"), &cancel), content_key(&received(b"masterB"), &cancel));
         assert!(content_key(&received(b"masterA"), &AtomicBool::new(true)).is_none());
+    }
+
+    #[test]
+    fn online_fallback_key_tracks_encoding_metadata_and_ignores_signed_urls() {
+        let mut data = json!({
+            "id": 42,
+            "size": 900_000,
+            "br": 320_000,
+            "type": "MP3",
+            "encodeType": "mp3",
+            "level": "ExHigh",
+            "time": 215_000,
+            "url": "https://cdn-a.invalid/song.mp3?token=1"
+        });
+        assert!(online_key(42, &data).is_none());
+        let key = online_fallback_key(42, &data).unwrap();
+        assert!(key.starts_with("netease-meta-v1:"));
+
+        // Signed URL changes and case differences do not change the fallback key.
+        data["url"] = json!("https://cdn-b.invalid/song.mp3?token=2");
+        data["level"] = json!("exhigh");
+        data["encodeType"] = json!("MP3");
+        assert_eq!(online_fallback_key(42, &data).as_deref(), Some(key.as_str()));
+
+        // Falling back from encodeType to type yields the same key for matching codec.
+        data.as_object_mut().unwrap().remove("encodeType");
+        assert_eq!(online_fallback_key(42, &data).as_deref(), Some(key.as_str()));
+
+        // Encoding metadata changes produce a distinct key.
+        let mut diff_size = data.clone();
+        diff_size["size"] = json!(900_001);
+        assert_ne!(online_fallback_key(42, &diff_size).as_deref(), Some(key.as_str()));
+
+        let mut diff_level = data.clone();
+        diff_level["level"] = json!("lossless");
+        assert_ne!(online_fallback_key(42, &diff_level).as_deref(), Some(key.as_str()));
+
+        // Rejects mismatched ids, invalid ids, trials, and empty metadata.
+        assert!(online_fallback_key(0, &data).is_none());
+        assert!(online_fallback_key(43, &data).is_none());
+        assert!(online_fallback_key(42, &json!({"id": 42})).is_none());
+        data["freeTrialInfo"] = json!({"start": 0, "end": 30});
+        assert!(online_fallback_key(42, &data).is_none());
     }
 
     #[test]

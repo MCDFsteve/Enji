@@ -1248,6 +1248,83 @@ fn routed_gain(requested: f32, bit_perfect: bool) -> f32 {
     if bit_perfect || !requested.is_finite() { 0.0 } else { requested.clamp(-120.0, 60.0) }
 }
 
+/// Transparent below -2.0 dBFS (1:1 pass-through), smoothly saturating transients
+/// via a C2-continuous hyperbolic tangent knee to stay strictly below -0.5 dBFS.
+fn soft_limit_sample(sample: f32) -> f32 {
+    const KNEE: f32 = 0.794_328_23; // 10^(-2.0 / 20)
+    const CEIL: f32 = 0.944_060_88; // 10^(-0.5 / 20)
+    const SPAN: f32 = CEIL - KNEE;
+    if !sample.is_finite() {
+        return 0.0;
+    }
+    let abs = sample.abs();
+    if abs <= KNEE {
+        sample
+    } else {
+        sample.signum() * (KNEE + SPAN * ((abs - KNEE) / SPAN).tanh())
+    }
+}
+
+/// Lightweight per-sample gain + peak protection wrapper used only for positive
+/// normalization gains on non-bit-perfect routes.
+struct PeakLimitedSource<S> {
+    input: S,
+    factor: f32,
+}
+
+impl<S> PeakLimitedSource<S> {
+    fn new(input: S, factor: f32) -> Self {
+        Self { input, factor }
+    }
+}
+
+impl<S> Iterator for PeakLimitedSource<S>
+where
+    S: Source<Item = f32>,
+{
+    type Item = f32;
+
+    #[inline]
+    fn next(&mut self) -> Option<f32> {
+        self.input.next().map(|sample| soft_limit_sample(sample * self.factor))
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.input.size_hint()
+    }
+}
+
+impl<S> Source for PeakLimitedSource<S>
+where
+    S: Source<Item = f32>,
+{
+    #[inline]
+    fn current_frame_len(&self) -> Option<usize> {
+        self.input.current_frame_len()
+    }
+
+    #[inline]
+    fn channels(&self) -> u16 {
+        self.input.channels()
+    }
+
+    #[inline]
+    fn sample_rate(&self) -> u32 {
+        self.input.sample_rate()
+    }
+
+    #[inline]
+    fn total_duration(&self) -> Option<Duration> {
+        self.input.total_duration()
+    }
+
+    #[inline]
+    fn try_seek(&mut self, pos: Duration) -> Result<(), rodio::source::SeekError> {
+        self.input.try_seek(pos)
+    }
+}
+
 enum StartError {
     Decode(String),
     Output(String),
@@ -1301,6 +1378,8 @@ fn start_with_pause(
     }
     if gain_db == 0.0 {
         sink.append(source);
+    } else if gain_db > 0.0 {
+        sink.append(PeakLimitedSource::new(source, 10.0f32.powf(gain_db / 20.0)));
     } else {
         sink.append(source.amplify(10.0f32.powf(gain_db / 20.0)));
     }
@@ -1720,5 +1799,60 @@ mod tests {
         let clicks = left.windows(3).filter(|w| (w[2] - 2.0 * w[1] + w[0]).abs() > 0.02).count();
         assert!(left.len() > 90_000, "{} frames", left.len());
         assert_eq!((swapped, clicks), (0, 0));
+    }
+
+    #[test]
+    fn soft_limiter_is_transparent_below_knee_and_caps_hot_transients() {
+        for x in [-0.79, -0.5, -0.1, 0.0, 0.1, 0.5, 0.79] {
+            assert_eq!(super::soft_limit_sample(x), x);
+        }
+        assert_eq!(super::soft_limit_sample(f32::NAN), 0.0);
+        assert_eq!(super::soft_limit_sample(f32::INFINITY), 0.0);
+        assert_eq!(super::soft_limit_sample(f32::NEG_INFINITY), 0.0);
+
+        let mut prev = 0.0f32;
+        for x in [0.794, 0.85, 1.0, 1.5] {
+            let y = super::soft_limit_sample(x);
+            assert!(y > prev && y <= 0.944_061, "x={x} -> y={y}");
+            assert!((super::soft_limit_sample(-x) + y).abs() < 1e-6);
+            prev = y;
+        }
+        for x in [2.0, 10.0] {
+            let y = super::soft_limit_sample(x);
+            assert!(y >= prev && y <= 0.944_061, "x={x} -> y={y}");
+            assert!((super::soft_limit_sample(-x) + y).abs() < 1e-6);
+            prev = y;
+        }
+    }
+
+    #[test]
+    fn peak_limited_source_preserves_seek_linear_body_and_bounds_boosted_peaks() {
+        use rodio::Source;
+        use std::time::Duration;
+        let wav = tone();
+        let stream = Stream::new(Some(wav.len() as u64));
+        stream.push(&wav);
+        stream.finish();
+
+        // +3 dB keeps tone() below -2 dBFS, so every sample stays exact 1:1 linear after seek.
+        let linear_factor = 10.0f32.powf(3.0 / 20.0);
+        let mut original = Decoded::open(&stream).unwrap();
+        let mut boosted = super::PeakLimitedSource::new(Decoded::open(&stream).unwrap(), linear_factor);
+        assert_eq!(boosted.channels(), original.channels());
+        assert_eq!(boosted.sample_rate(), original.sample_rate());
+        assert_eq!(boosted.total_duration(), original.total_duration());
+        let at = Duration::from_millis(300);
+        original.try_seek(at).unwrap();
+        boosted.try_seek(at).unwrap();
+        let a: Vec<_> = original.by_ref().take(1000).collect();
+        let b: Vec<_> = boosted.by_ref().take(1000).collect();
+        assert!(a.iter().zip(b).all(|(x, y)| (x * linear_factor - y).abs() < 1e-6));
+
+        // +9 dB pushes left channel peaks above 0 dBFS; soft limiter bounds them strictly below -0.5 dBFS.
+        let hot_factor = 10.0f32.powf(9.0 / 20.0);
+        let hot = super::PeakLimitedSource::new(Decoded::open(&stream).unwrap(), hot_factor);
+        let samples: Vec<f32> = hot.take(2000).collect();
+        let peak = samples.iter().fold(0.0f32, |acc, &s| acc.max(s.abs()));
+        assert!(peak > 0.85 && peak <= 0.944_061, "unexpected limited peak {peak}");
     }
 }
