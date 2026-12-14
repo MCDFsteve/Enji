@@ -3476,6 +3476,8 @@ impl Worker {
             s.lyrics_near.clear();
             s.has_lyrics = false;
             s.line = 0;
+            s.scroll_to = 0;
+            s.scroll_tick += 1;
             s.browsing = false;
             downloads_changed(s);
             sung(s);
@@ -5728,6 +5730,8 @@ impl Worker {
             s.lyrics_near.clear();
             s.has_lyrics = false;
             s.line = 0;
+            s.scroll_to = 0;
+            s.scroll_tick += 1;
             s.browsing = false;
             s.format.clear();
             sung(s);

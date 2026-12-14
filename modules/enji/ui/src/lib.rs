@@ -2771,6 +2771,7 @@ pub fn side_now_playing(
                     }
                 }
                 Watch(value: app.scroll_tick) => draft.line.set(app.scroll_to)
+                Watch(value: app.current_id) => draft.browsing.set(false)
             }
             // Android's Back closes it, as the button beside the song does.
             Shortcut(key: "escape") => draft.now.set(false)
@@ -2909,6 +2910,7 @@ pub fn phone_now_playing(
                     phone_controls(app: app, song: song)
                 }
                 Watch(value: app.scroll_tick) => draft.line.set(app.scroll_to)
+                Watch(value: app.current_id) => draft.browsing.set(false)
             }
             // Android's Back closes it, as the button at its top does.
             Shortcut(key: "escape") => draft.now.set(false)
@@ -3066,6 +3068,7 @@ pub fn now_playing(
                     Spacer
                 }
                 Watch(value: app.scroll_tick) => draft.line.set(app.scroll_to)
+                Watch(value: app.current_id) => draft.browsing.set(false)
                 Shortcut(key: "escape") => draft.now.set(false)
                 Shortcut(key: "cmd+=", enabled: app.panel == Panel::Lyrics) => app.step_lyric_size(true)
                 Shortcut(key: "cmd+-", enabled: app.panel == Panel::Lyrics) => app.step_lyric_size(false)
@@ -3655,6 +3658,7 @@ pub fn watch_now_playing(
                     }
                 }
                 Watch(value: app.scroll_tick) => draft.line.set(app.scroll_to)
+                Watch(value: app.current_id) => draft.browsing.set(false)
             } else {
                 Column(align: center, padding_x: 20) {
                     Spacer
