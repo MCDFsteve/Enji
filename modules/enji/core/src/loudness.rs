@@ -51,6 +51,7 @@ impl Info {
 
     /// Apply the same safety ceiling to built-in and plugin gain decisions. A
     /// sample peak is a lower bound on the true peak, never permission to boost.
+    #[cfg(test)]
     pub fn limit_gain_db(&self, requested: f32) -> f32 {
         let requested = if requested.is_finite() { requested.clamp(-120.0, 60.0) } else { 0.0 };
         let ceiling = self.true_peak_dbtp.map_or(0.0, |peak| CEILING_DB - peak);
@@ -58,6 +59,7 @@ impl Info {
         requested.min(ceiling)
     }
 
+    #[cfg(test)]
     pub fn gain_db(&self) -> f32 {
         self.limit_gain_db(match self.level {
             Level::Integrated(lufs) => TARGET_LUFS - lufs,
