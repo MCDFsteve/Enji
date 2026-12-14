@@ -78,6 +78,16 @@ pub mod enji {
         pub signature: String,
     }
 
+    /// A NetEase account saved on this device for switching.
+    #[value]
+    pub struct SavedAccount {
+        pub uid: i64,
+        #[content]
+        pub nickname: String,
+        pub avatar: MediaSource,
+        pub active: bool,
+    }
+
     /// What shows over the page: a playlist, an album, a singer or a user
     /// opened from it, the last opened on top.
     #[value]
@@ -642,6 +652,22 @@ pub mod enji {
         pub code_saved: bool,
         #[content]
         pub save_error: String,
+        /// Accounts saved on this device, for switching without signing in again.
+        #[keyed(uid)]
+        pub accounts: Vec<SavedAccount>,
+        /// Number of accounts saved on this device.
+        pub accounts_count: i64,
+        /// Editing the signed-in account's profile.
+        pub profile_edit_open: bool,
+        pub profile_gender: i64,
+        pub account_busy: bool,
+        #[content]
+        pub account_notice: String,
+        /// Editing the currently open owned playlist.
+        pub playlist_edit_open: bool,
+        pub playlist_edit_busy: bool,
+        #[content]
+        pub playlist_edit_notice: String,
 
         /// The account's own and saved playlists.
         #[keyed(id)]
@@ -1178,6 +1204,26 @@ pub mod enji {
         fn save_sign_in_code(&mut self) -> Result<(), CommandError>;
         /// Forget the account on this computer.
         fn sign_out(&mut self) -> Result<(), CommandError>;
+        /// Sign in to an additional NetEase account while keeping saved ones.
+        fn add_account(&mut self) -> Result<(), CommandError>;
+        /// Switch to another saved NetEase account.
+        fn switch_account(&mut self, uid: i64) -> Result<(), CommandError>;
+        /// Remove a saved NetEase account from this device.
+        fn remove_account(&mut self, uid: i64) -> Result<(), CommandError>;
+        /// Open the profile editor for the signed-in account.
+        fn begin_edit_profile(&mut self) -> Result<(), CommandError>;
+        fn cancel_edit_profile(&mut self) -> Result<(), CommandError>;
+        /// Save the signed-in account's nickname, signature and gender.
+        fn update_profile(&mut self, nickname: String, signature: String, gender: i64) -> Result<(), CommandError>;
+        /// Upload a new avatar directly to NOS (preserving animated WebP/GIF).
+        fn upload_avatar(&mut self, file: MediaSource) -> Result<(), CommandError>;
+        /// Open the editor for the currently open owned playlist.
+        fn begin_edit_playlist(&mut self) -> Result<(), CommandError>;
+        fn cancel_edit_playlist(&mut self) -> Result<(), CommandError>;
+        /// Update the currently open owned playlist's name and description.
+        fn update_playlist_info(&mut self, name: String, description: String) -> Result<(), CommandError>;
+        /// Upload a new cover for the currently open owned playlist directly to NOS.
+        fn upload_playlist_cover(&mut self, file: MediaSource) -> Result<(), CommandError>;
         /// Open a playlist in the main area and load its songs.
         fn open_playlist(&mut self, id: i64) -> Result<(), CommandError>;
         /// Open a playlist shown as a card: its name and cover show at once,

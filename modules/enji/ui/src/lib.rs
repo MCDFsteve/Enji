@@ -81,6 +81,15 @@ pub struct MainDraft {
     pub together_link: String,
     /// Port edited for the embedded WebUI.
     pub web_ui_port: String,
+    /// Editing the signed-in account's profile.
+    pub edit_nickname: String,
+    pub edit_signature: String,
+    pub edit_gender: i64,
+    pub avatar_file: MediaSource,
+    /// Editing the currently open owned playlist.
+    pub edit_playlist_name: String,
+    pub edit_playlist_desc: String,
+    pub cover_file: MediaSource,
 }
 
 // MARK: - Sidebar
@@ -90,10 +99,18 @@ pub fn account(app: enji::Client) -> impl View {
     ui! {
         if app.login == Login::In {
             Row(gap: if window.rail { 4 } else { 10 }, align: center) {
-                Image(source: app.avatar, width: 30, height: 30, fit: cover, corner: 15)
-                if !window.rail {
-                    Text(content: app.nickname, style: headline, lines: 1)
-                    Spacer
+                if window.rail {
+                    Button(id: sidebar_account_rail, label: app.nickname, variant: bare) {
+                        Image(source: app.avatar, width: 30, height: 30, fit: cover, corner: 15)
+                    } => app.open_account()
+                } else {
+                    Button(id: sidebar_account, label: app.nickname, variant: bare, width: fill) {
+                        Row(gap: 10, align: center) {
+                            Image(source: app.avatar, width: 30, height: 30, fit: cover, corner: 15)
+                            Text(content: app.nickname, style: headline, lines: 1)
+                            Spacer
+                        }
+                    } => app.open_account()
                 }
                 IconButton(id: sign_out, icon: "rectangle.portrait.and.arrow.right", prominence: plain, label: tr! { "zh-Hans" => "退出登录", "en" => "Sign Out" }) => app.sign_out()
             }
@@ -336,6 +353,27 @@ pub fn mine_page(app: enji::Client, #[session] draft: MainDraft) -> impl View {
                     ScrollView(restore_key: "mine") {
                         Column(gap: 22, padding: 18) {
                             Text(content: tr! { "zh-Hans" => "我的", "en" => "Mine" }, style: large_title)
+                            if app.netease && app.login == Login::In {
+                                Stack(variant: card) {
+                                    Button(id: mine_account, label: tr! { "zh-Hans" => "账号：{name}", "en" => "Account: {name}"; name: app.nickname }, variant: row, width: fill) {
+                                        Row(gap: 12, padding_x: 16, padding_y: 12, align: center) {
+                                            Image(source: app.avatar, width: 42, height: 42, fit: cover, corner: 21)
+                                            Text(content: app.nickname, style: headline, bold: true, lines: 1)
+                                            Spacer
+                                            if app.accounts_count > 1 {
+                                                Stack(variant: tag) {
+                                                    Column(padding_x: 8, padding_y: 3) {
+                                                        Text(content: tr! { "zh-Hans" => "{count} 个账号", "en" => "{count} accounts"; count: app.accounts_count }, style: caption, emphasis: secondary, lines: 1)
+                                                    }
+                                                }
+                                            }
+                                            Stack(variant: quiet) {
+                                                Label(title: tr! { "zh-Hans" => "打开", "en" => "Open" }, icon: "chevron.right", display: icon, font_size: 13)
+                                            }
+                                        }
+                                    } => app.open_account()
+                                }
+                            }
                             Stack(variant: card) {
                                 Column(gap: 0) {
                                     Button(id: open_local, label: tr! { "zh-Hans" => "本地音乐", "en" => "Local Music" }, variant: row) {
@@ -1228,7 +1266,7 @@ pub fn watch_account_top_header(app: enji::Client) -> impl View {
 /// The signed-in account: who it is, what NetEase counted of it, its years
 /// of listening with their annual reports, and what it played most.
 #[component]
-pub fn account_page(app: enji::Client, active: bool) -> impl View {
+pub fn account_page(app: enji::Client, active: bool, #[session] draft: MainDraft) -> impl View {
     ui! {
         if window.watch {
             watch_account_page(app: app, active: active)
@@ -1239,6 +1277,24 @@ pub fn account_page(app: enji::Client, active: bool) -> impl View {
                         back_row(app: app)
                     }
                     account_hero(app: app)
+                    if !window.tv {
+                        Column(gap: 8, align: center) {
+                            Row(gap: 10, align: center) {
+                                Button(id: pick_avatar, label: tr! { "zh-Hans" => "更换头像", "en" => "Change Avatar" }, icon: "photo", shape: capsule, enabled: !app.account_busy, pick: draft.avatar_file, files: ".webp .gif .png .jpg .jpeg") => app.upload_avatar(draft.avatar_file)
+                                Button(id: edit_profile, label: tr! { "zh-Hans" => "编辑资料", "en" => "Edit Profile" }, icon: "square.and.pencil", shape: capsule, enabled: !app.account_busy) => app.begin_edit_profile()
+                            }
+                            if app.account_busy {
+                                Row(gap: 8, align: center) {
+                                    Progress
+                                    if app.account_notice != "" {
+                                        Text(content: app.account_notice, style: caption, emphasis: secondary, lines: 1)
+                                    }
+                                }
+                            } else if app.account_notice != "" {
+                                Text(content: app.account_notice, style: caption, emphasis: secondary, lines: 2)
+                            }
+                        }
+                    }
                     if let Some(profile) = app.profile {
                         Column(gap: 10) {
                             Row(gap: 10) {
@@ -1349,6 +1405,48 @@ pub fn account_page(app: enji::Client, active: bool) -> impl View {
                                         Image(source: medal.picture, width: 64, height: 64, fit: contain, label: medal.name)
                                     }
                                 }
+                            }
+                        }
+                    }
+                    Column(gap: 8) {
+                        Column(padding_x: 16) {
+                            Text(content: tr! { "zh-Hans" => "账号", "en" => "Accounts" }, style: footnote, bold: true, emphasis: secondary)
+                        }
+                        Stack(variant: card) {
+                            Column(gap: 0) {
+                                ForEach(items: app.accounts, key: uid) |acc| {
+                                    if acc.active {
+                                        Row(gap: 12, padding_x: 16, padding_y: 10, align: center) {
+                                            Image(source: acc.avatar, width: 34, height: 34, fit: cover, corner: 17)
+                                            Text(content: acc.nickname, style: subheadline, bold: true, lines: 1)
+                                            Spacer
+                                            Stack(variant: tint) {
+                                                Label(title: tr! { "zh-Hans" => "当前账号", "en" => "Current Account" }, icon: "checkmark", display: icon, font_size: 14)
+                                            }
+                                        }
+                                    } else {
+                                        Row(gap: 6, padding_x: 8, padding_y: 4, align: center) {
+                                            Button(id: switch_account, label: acc.nickname, variant: row, width: fill) {
+                                                Row(gap: 12, padding_x: 8, padding_y: 6, align: center) {
+                                                    Image(source: acc.avatar, width: 34, height: 34, fit: cover, corner: 17)
+                                                    Text(content: acc.nickname, style: subheadline, lines: 1)
+                                                    Spacer
+                                                }
+                                            } => app.switch_account(acc.uid)
+                                            IconButton(id: remove_acc, icon: "trash", prominence: plain, label: tr! { "zh-Hans" => "移除账号", "en" => "Remove Account" }) => app.remove_account(acc.uid)
+                                        }
+                                    }
+                                    Column(padding_x: 16) { Divider }
+                                }
+                                Button(id: add_account, label: tr! { "zh-Hans" => "添加账号", "en" => "Add Account" }, variant: row, width: fill) {
+                                    Row(gap: 10, padding_x: 16, padding_y: 12, align: center) {
+                                        Stack(variant: tint) {
+                                            Label(title: tr! { "zh-Hans" => "添加账号", "en" => "Add Account" }, icon: "plus", display: icon, font_size: 15)
+                                        }
+                                        Text(content: tr! { "zh-Hans" => "添加账号", "en" => "Add Account" }, color: accent)
+                                        Spacer
+                                    }
+                                } => app.add_account()
                             }
                         }
                     }
@@ -1944,6 +2042,9 @@ pub fn playlist_actions(app: enji::Client, list: enji::Playlist) -> impl View {
             if app.opened_has_current {
                 locate_current_button(app: app)
             }
+            if app.opened_owned && !window.tv && !window.watch {
+                Button(id: edit_playlist, label: tr! { "zh-Hans" => "编辑", "en" => "Edit" }, icon: "square.and.pencil", shape: capsule, height: 36, enabled: !app.opened_loading) => app.begin_edit_playlist()
+            }
             if app.login == Login::In && app.opened_is_default {
                 Menu(id: playlist_more_default, label: tr! { "zh-Hans" => "更多", "en" => "More" }, icon: "ellipsis", style: icon, shape: capsule, height: 36) {
                     MenuItem(id: undo_default, label: tr! { "zh-Hans" => "不再直接打开这个歌单", "en" => "Stop Opening This Playlist First" }, icon: "house") => app.set_default_playlist(0)
@@ -1981,6 +2082,9 @@ pub fn phone_playlist_actions(app: enji::Client, list: enji::Playlist) -> impl V
                         locate_current_button(app: app)
                     }
                     Spacer
+                    if app.opened_owned && !window.tv && !window.watch {
+                        Button(id: phone_edit_playlist, label: tr! { "zh-Hans" => "编辑", "en" => "Edit" }, icon: "square.and.pencil", shape: capsule, height: 36, enabled: !app.opened_loading) => app.begin_edit_playlist()
+                    }
                     if app.login == Login::In && app.opened_is_default {
                         Menu(id: playlist_more_default, label: tr! { "zh-Hans" => "更多", "en" => "More" }, icon: "ellipsis", style: icon, height: 36) {
                             MenuItem(id: undo_default, label: tr! { "zh-Hans" => "不再直接打开这个歌单", "en" => "Stop Opening This Playlist First" }, icon: "house") => app.set_default_playlist(0)
@@ -4252,6 +4356,114 @@ pub fn watch_naming_dialog(app: enji::Client, #[session] draft: MainDraft) -> im
                 }
             }
             Shortcut(key: "escape") => app.cancel_naming()
+        }
+    }
+}
+
+#[component]
+pub fn profile_edit_dialog(app: enji::Client, #[session] draft: MainDraft) -> impl View {
+    ui! {
+        Modal(width: 420) {
+            Column(gap: 16, padding: 22) {
+                Text(content: tr! { "zh-Hans" => "编辑资料", "en" => "Edit Profile" }, style: title3, bold: true)
+                Column(gap: 6, align: leading) {
+                    Text(content: tr! { "zh-Hans" => "昵称", "en" => "Nickname" }, style: caption, emphasis: secondary)
+                    TextInput(id: edit_profile_nickname, label: tr! { "zh-Hans" => "昵称", "en" => "Nickname" }, label_hidden: true, value: draft.edit_nickname, prompt: tr! { "zh-Hans" => "昵称", "en" => "Nickname" })
+                }
+                Column(gap: 6, align: leading) {
+                    Text(content: tr! { "zh-Hans" => "简介", "en" => "Bio" }, style: caption, emphasis: secondary)
+                    TextInput(id: edit_profile_signature, label: tr! { "zh-Hans" => "简介", "en" => "Bio" }, label_hidden: true, value: draft.edit_signature, prompt: tr! { "zh-Hans" => "简介", "en" => "Bio" }, kind: multiline)
+                }
+                Column(gap: 6, align: leading) {
+                    Text(content: tr! { "zh-Hans" => "性别", "en" => "Gender" }, style: caption, emphasis: secondary)
+                    Row(gap: 8, align: center) {
+                        if draft.edit_gender == 0 {
+                            Button(id: gender_secret_on, label: tr! { "zh-Hans" => "保密", "en" => "Private" }, shape: capsule, prominence: prominent) => draft.edit_gender.set(0)
+                        } else {
+                            Button(id: gender_secret, label: tr! { "zh-Hans" => "保密", "en" => "Private" }, shape: capsule) => draft.edit_gender.set(0)
+                        }
+                        if draft.edit_gender == 1 {
+                            Button(id: gender_male_on, label: tr! { "zh-Hans" => "男", "en" => "Male" }, shape: capsule, prominence: prominent) => draft.edit_gender.set(1)
+                        } else {
+                            Button(id: gender_male, label: tr! { "zh-Hans" => "男", "en" => "Male" }, shape: capsule) => draft.edit_gender.set(1)
+                        }
+                        if draft.edit_gender == 2 {
+                            Button(id: gender_female_on, label: tr! { "zh-Hans" => "女", "en" => "Female" }, shape: capsule, prominence: prominent) => draft.edit_gender.set(2)
+                        } else {
+                            Button(id: gender_female, label: tr! { "zh-Hans" => "女", "en" => "Female" }, shape: capsule) => draft.edit_gender.set(2)
+                        }
+                    }
+                }
+                if app.account_busy {
+                    Row(gap: 8, align: center) {
+                        Progress
+                        if app.account_notice != "" {
+                            Text(content: app.account_notice, style: caption, emphasis: secondary, lines: 1)
+                        }
+                    }
+                } else if app.account_notice != "" {
+                    Text(content: app.account_notice, style: caption, emphasis: secondary, lines: 2)
+                }
+                Row(gap: 10) {
+                    Spacer
+                    Button(id: cancel_edit_profile, label: tr! { "zh-Hans" => "取消", "en" => "Cancel" }, enabled: !app.account_busy) => app.cancel_edit_profile()
+                    Button(id: save_profile, label: tr! { "zh-Hans" => "保存", "en" => "Save" }, prominence: prominent, enabled: draft.edit_nickname != "" && !app.account_busy) => app.update_profile(draft.edit_nickname, draft.edit_signature, draft.edit_gender)
+                }
+            }
+            Watch(value: app.profile_edit_open) => draft.edit_nickname.set(app.nickname)
+            Watch(value: app.profile_edit_open) => draft.edit_gender.set(app.profile_gender)
+            if let Some(profile) = app.profile {
+                Watch(value: app.profile_edit_open) => draft.edit_signature.set(profile.signature)
+            } else {
+                Watch(value: app.profile_edit_open) => draft.edit_signature.set("")
+            }
+            Shortcut(key: "escape") => app.cancel_edit_profile()
+        }
+    }
+}
+
+#[component]
+pub fn playlist_edit_dialog(app: enji::Client, #[session] draft: MainDraft) -> impl View {
+    ui! {
+        Modal(width: 440) {
+            Column(gap: 16, padding: 22) {
+                Text(content: tr! { "zh-Hans" => "编辑歌单", "en" => "Edit Playlist" }, style: title3, bold: true)
+                if let Some(list) = app.opened {
+                    Row(gap: 14, align: center) {
+                        Image(source: list.cover, width: 72, height: 72, fit: cover, corner: 10)
+                        Column(gap: 8, align: leading) {
+                            Button(id: pick_playlist_cover, label: tr! { "zh-Hans" => "更换封面", "en" => "Change Cover" }, icon: "photo", shape: capsule, enabled: !app.playlist_edit_busy, pick: draft.cover_file, files: ".webp .gif .png .jpg .jpeg") => app.upload_playlist_cover(draft.cover_file)
+                            if app.playlist_edit_busy {
+                                Row(gap: 8, align: center) {
+                                    Progress
+                                    if app.playlist_edit_notice != "" {
+                                        Text(content: app.playlist_edit_notice, style: caption, emphasis: secondary, lines: 1)
+                                    }
+                                }
+                            } else if app.playlist_edit_notice != "" {
+                                Text(content: app.playlist_edit_notice, style: caption, emphasis: secondary, lines: 2)
+                            }
+                        }
+                        Spacer
+                    }
+                    Watch(value: app.playlist_edit_open) => draft.edit_playlist_name.set(list.name)
+                }
+                Column(gap: 6, align: leading) {
+                    Text(content: tr! { "zh-Hans" => "歌单名称", "en" => "Name" }, style: caption, emphasis: secondary)
+                    TextInput(id: edit_playlist_name, label: tr! { "zh-Hans" => "歌单名称", "en" => "Name" }, label_hidden: true, value: draft.edit_playlist_name, prompt: tr! { "zh-Hans" => "歌单名称", "en" => "Name" })
+                }
+                Column(gap: 6, align: leading) {
+                    Text(content: tr! { "zh-Hans" => "歌单简介", "en" => "Description" }, style: caption, emphasis: secondary)
+                    TextInput(id: edit_playlist_desc, label: tr! { "zh-Hans" => "歌单简介", "en" => "Description" }, label_hidden: true, value: draft.edit_playlist_desc, prompt: tr! { "zh-Hans" => "歌单简介", "en" => "Description" }, kind: multiline)
+                }
+                Row(gap: 10) {
+                    Spacer
+                    Button(id: cancel_edit_playlist, label: tr! { "zh-Hans" => "取消", "en" => "Cancel" }, enabled: !app.playlist_edit_busy) => app.cancel_edit_playlist()
+                    Button(id: save_playlist_info, label: tr! { "zh-Hans" => "保存", "en" => "Save" }, prominence: prominent, enabled: draft.edit_playlist_name != "" && !app.playlist_edit_busy) => app.update_playlist_info(draft.edit_playlist_name, draft.edit_playlist_desc)
+                }
+            }
+            Watch(value: app.playlist_edit_open) => draft.edit_playlist_desc.set(app.opened_description)
+            Shortcut(key: "escape") => app.cancel_edit_playlist()
         }
     }
 }

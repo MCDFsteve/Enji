@@ -3,6 +3,7 @@
 //! that writes the shared state; each change wakes the engine, which copies
 //! it for the interface.
 
+mod accounts;
 mod desktop_style;
 mod fonts;
 mod normalization;
@@ -61,6 +62,17 @@ pub enum Job {
     /// Save the sign-in code to the phone's photos.
     SaveCode,
     SignOut,
+    AddAccount,
+    SwitchAccount(i64),
+    RemoveAccount(i64),
+    BeginEditProfile,
+    CancelEditProfile,
+    UpdateProfile { nickname: String, signature: String, gender: i64 },
+    UploadAvatar(String),
+    BeginEditPlaylist,
+    CancelEditPlaylist,
+    UpdatePlaylistInfo { id: i64, name: String, description: String },
+    UploadPlaylistCover(String),
     Open(i64),
     /// Open a playlist shown as a card, its name and cover known.
     Show(Playlist),
@@ -277,7 +289,11 @@ pub enum Job {
     /// Lyrics and a cover found on NetEase for a local song.
     LocalInfo { token: u64, lines: Vec<lyrics::Line>, cover: String },
     SignedIn(String),
-    Account(i64),
+    Account { uid: i64, nickname: String, avatar: String, cookie: Option<String> },
+    ProfileUpdated(Result<(String, String, i64), String>),
+    AvatarUploaded(Result<bool, String>),
+    PlaylistInfoUpdated { id: i64, result: Result<(String, String), String> },
+    PlaylistCoverUploaded { id: i64, result: Result<bool, String> },
     /// The saved sign-in was confirmed expired by NetEase.
     AccountExpired,
     /// The account's playlists finished refreshing.
@@ -325,6 +341,15 @@ fn state_from_settings(saved: &Value) -> State {
         saves_code: cfg!(any(target_os = "ios", target_os = "android")),
         code_saved: false,
         save_error: String::new(),
+        accounts: Vec::new(),
+        accounts_count: 0,
+        profile_edit_open: false,
+        profile_gender: 0,
+        account_busy: false,
+        account_notice: String::new(),
+        playlist_edit_open: false,
+        playlist_edit_busy: false,
+        playlist_edit_notice: String::new(),
         mine: Vec::new(),
         liked_list: None,
         created: Vec::new(),
@@ -1076,6 +1101,12 @@ struct Worker {
     lyrics_revision: u64,
     menu_playback: Option<u64>,
     uid: i64,
+    accounts: accounts::AccountVault,
+    adding_account: bool,
+    profile_gender: i64,
+    profile_birthday: i64,
+    profile_province: i64,
+    profile_city: i64,
     signing_in: Option<JoinHandle<()>>,
     queue: Vec<Song>,
     at: usize,
@@ -1516,7 +1547,16 @@ pub async fn run(
     }
     let web_ui_observed = (bern::web_ui::available(), bern::web_ui::status());
     let (volume, exclusive) = shared.read(|s| (s.volume, s.usb_exclusive));
-    let cookie = store::cookie();
+    let accounts_vault = accounts::AccountVault::load();
+    let cookie = if let Some(active) = accounts_vault.active() {
+        if store::cookie().as_deref() != Some(active.cookie.as_str()) {
+            let _ = store::save_cookie(&active.cookie);
+        }
+        enji_kit::set_cookie(Some(active.cookie.clone()));
+        Some(active.cookie.clone())
+    } else {
+        store::cookie()
+    };
     let mut worker = Worker {
         http: reqwest::Client::builder()
             .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)")
@@ -1530,6 +1570,12 @@ pub async fn run(
         lyrics_revision: 0,
         menu_playback: None,
         uid: 0,
+        accounts: accounts_vault,
+        adding_account: false,
+        profile_gender: 0,
+        profile_birthday: -1,
+        profile_province: 110000,
+        profile_city: 110101,
         signing_in: None,
         queue: Vec::new(),
         at: 0,
@@ -1635,6 +1681,7 @@ pub async fn run(
         }
         worker.library.save();
     }
+    worker.publish_accounts();
     worker.publish_library();
     worker.open_left();
     worker.start_plugins();
@@ -1701,58 +1748,79 @@ impl Worker {
                     self.show_code();
                 }
             }
+            Job::AddAccount => {
+                self.adding_account = true;
+                self.show_code();
+            }
             Job::CancelSignIn => {
                 if let Some(task) = self.signing_in.take() {
                     task.abort();
                 }
-                self.shared.update(|s| s.login = Login::Out);
+                let restore_online = self.adding_account && self.uid > 0;
+                self.adding_account = false;
+                self.shared.update(|s| {
+                    s.login = if restore_online { Login::In } else { Login::Out };
+                });
             }
             Job::SaveCode => self.save_code(),
-            Job::SignOut => {
-                self.cancel_open();
-                self.open_incomplete = None;
-                store::forget_cookie();
-                enji_kit::set_cookie(None);
-                self.leave_room();
-                self.uid = 0;
-                self.listens.forget();
-                if self.in_heart_mode() {
-                    self.set_mode(PlayMode::RepeatAll);
+            Job::SwitchAccount(uid) => {
+                if uid <= 0 || uid == self.uid {
+                    return;
                 }
-                self.liked.clear();
-                self.details.remove_kind(&Detail::Account);
-                self.sync_details();
-                self.shared.update(|s| {
-                    s.login = Login::Out;
-                    s.current_liked = false;
-                    s.nickname.clear();
-                    s.avatar = MediaSource::new("");
-                    s.profile = None;
-                    s.account_scroll_key.clear();
-                    s.listen_years.clear();
-                    s.has_listen_years = false;
-                    s.top_songs.clear();
-                    s.has_top_songs = false;
-                    s.medals.clear();
-                    s.has_medals = false;
-                    s.medal_count = 0;
-                    s.mine.clear();
-                    sort_playlists(s);
-                });
-                self.show_now_playing(None);
+                let Some(target) = self.accounts.set_active(uid).cloned() else {
+                    return;
+                };
+                if let Err(e) = self.accounts.save() {
+                    self.shared.fail(format!("无法保存账号列表：{e}"));
+                }
+                self.activate_stored_account(target, true);
+            }
+            Job::RemoveAccount(uid) => {
+                if uid <= 0 {
+                    return;
+                }
+                let was_active = self.uid == uid || self.accounts.active_uid == uid;
+                let next = self.accounts.remove(uid);
+                let _ = self.accounts.save();
+                if !was_active {
+                    self.publish_accounts();
+                } else if let Some(next_account) = next {
+                    self.activate_stored_account(next_account, false);
+                } else {
+                    self.complete_sign_out();
+                }
+            }
+            Job::SignOut => {
+                if self.uid > 0 {
+                    let next = self.accounts.remove(self.uid);
+                    let _ = self.accounts.save();
+                    if let Some(next_account) = next {
+                        self.activate_stored_account(next_account, false);
+                    } else {
+                        self.complete_sign_out();
+                    }
+                } else {
+                    self.complete_sign_out();
+                }
             }
             Job::SignedIn(cookie) => {
                 if let Err(e) = store::save_cookie(&cookie) {
                     self.shared.fail(format!("无法保存登录状态：{e}"));
                 }
                 self.signing_in = None;
+                self.adding_account = false;
                 enji_kit::set_cookie(Some(cookie));
                 // Signing in is not the app opening.
                 self.fm_on_start_due = false;
+                self.reset_account_session();
                 self.fetch_account(true);
             }
-            Job::Account(uid) => {
+            Job::Account { uid, nickname, avatar, cookie } => {
                 self.uid = uid;
+                let active_cookie = cookie.or_else(store::cookie).unwrap_or_default();
+                self.accounts.upsert(uid, nickname, avatar, active_cookie, true);
+                let _ = self.accounts.save();
+                self.publish_accounts();
                 self.shared.update(|s| s.account_scroll_key = scroll_key("account", uid));
                 if std::mem::take(&mut self.fm_on_start_due) && self.shared.read(|s| s.fm_on_start && s.netease) {
                     self.shared.update(|s| s.fm_opened += 1);
@@ -1763,14 +1831,152 @@ impl Worker {
                 self.load_plays();
                 self.report_listens();
                 self.find_room();
+                if matches!(self.details.active_top(), Some((Detail::Account, _))) {
+                    self.load_profile();
+                }
                 self.show_now_playing(None);
             }
+            Job::BeginEditProfile => {
+                if self.uid <= 0 {
+                    return;
+                }
+                let gender = self.profile_gender;
+                self.shared.update(|s| {
+                    s.profile_edit_open = true;
+                    s.profile_gender = gender;
+                    if !s.account_busy {
+                        s.account_notice.clear();
+                    }
+                });
+            }
+            Job::CancelEditProfile => {
+                self.shared.update(|s| s.profile_edit_open = false);
+            }
+            Job::UpdateProfile { nickname, signature, gender } => {
+                self.update_profile(nickname, signature, gender);
+            }
+            Job::ProfileUpdated(result) => match result {
+                Ok((nickname, signature, gender)) => {
+                    self.profile_gender = gender;
+                    if self.accounts.update_profile_meta(self.uid, Some(&nickname), None) {
+                        let _ = self.accounts.save();
+                        self.publish_accounts();
+                    }
+                    self.shared.update(|s| {
+                        s.account_busy = false;
+                        s.profile_edit_open = false;
+                        s.nickname = nickname;
+                        s.profile_gender = gender;
+                        if let Some(profile) = s.profile.as_mut() {
+                            profile.signature = signature;
+                        }
+                        s.account_notice = "资料已保存".into();
+                    });
+                }
+                Err(message) => {
+                    self.shared.update(|s| {
+                        s.account_busy = false;
+                        s.account_notice = message;
+                    });
+                }
+            },
+            Job::UploadAvatar(url) => self.upload_avatar(url),
+            Job::AvatarUploaded(result) => match result {
+                Ok(animated) => {
+                    let notice = if animated { "动态头像已更新" } else { "头像已更新" };
+                    self.shared.update(|s| {
+                        s.account_busy = false;
+                        s.account_notice = notice.into();
+                    });
+                    self.fetch_account(false);
+                    if matches!(self.details.active_top(), Some((Detail::Account, _))) {
+                        self.load_profile();
+                    }
+                }
+                Err(message) => {
+                    self.shared.update(|s| {
+                        s.account_busy = false;
+                        s.account_notice = message;
+                    });
+                }
+            },
+            Job::BeginEditPlaylist => {
+                if !self.shared.read(|s| s.opened_owned && s.opened.is_some()) {
+                    return;
+                }
+                self.shared.update(|s| {
+                    s.playlist_edit_open = true;
+                    if !s.playlist_edit_busy {
+                        s.playlist_edit_notice.clear();
+                    }
+                });
+            }
+            Job::CancelEditPlaylist => {
+                self.shared.update(|s| s.playlist_edit_open = false);
+            }
+            Job::UpdatePlaylistInfo { id, name, description } => {
+                self.update_playlist_info(id, name, description);
+            }
+            Job::PlaylistInfoUpdated { id, result } => match result {
+                Ok((name, description)) => {
+                    if let Some(entry) = self.kept.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&(self.uid, id)) {
+                        if let Some(obj) = entry.info.as_object_mut() {
+                            obj.insert("name".into(), Value::String(name.clone()));
+                            obj.insert("description".into(), Value::String(description.clone()));
+                        }
+                    }
+                    self.shared.update(|s| {
+                        s.playlist_edit_busy = false;
+                        s.playlist_edit_open = false;
+                        s.playlist_edit_notice.clear();
+                        if let Some(opened) = s.opened.as_mut() {
+                            if opened.id == id {
+                                opened.name = name.clone();
+                                s.opened_description = description;
+                            }
+                        }
+                        if let Some(listed) = s.mine.iter_mut().find(|p| p.id == id) {
+                            listed.name = name;
+                            sort_playlists(s);
+                        }
+                    });
+                    self.shared.tell("歌单信息已更新");
+                    self.refresh();
+                }
+                Err(message) => {
+                    self.shared.update(|s| {
+                        s.playlist_edit_busy = false;
+                        s.playlist_edit_notice = message;
+                    });
+                }
+            },
+            Job::UploadPlaylistCover(url) => self.upload_playlist_cover(url),
+            Job::PlaylistCoverUploaded { id, result } => match result {
+                Ok(animated) => {
+                    let notice = if animated { "动态歌单封面已更新" } else { "歌单封面已更新" };
+                    self.shared.update(|s| {
+                        s.playlist_edit_busy = false;
+                        s.playlist_edit_notice = notice.into();
+                    });
+                    self.refresh();
+                    if self.shared.read(|s| s.opened.as_ref().is_some_and(|p| p.id == id)) {
+                        self.open(id, None);
+                    }
+                }
+                Err(message) => {
+                    self.shared.update(|s| {
+                        s.playlist_edit_busy = false;
+                        s.playlist_edit_notice = message;
+                    });
+                }
+            },
             Job::AccountExpired => {
                 self.uid = 0;
                 self.heart_pending = None;
                 if self.in_heart_mode() {
                     self.set_mode(PlayMode::RepeatAll);
                 }
+                self.publish_accounts();
             }
             Job::PlaylistsRefreshed => {
                 if self.in_heart_mode() {
@@ -2750,17 +2956,32 @@ impl Worker {
                     return self.shared.fail("登录后才能看账号");
                 }
                 self.cancel_open_for_leave();
+                self.shared.update(|s| {
+                    if !s.account_busy {
+                        s.account_notice.clear();
+                    }
+                });
                 self.push(Detail::Account, self.uid);
                 self.load_profile();
             }
             Job::ProfileRead(read) => {
                 let read = *read;
+                if read.profile.as_ref().is_some_and(|p| p.id != self.uid) {
+                    return;
+                }
                 self.top_all = read.top_all;
                 self.top_week = read.top_week;
+                if read.profile.is_some() {
+                    self.profile_gender = read.gender;
+                    self.profile_birthday = read.birthday;
+                    self.profile_province = read.province;
+                    self.profile_city = read.city;
+                }
                 self.shared.update(|s| {
                     if let Some(profile) = read.profile {
                         s.account_scroll_key = scroll_key("account", profile.id);
                         s.profile = Some(profile);
+                        s.profile_gender = read.gender;
                     }
                     s.has_listen_years = !read.years.is_empty();
                     s.listen_years = read.years;
@@ -4649,8 +4870,25 @@ impl Worker {
             let (level, counts, vip) = (body(level), body(counts), body(vip));
             let medals = body(medals);
             let seconds = body(total)["data"]["totalDuration"].as_i64().unwrap_or(0);
+            let (profile, gender, birthday, province, city) = match detail {
+                Ok(detail) => {
+                    let p = &detail.body["profile"];
+                    (
+                        Some(profile_of(id, &detail.body, seconds, &level, &counts, &vip)),
+                        p["gender"].as_i64().unwrap_or(0),
+                        p["birthday"].as_i64().unwrap_or(-1),
+                        p["province"].as_i64().unwrap_or(110000),
+                        p["city"].as_i64().unwrap_or(110101),
+                    )
+                }
+                Err(_) => (None, 0, -1, 110000, 110101),
+            };
             let read = AccountRead {
-                profile: detail.ok().map(|detail| profile_of(id, &detail.body, seconds, &level, &counts, &vip)),
+                profile,
+                gender,
+                birthday,
+                province,
+                city,
                 years: listen_years(&body(years), &reports),
                 top_all: top_songs(&body(all)["allData"]),
                 top_week: top_songs(&body(week)["weekData"]),
@@ -5534,6 +5772,245 @@ impl Worker {
 
     // MARK: Account
 
+    fn publish_accounts(&self) {
+        let list = self.accounts.to_protocol(self.uid);
+        let count = list.len() as i64;
+        self.shared.update(|s| {
+            s.accounts = list;
+            s.accounts_count = count;
+        });
+    }
+
+    fn reset_account_session(&mut self) {
+        self.cancel_open();
+        self.open_incomplete = None;
+        self.leave_room();
+        self.uid = 0;
+        self.listens.forget();
+        if self.in_heart_mode() {
+            self.set_mode(PlayMode::RepeatAll);
+        }
+        self.liked.clear();
+        self.top_all.clear();
+        self.top_week.clear();
+        self.profile_gender = 0;
+        self.profile_birthday = -1;
+        self.profile_province = 110000;
+        self.profile_city = 110101;
+        self.shared.update(|s| {
+            s.current_liked = false;
+            s.profile = None;
+            s.profile_edit_open = false;
+            s.profile_gender = 0;
+            s.account_busy = false;
+            s.account_notice.clear();
+            s.playlist_edit_open = false;
+            s.playlist_edit_busy = false;
+            s.playlist_edit_notice.clear();
+            s.account_scroll_key.clear();
+            s.listen_years.clear();
+            s.has_listen_years = false;
+            s.top_songs.clear();
+            s.has_top_songs = false;
+            s.medals.clear();
+            s.has_medals = false;
+            s.medal_count = 0;
+            s.mine.clear();
+            sort_playlists(s);
+        });
+        self.show_now_playing(None);
+    }
+
+    fn complete_sign_out(&mut self) {
+        self.reset_account_session();
+        store::forget_cookie();
+        enji_kit::set_cookie(None);
+        self.details.remove_kind(&Detail::Account);
+        self.sync_details();
+        self.shared.update(|s| {
+            s.login = Login::Out;
+            s.nickname.clear();
+            s.avatar = MediaSource::new("");
+        });
+        self.publish_accounts();
+    }
+
+    fn activate_stored_account(&mut self, account: accounts::StoredAccount, welcome: bool) {
+        if let Err(e) = store::save_cookie(&account.cookie) {
+            self.shared.fail(format!("无法保存登录状态：{e}"));
+        }
+        enji_kit::set_cookie(Some(account.cookie));
+        self.adding_account = false;
+        self.fm_on_start_due = false;
+        self.reset_account_session();
+        self.shared.update(|s| {
+            s.login = Login::In;
+            s.nickname = account.nickname;
+            s.avatar = convert::cover(&account.avatar, 160);
+        });
+        self.publish_accounts();
+        self.fetch_account(welcome);
+    }
+
+    fn update_profile(&self, nickname: String, signature: String, gender: i64) {
+        if self.uid <= 0 {
+            return;
+        }
+        let nickname = nickname.trim().to_string();
+        if nickname.is_empty() {
+            self.shared.update(|s| s.account_notice = "昵称不能为空".into());
+            return;
+        }
+        let signature = signature.trim().to_string();
+        let gender = match gender {
+            1 | 2 => gender,
+            _ => 0,
+        };
+        let (birthday, province, city) = (self.profile_birthday, self.profile_province, self.profile_city);
+        self.shared.update(|s| {
+            s.account_busy = true;
+            s.account_notice.clear();
+        });
+        let (client, jobs) = (enji_kit::client(), self.jobs.clone());
+        tokio::spawn(async move {
+            let query = Query::new()
+                .param("nickname", &nickname)
+                .param("signature", &signature)
+                .param("gender", &param(gender))
+                .param("birthday", &param(birthday))
+                .param("province", &param(province))
+                .param("city", &param(city));
+            let result = match client.user_update(&query).await {
+                Ok(r) if r.body["code"].as_i64() == Some(200) => Ok((nickname, signature, gender)),
+                Ok(r) => Err(accounts::api_error(&r.body, "保存资料失败")),
+                Err(e) => Err(format!("保存资料失败：{e}")),
+            };
+            let _ = jobs.send(Job::ProfileUpdated(result));
+        });
+    }
+
+    fn upload_avatar(&self, url: String) {
+        if self.uid <= 0 {
+            return;
+        }
+        self.shared.update(|s| {
+            s.account_busy = true;
+            s.account_notice = "正在上传头像…".into();
+        });
+        let (client, http, jobs) = (enji_kit::client(), self.http.clone(), self.jobs.clone());
+        tokio::spawn(async move {
+            let result: Result<bool, String> = async {
+                let bytes = tokio::task::spawn_blocking(move || accounts::read_image_bytes(&url))
+                    .await
+                    .map_err(|_| "读取图片失败".to_string())??;
+                let uploaded = accounts::upload_image_direct(&client, &http, bytes).await?;
+                let res = client
+                    .request(
+                        "/api/user/avatar/upload/v1",
+                        json!({ "imgid": uploaded.doc_id }),
+                        RequestOption::default(),
+                    )
+                    .await
+                    .map_err(|e| format!("更新头像失败：{e}"))?;
+                if res.body["code"].as_i64() != Some(200) {
+                    return Err(accounts::api_error(&res.body, "更新头像失败"));
+                }
+                Ok(uploaded.animated)
+            }
+            .await;
+            let _ = jobs.send(Job::AvatarUploaded(result));
+        });
+    }
+
+    fn update_playlist_info(&self, id: i64, name: String, description: String) {
+        let (cur_id, cur_owned, cur_name, cur_desc) = self.shared.read(|s| {
+            (
+                s.opened.as_ref().map_or(0, |p| p.id),
+                s.opened_owned,
+                s.opened.as_ref().map(|p| p.name.clone()).unwrap_or_default(),
+                s.opened_description.clone(),
+            )
+        });
+        let target_id = if id > 0 { id } else { cur_id };
+        if target_id <= 0 || (cur_id == target_id && !cur_owned) {
+            return;
+        }
+        let name = name.trim().to_string();
+        if name.is_empty() {
+            self.shared.update(|s| s.playlist_edit_notice = "歌单名称不能为空".into());
+            return;
+        }
+        let description = description.trim().to_string();
+        let name_changed = name != cur_name;
+        let desc_changed = description != cur_desc;
+        if !name_changed && !desc_changed {
+            self.shared.update(|s| s.playlist_edit_open = false);
+            return;
+        }
+        self.shared.update(|s| {
+            s.playlist_edit_busy = true;
+            s.playlist_edit_notice.clear();
+        });
+        let (client, jobs) = (enji_kit::client(), self.jobs.clone());
+        tokio::spawn(async move {
+            let result: Result<(String, String), String> = async {
+                let id_str = param(target_id);
+                if name_changed {
+                    let res = client
+                        .playlist_name_update(&Query::new().param("id", &id_str).param("name", &name))
+                        .await
+                        .map_err(|e| format!("修改歌单名称失败：{e}"))?;
+                    if res.body["code"].as_i64() != Some(200) {
+                        return Err(accounts::api_error(&res.body, "修改歌单名称失败"));
+                    }
+                }
+                if desc_changed {
+                    let res = client
+                        .playlist_desc_update(&Query::new().param("id", &id_str).param("desc", &description))
+                        .await
+                        .map_err(|e| format!("修改歌单简介失败：{e}"))?;
+                    if res.body["code"].as_i64() != Some(200) {
+                        return Err(accounts::api_error(&res.body, "修改歌单简介失败"));
+                    }
+                }
+                Ok((name, description))
+            }
+            .await;
+            let _ = jobs.send(Job::PlaylistInfoUpdated { id: target_id, result });
+        });
+    }
+
+    fn upload_playlist_cover(&self, url: String) {
+        let (id, owned) = self.shared.read(|s| (s.opened.as_ref().map_or(0, |p| p.id), s.opened_owned));
+        if id <= 0 || !owned {
+            return;
+        }
+        self.shared.update(|s| {
+            s.playlist_edit_busy = true;
+            s.playlist_edit_notice = "正在上传封面…".into();
+        });
+        let (client, http, jobs) = (enji_kit::client(), self.http.clone(), self.jobs.clone());
+        tokio::spawn(async move {
+            let result: Result<bool, String> = async {
+                let bytes = tokio::task::spawn_blocking(move || accounts::read_image_bytes(&url))
+                    .await
+                    .map_err(|_| "读取图片失败".to_string())??;
+                let uploaded = accounts::upload_image_direct(&client, &http, bytes).await?;
+                let id_str = param(id);
+                let res = client
+                    .playlist_cover_update(&Query::new().param("id", &id_str).param("coverImgId", &uploaded.doc_id))
+                    .await
+                    .map_err(|e| format!("更新歌单封面失败：{e}"))?;
+                if res.body["code"].as_i64() != Some(200) {
+                    return Err(accounts::api_error(&res.body, "更新歌单封面失败"));
+                }
+                Ok(uploaded.animated)
+            }
+            .await;
+            let _ = jobs.send(Job::PlaylistCoverUploaded { id, result });
+        });
+    }
+
     /// A new QR code to sign in with, scanned in the NetEase app, and the
     /// wait for it to be.
     fn show_code(&mut self) {
@@ -5543,6 +6020,7 @@ impl Worker {
         let client = enji_kit::client();
         let shared = self.shared.clone();
         let jobs = self.jobs.clone();
+        let restore_online = self.adding_account && self.uid > 0;
         shared.update(|s| {
             s.login = Login::Loading;
             s.code_saved = false;
@@ -5566,7 +6044,7 @@ impl Worker {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_millis() as u64);
             let (Some(key), Some(picture)) = (key, url.and_then(|url| store::qr_png(&url, serial).ok())) else {
-                shared.update(|s| s.login = Login::Out);
+                shared.update(|s| s.login = if restore_online { Login::In } else { Login::Out });
                 return shared.fail("拿不到登录二维码，检查一下网络");
             };
             shared.update(|s| {
@@ -5649,16 +6127,22 @@ impl Worker {
                 }
                 return;
             }
+            let nickname = profile["nickname"].as_str().unwrap_or("").to_string();
+            let raw_avatar = profile["avatarUrl"].as_str().unwrap_or("").to_string();
             shared.update(|s| {
                 s.login = Login::In;
-                s.nickname = profile["nickname"].as_str().unwrap_or("").to_string();
-                s.avatar = convert::cover(profile["avatarUrl"].as_str().unwrap_or(""), 160);
+                s.nickname = nickname.clone();
+                s.avatar = convert::cover(&raw_avatar, 160);
             });
             if welcome {
-                let name = shared.read(|s| s.nickname.clone());
-                shared.tell(format!("欢迎回来，{name}"));
+                shared.tell(format!("欢迎回来，{nickname}"));
             }
-            let _ = jobs.send(Job::Account(uid));
+            let _ = jobs.send(Job::Account {
+                uid,
+                nickname,
+                avatar: raw_avatar,
+                cookie: store::cookie(),
+            });
         });
     }
 
@@ -7350,6 +7834,10 @@ const MEDALS: usize = 16;
 /// What the account page shows, read together.
 pub struct AccountRead {
     profile: Option<Profile>,
+    gender: i64,
+    birthday: i64,
+    province: i64,
+    city: i64,
     years: Vec<ListenYear>,
     top_all: Vec<Song>,
     top_week: Vec<Song>,

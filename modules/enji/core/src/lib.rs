@@ -134,12 +134,21 @@ impl enji::Engine for EnjiEngine {
             self.sync_live();
             return;
         }
-        let (signed_in, netease, hot_search) = (self.state.login == Login::In, self.state.netease, self.state.hot_search);
+        let (signed_in, account_key, netease, hot_search) = (
+            self.state.login == Login::In,
+            self.state.account_scroll_key.clone(),
+            self.state.netease,
+            self.state.hot_search,
+        );
         self.state = self.shared.lock().unwrap_or_else(|e| e.into_inner()).clone();
         self.sync_live();
         // The modules follow the account and the NetEase switch.
-        if (self.state.login == Login::In) != signed_in {
-            enji::emit::account_changed(!signed_in);
+        let now_signed_in = self.state.login == Login::In;
+        let switched = now_signed_in
+            && !self.state.account_scroll_key.is_empty()
+            && self.state.account_scroll_key != account_key;
+        if now_signed_in != signed_in || switched {
+            enji::emit::account_changed(now_signed_in);
         }
         if self.state.netease != netease {
             enji::emit::netease_changed(self.state.netease);
@@ -169,6 +178,40 @@ impl enji::Commands for EnjiEngine {
     }
     fn sign_out(&mut self) -> Result<(), CommandError> {
         self.submit(Job::SignOut)
+    }
+    fn add_account(&mut self) -> Result<(), CommandError> {
+        self.submit(Job::AddAccount)
+    }
+    fn switch_account(&mut self, uid: i64) -> Result<(), CommandError> {
+        self.submit(Job::SwitchAccount(uid))
+    }
+    fn remove_account(&mut self, uid: i64) -> Result<(), CommandError> {
+        self.submit(Job::RemoveAccount(uid))
+    }
+    fn begin_edit_profile(&mut self) -> Result<(), CommandError> {
+        self.submit(Job::BeginEditProfile)
+    }
+    fn cancel_edit_profile(&mut self) -> Result<(), CommandError> {
+        self.submit(Job::CancelEditProfile)
+    }
+    fn update_profile(&mut self, nickname: String, signature: String, gender: i64) -> Result<(), CommandError> {
+        self.submit(Job::UpdateProfile { nickname, signature, gender })
+    }
+    fn upload_avatar(&mut self, file: MediaSource) -> Result<(), CommandError> {
+        self.submit(Job::UploadAvatar(file.url))
+    }
+    fn begin_edit_playlist(&mut self) -> Result<(), CommandError> {
+        self.submit(Job::BeginEditPlaylist)
+    }
+    fn cancel_edit_playlist(&mut self) -> Result<(), CommandError> {
+        self.submit(Job::CancelEditPlaylist)
+    }
+    fn update_playlist_info(&mut self, name: String, description: String) -> Result<(), CommandError> {
+        let id = self.state.opened.as_ref().map_or(0, |list| list.id);
+        self.submit(Job::UpdatePlaylistInfo { id, name, description })
+    }
+    fn upload_playlist_cover(&mut self, file: MediaSource) -> Result<(), CommandError> {
+        self.submit(Job::UploadPlaylistCover(file.url))
     }
     fn open_playlist(&mut self, id: i64) -> Result<(), CommandError> {
         self.submit(Job::Open(id))

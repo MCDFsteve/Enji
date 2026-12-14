@@ -430,6 +430,12 @@ pub fn main_window(
             if app.naming {
                 naming_dialog(app: app)
             }
+            if app.profile_edit_open && !window.tv && !window.watch {
+                profile_edit_dialog(app: app)
+            }
+            if app.playlist_edit_open && !window.tv && !window.watch {
+                playlist_edit_dialog(app: app)
+            }
             if app.plugins_open {
                 plugins_dialog(app: app)
             }
