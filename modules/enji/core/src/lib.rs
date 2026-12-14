@@ -474,6 +474,9 @@ impl enji::Commands for EnjiEngine {
     fn set_backdrop(&mut self, shown: bool) -> Result<(), CommandError> {
         self.submit(Job::SetBackdrop(shown))
     }
+    fn set_cover_glow(&mut self, shown: bool) -> Result<(), CommandError> {
+        self.submit(Job::SetCoverGlow(shown))
+    }
     fn set_low_power(&mut self, enabled: bool) -> Result<(), CommandError> {
         self.submit(Job::SetLowPower(enabled))
     }

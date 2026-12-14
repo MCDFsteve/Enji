@@ -1028,6 +1028,8 @@ pub mod enji {
         pub lyric_metrics: LyricMetrics,
         /// The playing song's cover, blurred, behind the whole window.
         pub backdrop: bool,
+        /// Pointer-following highlight glow over album, playlist and playing covers.
+        pub cover_glow: bool,
         /// Low performance mode: `Auto` follows `window.low_ram`, `Off`/`On` override it.
         pub low_power: LowPowerMode,
         /// The playing song's encoding under its name.
@@ -1305,6 +1307,7 @@ pub mod enji {
         fn step_lyric_size(&mut self, larger: bool) -> Result<(), CommandError>;
         fn set_lyric_align(&mut self, align: LyricAlign) -> Result<(), CommandError>;
         fn set_backdrop(&mut self, shown: bool) -> Result<(), CommandError>;
+        fn set_cover_glow(&mut self, shown: bool) -> Result<(), CommandError>;
         fn set_low_power(&mut self, enabled: bool) -> Result<(), CommandError>;
         fn set_show_format(&mut self, shown: bool) -> Result<(), CommandError>;
         /// Download the song at `index` of a list from NetEase: the full

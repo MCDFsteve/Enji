@@ -591,7 +591,11 @@ pub fn liked_card(app: enji::Client, list: enji::Playlist) -> impl View {
             Row(gap: 8, padding_x: 8, padding_y: 8, align: center) {
                 Button(id: open_liked, label: list.name, variant: row) {
                     Row(gap: 18, padding_x: 8, padding_y: 8, align: center) {
-                        Image(source: list.cover, width: 88, height: 88, fit: cover, corner: 12, glow: 1, glow_opacity: 0.3)
+                        if app.cover_glow {
+                            Image(source: list.cover, width: 88, height: 88, fit: cover, corner: 12, glow: 1, glow_opacity: 0.3)
+                        } else {
+                            Image(source: list.cover, width: 88, height: 88, fit: cover, corner: 12)
+                        }
                         Column(gap: 6, align: leading) {
                             Row(gap: 8, align: center) {
                                 Stack(variant: tint) {
@@ -909,7 +913,11 @@ pub fn album_card(app: enji::Client, album: enji::Album) -> impl View {
     ui! {
         Column(gap: 8, appear: rise) {
             Button(id: open_album, label: album.name, variant: card) {
-                Image(source: album.cover, aspect: 1, fit: cover, corner: 12, glow: 1)
+                if app.cover_glow {
+                    Image(source: album.cover, aspect: 1, fit: cover, corner: 12, glow: 1)
+                } else {
+                    Image(source: album.cover, aspect: 1, fit: cover, corner: 12)
+                }
             } => app.open_album(album.id)
             Text(content: album.name, style: callout, lines: 2)
             Text(content: album.detail, style: caption, emphasis: secondary, lines: 1)
@@ -1406,7 +1414,11 @@ pub fn album_page(app: enji::Client, album: enji::Album, active: bool) -> impl V
                         Row(padding_x: 10, padding_y: 10) {
                             Spacer
                             Column(gap: 14, align: center) {
-                                Image(source: album.cover, width: 200, height: 200, fit: cover, corner: 14, glow: 1, glow_opacity: 0.35)
+                                if app.cover_glow {
+                                    Image(source: album.cover, width: 200, height: 200, fit: cover, corner: 14, glow: 1, glow_opacity: 0.35)
+                                } else {
+                                    Image(source: album.cover, width: 200, height: 200, fit: cover, corner: 14)
+                                }
                                 Column(gap: 6, align: center) {
                                     Text(content: album.name, style: title2, bold: true, lines: 2)
                                     album_singer(app: app, album: album)
@@ -1418,7 +1430,11 @@ pub fn album_page(app: enji::Client, album: enji::Album, active: bool) -> impl V
                         }
                     } else {
                         Row(gap: 32, padding_x: 8, padding_y: 16, align: center) {
-                            Image(source: album.cover, width: 216, height: 216, fit: cover, corner: 16, glow: 1, glow_opacity: 0.35)
+                            if app.cover_glow {
+                                Image(source: album.cover, width: 216, height: 216, fit: cover, corner: 16, glow: 1, glow_opacity: 0.35)
+                            } else {
+                                Image(source: album.cover, width: 216, height: 216, fit: cover, corner: 16)
+                            }
                             Column(gap: 10, align: leading) {
                                 Text(content: album.name, style: large_title, bold: true, lines: 2)
                                 album_singer(app: app, album: album)
@@ -1826,7 +1842,11 @@ pub fn playlist_page(app: enji::Client, list: enji::Playlist, active: bool) -> i
                         Row(padding_x: 10, padding_y: 10) {
                             Spacer
                             Column(gap: 14, align: center) {
-                                Image(source: list.cover, width: 200, height: 200, fit: cover, corner: 14, glow: 1, glow_opacity: 0.35)
+                                if app.cover_glow {
+                                    Image(source: list.cover, width: 200, height: 200, fit: cover, corner: 14, glow: 1, glow_opacity: 0.35)
+                                } else {
+                                    Image(source: list.cover, width: 200, height: 200, fit: cover, corner: 14)
+                                }
                                 Column(gap: 6, align: center) {
                                     Text(content: list.name, style: title2, bold: true, lines: 2)
                                     playlist_owner(app: app)
@@ -1840,7 +1860,11 @@ pub fn playlist_page(app: enji::Client, list: enji::Playlist, active: bool) -> i
                         }
                     } else {
                         Row(gap: 32, padding_x: 8, padding_y: 16, align: center) {
-                            Image(source: list.cover, width: 216, height: 216, fit: cover, corner: 16, glow: 1, glow_opacity: 0.35)
+                            if app.cover_glow {
+                                Image(source: list.cover, width: 216, height: 216, fit: cover, corner: 16, glow: 1, glow_opacity: 0.35)
+                            } else {
+                                Image(source: list.cover, width: 216, height: 216, fit: cover, corner: 16)
+                            }
                             Column(gap: 10, align: leading) {
                                 Text(content: list.name, style: large_title, bold: true, lines: 2)
                                 playlist_owner(app: app)
@@ -2114,7 +2138,11 @@ pub fn playlist_card(app: enji::Client, list: enji::Playlist) -> impl View {
         Column(gap: 8, appear: rise) {
             if list.owned {
                 Button(id: open_own_list, label: list.name, variant: card) {
-                    Image(source: list.cover, aspect: 1, fit: cover, corner: 12, glow: 1)
+                    if app.cover_glow {
+                        Image(source: list.cover, aspect: 1, fit: cover, corner: 12, glow: 1)
+                    } else {
+                        Image(source: list.cover, aspect: 1, fit: cover, corner: 12)
+                    }
                     ContextMenu {
                         MenuItem(id: play_own_list, label: tr! { "zh-Hans" => "播放", "en" => "Play" }, icon: "play.fill") => app.play_playlist(list.id)
                         Divider
@@ -2123,7 +2151,11 @@ pub fn playlist_card(app: enji::Client, list: enji::Playlist) -> impl View {
                 } => app.show_playlist(list)
             } else {
                 Button(id: open_list, label: list.name, variant: card) {
-                    Image(source: list.cover, aspect: 1, fit: cover, corner: 12, glow: 1)
+                    if app.cover_glow {
+                        Image(source: list.cover, aspect: 1, fit: cover, corner: 12, glow: 1)
+                    } else {
+                        Image(source: list.cover, aspect: 1, fit: cover, corner: 12)
+                    }
                     ContextMenu {
                         MenuItem(id: play_list, label: tr! { "zh-Hans" => "播放", "en" => "Play" }, icon: "play.fill") => app.play_playlist(list.id)
                     }
@@ -2743,7 +2775,11 @@ pub fn side_now_playing(
                                                 Progress
                                             }
                                             Image(source: song.cover, width: 280, height: 280, fit: cover, corner: 18)
-                                            Image(source: song.artwork, width: 280, height: 280, fit: cover, corner: 18, glow: 1.05, glow_opacity: 0.22)
+                                            if app.cover_glow {
+                                                Image(source: song.artwork, width: 280, height: 280, fit: cover, corner: 18, glow: 1.05, glow_opacity: 0.22)
+                                            } else {
+                                                Image(source: song.artwork, width: 280, height: 280, fit: cover, corner: 18)
+                                            }
                                         }
                                     }
                                 }
@@ -2859,7 +2895,11 @@ pub fn phone_now_playing(
                                                 Progress
                                             }
                                             Image(source: song.cover, aspect: 1, fit: cover, corner: 18)
-                                            Image(source: song.artwork, aspect: 1, fit: cover, corner: 18, glow: 1.05, glow_opacity: 0.22)
+                                            if app.cover_glow {
+                                                Image(source: song.artwork, aspect: 1, fit: cover, corner: 18, glow: 1.05, glow_opacity: 0.22)
+                                            } else {
+                                                Image(source: song.artwork, aspect: 1, fit: cover, corner: 18)
+                                            }
                                         }
                                     }
                                 }
@@ -2965,7 +3005,11 @@ pub fn now_playing(
                                         Image(source: "assets/cover-place.png", width: if app.android { 340 } else { 400 }, height: if app.android { 340 } else { 400 }, fit: cover, corner: 20)
                                     }
                                     Image(source: song.cover, width: if app.android { 340 } else { 400 }, height: if app.android { 340 } else { 400 }, fit: cover, corner: 20)
-                                    Image(source: song.artwork, width: if app.android { 340 } else { 400 }, height: if app.android { 340 } else { 400 }, fit: cover, corner: 20, glow: 1.05, glow_opacity: 0.22)
+                                    if app.cover_glow {
+                                        Image(source: song.artwork, width: if app.android { 340 } else { 400 }, height: if app.android { 340 } else { 400 }, fit: cover, corner: 20, glow: 1.05, glow_opacity: 0.22)
+                                    } else {
+                                        Image(source: song.artwork, width: if app.android { 340 } else { 400 }, height: if app.android { 340 } else { 400 }, fit: cover, corner: 20)
+                                    }
                                 }
                             }
                         }
@@ -5440,6 +5484,17 @@ pub fn appearance_settings(app: enji::Client) -> impl View {
                             Text(content: tr! { "zh-Hans" => "封面背景", "en" => "Cover Backdrop" })
                             Spacer
                             Switch(id: backdrop, label: tr! { "zh-Hans" => "封面背景", "en" => "Cover Backdrop" }, label_hidden: true, checked: app.backdrop, style: switch) => app.set_backdrop(app.backdrop)
+                        }
+                        Column(padding_x: 16) { Divider }
+                        Row(gap: 12, padding_x: 16, padding_y: 10, align: center) {
+                            Column(width: 22, align: center) {
+                                Stack(variant: quiet) {
+                                    Label(title: tr! { "zh-Hans" => "封面光效", "en" => "Cover Glow" }, icon: "sparkles", display: icon, font_size: 15)
+                                }
+                            }
+                            Text(content: tr! { "zh-Hans" => "封面光效", "en" => "Cover Glow" })
+                            Spacer
+                            Switch(id: cover_glow, label: tr! { "zh-Hans" => "封面光效", "en" => "Cover Glow" }, label_hidden: true, checked: app.cover_glow, style: switch) => app.set_cover_glow(app.cover_glow)
                         }
                         Column(padding_x: 16) { Divider }
                         Row(gap: 12, padding_x: 16, padding_y: 10, align: center) {

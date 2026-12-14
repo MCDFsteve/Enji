@@ -128,6 +128,7 @@ pub enum Job {
     StepLyricSize(bool),
     SetLyricAlign(LyricAlign),
     SetBackdrop(bool),
+    SetCoverGlow(bool),
     SetLowPower(bool),
     SetShowFormat(bool),
     SetCoverLyrics(bool),
@@ -535,6 +536,7 @@ fn state_from_settings(saved: &Value) -> State {
         lyric_align: parse_lyric_align(&pick("lyric_align")),
         lyric_metrics: lyric_metrics(&parse_lyric_size(&pick("lyric_size"))),
         backdrop: saved["backdrop"].as_bool().unwrap_or(true),
+        cover_glow: saved["cover_glow"].as_bool().unwrap_or(true),
         low_power: match saved["low_power"].as_bool() {
             Some(true) => LowPowerMode::On,
             Some(false) => LowPowerMode::Off,
@@ -811,6 +813,7 @@ fn settings_value(state: &State) -> Value {
     set("lyric_size", json!(format!("{:?}", state.lyric_size)));
     set("lyric_align", json!(format!("{:?}", state.lyric_align)));
     set("backdrop", json!(state.backdrop));
+    set("cover_glow", json!(state.cover_glow));
     set(
         "low_power",
         match state.low_power {
@@ -2120,6 +2123,10 @@ impl Worker {
             }),
             Job::SetBackdrop(shown) => self.shared.update(|s| {
                 s.backdrop = shown;
+                save_settings(s);
+            }),
+            Job::SetCoverGlow(shown) => self.shared.update(|s| {
+                s.cover_glow = shown;
                 save_settings(s);
             }),
             Job::SetLowPower(enabled) => self.shared.update(|s| {
