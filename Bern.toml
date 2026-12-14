@@ -23,8 +23,7 @@ local_network = true
 # The equalizer (Fluent's device eq, MIT) in the accent: on macOS, iOS and
 # Apple Watch a Liquid Glass icon, white and black in the dark appearance; on
 # Windows and Linux the glyph alone; on Android an adaptive icon the system
-# can tint with the wallpaper's colours; elsewhere on a white plate. Drawn by
-# design/icon/build.py and exported by design/icon/export.sh.
+# can tint with the wallpaper's colours; elsewhere on a white plate.
 [app.icon]
 default = "assets/icon/enji.png"
 macos = "assets/icon/Enji.icon"
