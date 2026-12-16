@@ -2,7 +2,7 @@
 //! Look up one decision before play. Only run `measure` / `content_key` on the
 //! caller's bounded background worker, on a successfully finished, non-preview source.
 
-use super::{Stream, TrackDecoder};
+use super::{CompleteReader, Stream, TrackDecoder};
 use crate::store;
 use ebur128::{Channel, EbuR128, Mode};
 use serde_json::{Value, json};
@@ -10,9 +10,9 @@ use sha1::{Digest, Sha1};
 use std::{
     collections::VecDeque,
     fs,
-    io::{self, Cursor, Read, Write},
+    io::{self, Read, Write},
     path::Path,
-    sync::{Arc, atomic::{AtomicBool, Ordering}},
+    sync::atomic::{AtomicBool, Ordering},
 };
 use symphonia::core::{audio::{Channels, SampleBuffer, SignalSpec}, errors::Error};
 
@@ -193,13 +193,20 @@ pub fn online_fallback_key(id: i64, data: &Value) -> Option<String> {
 }
 
 /// Last resort for a complete source with no trustworthy version identifier.
-/// Never hash a growing stream or hold its mutex for the duration of the hash.
+/// Streams through a 64 KiB buffer without retaining the full song in memory.
 pub fn content_key(stream: &Stream, cancel: &AtomicBool) -> Option<String> {
-    let bytes = stream.complete_bytes()?;
+    let mut reader = stream.open_complete()?;
     let mut hash = Sha1::new();
-    for chunk in bytes.chunks(256 * 1024) {
-        if cancel.load(Ordering::Relaxed) { return None; }
-        hash.update(chunk);
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        let n = reader.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buf[..n]);
     }
     (!cancel.load(Ordering::Relaxed)).then(|| format!("bytes-v1:{}", hex(&hash.finalize())))
 }
@@ -272,90 +279,191 @@ impl Cache {
     }
 }
 
-/// `Cursor<Bytes>` is seekable, knows its exact length, and never competes
-/// with playback for the growing buffer or its cursor.
-struct Bytes(Arc<Vec<u8>>);
-impl AsRef<[u8]> for Bytes {
-    fn as_ref(&self) -> &[u8] { self.0.as_slice() }
-}
-
 /// Skip only complete leading ID3v2 tags; don't scan a picture for audio sync.
-fn after_id3(mut bytes: &[u8]) -> Option<&[u8]> {
-    while bytes.starts_with(b"ID3") {
-        let header = bytes.get(..10)?;
-        if !matches!(header[3], 2..=4) || header[6..].iter().any(|b| b & 0x80 != 0) { return None; }
-        let size = header[6..].iter().fold(0usize, |n, &b| (n << 7) | usize::from(b));
-        let footer = if header[3] == 4 && header[5] & 0x10 != 0 { 10 } else { 0 };
-        bytes = bytes.get(10 + size + footer..)?;
+/// Returns the byte offset where the audio payload begins.
+fn after_id3_offset(reader: &mut CompleteReader) -> Option<u64> {
+    let total = reader.len();
+    let mut offset = 0u64;
+    let mut header = [0u8; 10];
+    while total.saturating_sub(offset) >= 3 {
+        let mut magic = [0u8; 3];
+        reader.read_exact_at(offset, &mut magic).ok()?;
+        if &magic != b"ID3" {
+            break;
+        }
+        if total.saturating_sub(offset) < 10 {
+            return None;
+        }
+        reader.read_exact_at(offset, &mut header).ok()?;
+        if !matches!(header[3], 2..=4) || header[6..].iter().any(|b| b & 0x80 != 0) {
+            return None;
+        }
+        let size = header[6..].iter().fold(0u64, |n, &b| (n << 7) | u64::from(b));
+        let footer = if header[3] == 4 && header[5] & 0x10 != 0 { 10u64 } else { 0u64 };
+        let next = offset.checked_add(10)?.checked_add(size)?.checked_add(footer)?;
+        if next > total {
+            return None;
+        }
+        offset = next;
     }
-    Some(bytes)
+    Some(offset)
 }
 
 /// A raw stream has no container end marker. Its demuxer both scans past bad
 /// sync and represents a torn final frame with the same UnexpectedEof as a
-/// clean end. Account for the bytes of *every* packet it actually delivered.
-struct RawFrames<'a> {
-    remaining: &'a [u8],
+/// clean end. Account for the bytes of *every* packet it actually delivered,
+/// reading sequentially from disk via a bounded buffer instead of holding the
+/// whole file in memory.
+struct RawFrames {
+    reader: CompleteReader,
+    pos: u64,
+    end: u64,
     adts: bool,
     first: bool,
     counted: bool,
+    scratch: Vec<u8>,
 }
 
-impl RawFrames<'_> {
+impl RawFrames {
+    fn remaining(&self) -> u64 {
+        self.end.saturating_sub(self.pos)
+    }
+
     fn accept(&mut self, packet: &[u8]) -> Option<()> {
         if self.adts {
-            let h = self.remaining.get(..7)?;
+            if self.remaining() < 7 {
+                return None;
+            }
+            let mut h = [0u8; 7];
+            self.reader.read_exact_at(self.pos, &mut h).ok()?;
             // Symphonia 0.5's ADTS demuxer recognizes 0xfff1 and removes seven bytes.
             let len = usize::from(h[3] & 3) << 11 | usize::from(h[4]) << 3 | usize::from(h[5] >> 5);
-            if h[..2] != [0xff, 0xf1] || len != 7 + packet.len() { return None; }
-            self.remaining = &self.remaining[7..];
-        } else if self.first && !self.remaining.starts_with(packet) {
-            // MP3 omits a leading Xing/Info/VBRI metadata frame from its output.
-            let prefix = &self.remaining[..self.remaining.len().min(4096 + packet.len())];
-            let at = prefix.windows(packet.len()).position(|w| w == packet)?;
-            let header = &prefix[..at];
-            if let Some(tag) = header.windows(4).position(|w| w == b"Xing" || w == b"Info") {
-                let flags = u32::from_be_bytes(header.get(tag + 4..tag + 8)?.try_into().ok()?);
-                self.counted = flags & 1 != 0;
-            } else if header.windows(4).any(|w| w == b"VBRI") {
-                self.counted = true;
-            } else { return None; }
-            self.remaining = &self.remaining[at..];
+            if h[..2] != [0xff, 0xf1] || len != 7 + packet.len() {
+                return None;
+            }
+            self.pos = self.pos.checked_add(7)?;
+        } else if self.first {
+            let need = packet.len();
+            if self.remaining() < need as u64 {
+                return None;
+            }
+            self.scratch.resize(need, 0);
+            self.reader.read_exact_at(self.pos, &mut self.scratch).ok()?;
+            if self.scratch.as_slice() != packet {
+                // MP3 omits a leading Xing/Info/VBRI metadata frame from its output.
+                let scan_len = self.remaining().min(4096u64.saturating_add(need as u64)) as usize;
+                self.scratch.resize(scan_len, 0);
+                self.reader.read_exact_at(self.pos, &mut self.scratch).ok()?;
+                let at = self.scratch.windows(need).position(|w| w == packet)?;
+                let header = &self.scratch[..at];
+                if let Some(tag) = header.windows(4).position(|w| w == b"Xing" || w == b"Info") {
+                    let flags = u32::from_be_bytes(header.get(tag + 4..tag + 8)?.try_into().ok()?);
+                    self.counted = flags & 1 != 0;
+                } else if header.windows(4).any(|w| w == b"VBRI") {
+                    self.counted = true;
+                } else {
+                    return None;
+                }
+                self.pos = self.pos.checked_add(at as u64)?;
+            }
+            self.first = false;
+            self.pos = self.pos.checked_add(need as u64)?;
+            return Some(());
         }
         self.first = false;
-        self.remaining = self.remaining.strip_prefix(packet)?;
+        let need = packet.len();
+        if self.remaining() < need as u64 {
+            return None;
+        }
+        self.scratch.resize(need, 0);
+        self.reader.read_exact_at(self.pos, &mut self.scratch).ok()?;
+        if self.scratch.as_slice() != packet {
+            return None;
+        }
+        self.pos = self.pos.checked_add(need as u64)?;
         Some(())
     }
 
-    fn complete(&self) -> bool {
-        let mut tail = self.remaining;
-        if tail.len() >= 128 && tail[tail.len() - 128..].starts_with(b"TAG") { tail = &tail[..tail.len() - 128]; }
-        if tail.is_empty() { return true; }
-        let Some(footer) = tail.len().checked_sub(32).map(|n| &tail[n..]) else { return false };
-        if !footer.starts_with(b"APETAGEX") { return false; }
-        let size = u32::from_le_bytes(footer[12..16].try_into().unwrap()) as usize;
-        size >= 32 && (size == tail.len() || (tail.starts_with(b"APETAGEX") && size == tail.len() - 32))
+    fn complete(&mut self) -> bool {
+        let mut tail_end = self.end;
+        if tail_end.saturating_sub(self.pos) >= 128 {
+            let mut tag = [0u8; 3];
+            if self.reader.read_exact_at(tail_end - 128, &mut tag).is_ok() && &tag == b"TAG" {
+                tail_end -= 128;
+            }
+        }
+        let tail_len = tail_end.saturating_sub(self.pos);
+        if tail_len == 0 {
+            return true;
+        }
+        if tail_len < 32 {
+            return false;
+        }
+        let mut footer = [0u8; 32];
+        if self.reader.read_exact_at(tail_end - 32, &mut footer).is_err() {
+            return false;
+        }
+        if !footer.starts_with(b"APETAGEX") {
+            return false;
+        }
+        let size = u64::from(u32::from_le_bytes(footer[12..16].try_into().unwrap()));
+        if size < 32 {
+            return false;
+        }
+        if size == tail_len {
+            return true;
+        }
+        if size == tail_len - 32 {
+            let mut head = [0u8; 8];
+            return self.reader.read_exact_at(self.pos, &mut head).is_ok() && &head == b"APETAGEX";
+        }
+        false
     }
 }
 
 /// The RIFF reader synthesizes a speaker mask from just a channel count when
 /// WAVEFORMATEXTENSIBLE is missing, and repairs incorrect explicit masks. Do
 /// not use either guess when deciding which channel is LFE or surround.
-fn known_layout(payload: &[u8], channels: Channels) -> bool {
-    if channels.count() <= 2 { return true; }
-    if payload.starts_with(b"FORM") { return false; } // AIFF supplies only a channel count.
-    if !payload.starts_with(b"RIFF") { return true; }
-    let Some(mut chunks) = payload.get(12..) else { return false };
-    while let Some(header) = chunks.get(..8) {
-        let len = u32::from_le_bytes(header[4..8].try_into().unwrap()) as usize;
-        chunks = &chunks[8..];
-        let Some(data) = chunks.get(..len) else { return false };
-        if &header[..4] == b"fmt " {
-            return data.len() >= 40 && data.starts_with(&0xfffeu16.to_le_bytes())
-                && u32::from_le_bytes(data[20..24].try_into().unwrap()) == channels.bits();
+fn known_layout(reader: &mut CompleteReader, payload_offset: u64, payload_len: u64, head: &[u8], channels: Channels) -> bool {
+    if channels.count() <= 2 {
+        return true;
+    }
+    if head.starts_with(b"FORM") {
+        return false; // AIFF supplies only a channel count.
+    }
+    if !head.starts_with(b"RIFF") {
+        return true;
+    }
+    if payload_len < 12 {
+        return false;
+    }
+    let payload_end = payload_offset.saturating_add(payload_len);
+    let mut pos = payload_offset.saturating_add(12);
+    let mut header = [0u8; 8];
+    while payload_end.saturating_sub(pos) >= 8 {
+        if reader.read_exact_at(pos, &mut header).is_err() {
+            return false;
         }
-        let Some(rest) = chunks.get(len.saturating_add(len % 2)..) else { return false };
-        chunks = rest;
+        let len = u64::from(u32::from_le_bytes(header[4..8].try_into().unwrap()));
+        pos = pos.saturating_add(8);
+        if payload_end.saturating_sub(pos) < len {
+            return false;
+        }
+        if &header[..4] == b"fmt " {
+            if len < 40 {
+                return false;
+            }
+            let mut fmt = [0u8; 40];
+            if reader.read_exact_at(pos, &mut fmt).is_err() {
+                return false;
+            }
+            return fmt.starts_with(&0xfffeu16.to_le_bytes())
+                && u32::from_le_bytes(fmt[20..24].try_into().unwrap()) == channels.bits();
+        }
+        pos = match pos.checked_add(len.saturating_add(len % 2)) {
+            Some(next) if next <= payload_end => next,
+            _ => return false,
+        };
     }
     false
 }
@@ -385,24 +493,40 @@ fn channel_map(mask: Channels) -> Option<Vec<Channel>> {
 /// decoding must also finish, preserve layout and account for the full track.
 pub fn measure(stream: &Stream, expected_seconds: f64, cancel: &AtomicBool) -> Option<Info> {
     if cancel.load(Ordering::Relaxed) { return None; }
-    let bytes = stream.complete_bytes()?;
-    let payload = after_id3(&bytes)?;
-    let source = Cursor::new(Bytes(Arc::clone(&bytes)));
-    let mut input = TrackDecoder::open(Box::new(source), true).ok()?;
-    let sized_form = payload.starts_with(b"RIFF") || payload.starts_with(b"FORM");
-    if sized_form {
-        let len = payload.get(4..8)?.try_into().ok()?;
-        let size = if payload.starts_with(b"RIFF") { u32::from_le_bytes(len) } else { u32::from_be_bytes(len) };
-        if u64::from(size) + 8 > payload.len() as u64 { return None; }
+    let mut probe = stream.open_complete()?;
+    let payload_offset = after_id3_offset(&mut probe)?;
+    let total_len = probe.len();
+    let payload_len = total_len.saturating_sub(payload_offset);
+    let mut head_buf = [0u8; 8];
+    let head_len = payload_len.min(8) as usize;
+    if head_len > 0 {
+        probe.read_exact_at(payload_offset, &mut head_buf[..head_len]).ok()?;
     }
-    let mp4 = payload.get(4..8).is_some_and(|w| [b"ftyp", b"moov", b"mdat", b"free", b"skip", b"wide", b"moof", b"styp"].iter().any(|tag| w == tag.as_slice()));
-    let mut raw = if sized_form || mp4 || payload.starts_with(b"OggS") || payload.starts_with(b"fLaC") {
+    let head = &head_buf[..head_len];
+    let source = probe.reopen()?;
+    let mut input = TrackDecoder::open(Box::new(source), true).ok()?;
+    let sized_form = head.starts_with(b"RIFF") || head.starts_with(b"FORM");
+    if sized_form {
+        let len: [u8; 4] = head.get(4..8)?.try_into().ok()?;
+        let size = if head.starts_with(b"RIFF") { u32::from_le_bytes(len) } else { u32::from_be_bytes(len) };
+        if u64::from(size) + 8 > payload_len { return None; }
+    }
+    let mp4 = head.get(4..8).is_some_and(|w| [b"ftyp", b"moov", b"mdat", b"free", b"skip", b"wide", b"moof", b"styp"].iter().any(|tag| w == tag.as_slice()));
+    let mut raw = if sized_form || mp4 || head.starts_with(b"OggS") || head.starts_with(b"fLaC") {
         None
     } else {
         use symphonia::core::codecs::{CODEC_TYPE_AAC, CODEC_TYPE_MP1, CODEC_TYPE_MP2, CODEC_TYPE_MP3};
         let adts = input.params.codec == CODEC_TYPE_AAC;
         if !adts && !matches!(input.params.codec, CODEC_TYPE_MP1 | CODEC_TYPE_MP2 | CODEC_TYPE_MP3) { return None; }
-        Some(RawFrames { remaining: payload, adts, first: true, counted: false })
+        Some(RawFrames {
+            reader: probe.reopen()?,
+            pos: payload_offset,
+            end: total_len,
+            adts,
+            first: true,
+            counted: false,
+            scratch: Vec::new(),
+        })
     };
     let mut analysis: Option<(SignalSpec, EbuR128, SampleBuffer<f32>)> = None;
     let mut frames = 0u64;
@@ -428,7 +552,7 @@ pub fn measure(stream: &Stream, expected_seconds: f64, cancel: &AtomicBool) -> O
         }
         if count == 0 { continue; }
         if analysis.is_none() {
-            if !known_layout(payload, spec.channels) { return None; }
+            if !known_layout(&mut probe, payload_offset, payload_len, head, spec.channels) { return None; }
             let mut meter = EbuR128::new(n as u32, spec.rate, Mode::I | Mode::TRUE_PEAK | Mode::HISTOGRAM).ok()?;
             meter.set_channel_map(&channel_map(spec.channels)?).ok()?;
             analysis = Some((spec, meter, SampleBuffer::new(count as u64, spec)));
@@ -447,7 +571,7 @@ pub fn measure(stream: &Stream, expected_seconds: f64, cancel: &AtomicBool) -> O
     if verified == Some(false) || cancel.load(Ordering::Relaxed) { return None; }
     // n_frames is in the container's time base; MP4 need not use a PCM
     // frame as a timestamp unit. Do not accept a short final packet as EOF.
-    if raw.as_ref().is_some_and(|r| !r.complete()) { return None; }
+    if raw.as_mut().is_some_and(|r| !r.complete()) { return None; }
     // For ADTS or MP3 without a frame-count tag Symphonia *estimates* the
     // duration from bitrate and the file size, including a possible fragment.
     // It is not independent evidence. Ogg only publishes n_frames after EOS,
@@ -641,7 +765,9 @@ mod tests {
         assert!(measure(&received(&wav), 1.0, &cancel).is_none());
         assert!(measure(&received(b"not a song"), 0.0, &cancel).is_none());
         let body = [0xff, 0xf1, 2, 3, 4, 5, 6];
-        let mut raw = RawFrames { remaining: &body, first: true, adts: false, counted: false };
+        let body_stream = received(&body);
+        let reader = body_stream.open_complete().unwrap();
+        let mut raw = RawFrames { reader, pos: 0, end: body.len() as u64, first: true, adts: false, counted: false, scratch: Vec::new() };
         raw.accept(&body[..4]).unwrap();
         assert!(!raw.complete(), "a torn final raw frame is not clean EOF");
     }

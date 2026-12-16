@@ -517,10 +517,10 @@ pub fn desktop_shell(
             Detail(titled: false) {
                 Stack {
                     match nav.page {
-                        Page::Library => { page_view(app: app, page: Page::Library) }
-                        Page::Local => { page_view(app: app, page: Page::Local) }
-                        Page::History => { page_view(app: app, page: Page::History) }
-                        Page::Settings => { page_view(app: app, page: Page::Settings) }
+                        Page::Library => { page_view(app: app, page: Page::Library, active: nav.page == Page::Library) }
+                        Page::Local => { page_view(app: app, page: Page::Local, active: nav.page == Page::Local) }
+                        Page::History => { page_view(app: app, page: Page::History, active: nav.page == Page::History) }
+                        Page::Settings => { page_view(app: app, page: Page::Settings, active: nav.page == Page::Settings) }
                         _ => { PageContent(slot: main, selected: nav.page) }
                     }
                 }
@@ -545,10 +545,10 @@ pub fn phone_shell(
             Tabs(id: phone_tabs, selection: nav.page, fallback: Page::Library, bar: floating) {
                 Pages(slot: main)
                 Tab(value: Page::Library, label: tr! { "zh-Hans" => "我的", "en" => "Mine" }, icon: "music.note.list") {
-                    page_view(app: app, page: Page::Library)
+                    page_view(app: app, page: Page::Library, active: nav.page == Page::Library)
                 }
                 Tab(value: Page::Settings, label: tr! { "zh-Hans" => "设置", "en" => "Settings" }, icon: "gearshape") {
-                    page_view(app: app, page: Page::Settings)
+                    page_view(app: app, page: Page::Settings, active: nav.page == Page::Settings)
                 }
                 TabAccessory {
                     mini_player(app: app)
@@ -572,13 +572,13 @@ pub fn tv_shell(
         Tabs(id: tv_tabs, selection: nav.page, fallback: Page::Library) {
             Pages(slot: main, all: true)
             Tab(value: Page::Library, label: tr! { "zh-Hans" => "我的", "en" => "Mine" }, icon: "music.note.list") {
-                page_view(app: app, page: Page::Library)
+                page_view(app: app, page: Page::Library, active: nav.page == Page::Library)
             }
             Tab(value: Page::Playing, label: tr! { "zh-Hans" => "正在播放", "en" => "Now Playing" }, icon: "play.fill") {
                 tv_now_playing(app: app)
             }
             Tab(value: Page::Settings, label: tr! { "zh-Hans" => "设置", "en" => "Settings" }, icon: "gearshape") {
-                page_view(app: app, page: Page::Settings)
+                page_view(app: app, page: Page::Settings, active: nav.page == Page::Settings)
             }
         }
     }
@@ -596,13 +596,13 @@ pub fn watch_shell(
             Tabs(id: watch_tabs, selection: nav.page, fallback: Page::Library) {
                 Pages(slot: main, all: true)
                 Tab(value: Page::Library, label: tr! { "zh-Hans" => "我的", "en" => "Mine" }, icon: "music.note.list") {
-                    page_view(app: app, page: Page::Library)
+                    page_view(app: app, page: Page::Library, active: nav.page == Page::Library)
                 }
                 Tab(value: Page::Playing, label: tr! { "zh-Hans" => "正在播放", "en" => "Now Playing" }, icon: "play.fill") {
                     watch_now_playing(app: app)
                 }
                 Tab(value: Page::Settings, label: tr! { "zh-Hans" => "设置", "en" => "Settings" }, icon: "gearshape") {
-                    page_view(app: app, page: Page::Settings)
+                    page_view(app: app, page: Page::Settings, active: nav.page == Page::Settings)
                 }
                 TabAccessory(shown: nav.page != Page::Playing && app.current_id != 0) {
                     if let Some(song) = app.current {
@@ -633,9 +633,9 @@ pub fn watch_shell(
 /// One of the core's pages, or the playlist opened from it; with NetEase
 /// off, the local music in place of the account's page.
 #[component]
-pub fn page_view(app: enji::Client, page: Page) -> impl View {
+pub fn page_view(app: enji::Client, page: Page, active: bool) -> impl View {
     ui! {
-        if app.detail != Detail::Page {
+        if (page == Page::Library && app.detail_default_library && app.detail != Detail::Page) || (active && !app.detail_default_library && app.detail != Detail::Page) {
             detail_view(app: app)
         } else {
             match page {

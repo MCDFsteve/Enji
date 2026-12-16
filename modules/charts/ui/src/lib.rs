@@ -12,34 +12,37 @@ use enji_ui::{
 #[component]
 pub fn charts_page(app: enji::Client, charts: charts::Client) -> impl View {
     ui! {
-        if app.detail != Detail::Page {
-            detail_view(app: app)
-        } else if window.watch {
-            ScrollView(restore_key: "watch_charts") {
-                Column(gap: 8, variant: watch_page) {
-                    Row(align: center) {
-                        Spacer
-                        Text(content: tr! { "zh-Hans" => "排行榜", "en" => "Charts" }, style: headline, bold: true)
-                        Spacer
+        Stack {
+            if app.detail != Detail::Page && !app.detail_default_library {
+                detail_view(app: app)
+            } else if window.watch {
+                ScrollView(restore_key: "watch_charts") {
+                    Column(gap: 8, variant: watch_page) {
+                        Row(align: center) {
+                            Spacer
+                            Text(content: tr! { "zh-Hans" => "排行榜", "en" => "Charts" }, style: headline, bold: true)
+                            Spacer
+                        }
+                        Column(gap: 4, skeleton: charts.loading) {
+                            ForEach(items: charts.charts, key: id) |list| {
+                                watch_playlist_row(app: app, list: list)
+                            }
+                        }
                     }
-                    Column(gap: 4, skeleton: charts.loading) {
-                        ForEach(items: charts.charts, key: id) |list| {
-                            watch_playlist_row(app: app, list: list)
+                }
+            } else {
+                ScrollView(restore_key: "charts") {
+                    Column(gap: 20, padding: if window.compact { 18 } else { 32 }) {
+                        Text(content: tr! { "zh-Hans" => "排行榜", "en" => "Charts" }, style: large_title)
+                        Grid(min_width: 160, gap: 22, cell_ratio: 1, cell_extra: if window.tv { 124 } else { 58 }, skeleton: charts.loading, skeleton_count: 10) {
+                            ForEach(items: charts.charts, key: id, stagger: 0.03) |list| {
+                                playlist_card(app: app, list: list)
+                            }
                         }
                     }
                 }
             }
-        } else {
-            ScrollView(restore_key: "charts") {
-                Column(gap: 20, padding: if window.compact { 18 } else { 32 }) {
-                    Text(content: tr! { "zh-Hans" => "排行榜", "en" => "Charts" }, style: large_title)
-                    Grid(min_width: 160, gap: 22, cell_ratio: 1, cell_extra: if window.tv { 124 } else { 58 }, skeleton: charts.loading, skeleton_count: 10) {
-                        ForEach(items: charts.charts, key: id, stagger: 0.03) |list| {
-                            playlist_card(app: app, list: list)
-                        }
-                    }
-                }
-            }
+            Watch(value: true) => charts.ensure_loaded()
         }
     }
 }

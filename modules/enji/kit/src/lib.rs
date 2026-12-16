@@ -11,9 +11,12 @@ pub mod store;
 
 use enji_protocol::enji::Song;
 use ncm_api_rs::{ApiClient, create_client};
-use std::sync::{
-    OnceLock, RwLock,
-    atomic::{AtomicU64, Ordering},
+use std::{
+    sync::{
+        OnceLock, RwLock,
+        atomic::{AtomicU8, AtomicU64, Ordering},
+    },
+    time::Duration,
 };
 
 /// The runtime NetEase's requests and other background work run on, shared
@@ -23,10 +26,54 @@ pub fn runtime() -> &'static tokio::runtime::Runtime {
     RUNTIME.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
+            .max_blocking_threads(4)
+            .thread_keep_alive(Duration::from_secs(5))
+            .thread_stack_size(512 * 1024)
             .thread_name("enji-net")
             .enable_all()
             .build()
             .expect("an async runtime")
+    })
+}
+
+/// Lightweight core feature/auth flags shared across module engines via a single
+/// atomic byte so modules never need to deep-clone `enji::State` on startup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CoreFlags {
+    pub netease: bool,
+    pub hot_search: bool,
+    pub signed_in: bool,
+}
+
+const CORE_FLAGS_INIT: u8 = 1 << 0;
+const CORE_FLAGS_NETEASE: u8 = 1 << 1;
+const CORE_FLAGS_HOT_SEARCH: u8 = 1 << 2;
+const CORE_FLAGS_SIGNED_IN: u8 = 1 << 3;
+
+static CORE_FLAGS: AtomicU8 = AtomicU8::new(0);
+
+/// Publish the core engine's lightweight flags for sibling modules.
+pub fn set_core_flags(flags: CoreFlags) {
+    let mut bits = CORE_FLAGS_INIT;
+    if flags.netease {
+        bits |= CORE_FLAGS_NETEASE;
+    }
+    if flags.hot_search {
+        bits |= CORE_FLAGS_HOT_SEARCH;
+    }
+    if flags.signed_in {
+        bits |= CORE_FLAGS_SIGNED_IN;
+    }
+    CORE_FLAGS.store(bits, Ordering::Release);
+}
+
+/// Read the latest core flags without cloning `enji::State`.
+pub fn core_flags() -> Option<CoreFlags> {
+    let bits = CORE_FLAGS.load(Ordering::Acquire);
+    (bits & CORE_FLAGS_INIT != 0).then_some(CoreFlags {
+        netease: bits & CORE_FLAGS_NETEASE != 0,
+        hot_search: bits & CORE_FLAGS_HOT_SEARCH != 0,
+        signed_in: bits & CORE_FLAGS_SIGNED_IN != 0,
     })
 }
 

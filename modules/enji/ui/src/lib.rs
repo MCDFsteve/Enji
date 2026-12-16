@@ -635,7 +635,7 @@ pub fn liked_card(app: enji::Client, list: enji::Playlist) -> impl View {
             Row(gap: 8, padding_x: 8, padding_y: 8, align: center) {
                 Button(id: open_liked, label: list.name, variant: row) {
                     Row(gap: 18, padding_x: 8, padding_y: 8, align: center) {
-                        if app.cover_glow {
+                        if app.cover_glow && !window.tv && !window.watch && !(app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram)) {
                             Image(source: list.cover, width: 88, height: 88, fit: cover, corner: 12, glow: 1, glow_opacity: 0.3)
                         } else {
                             Image(source: list.cover, width: 88, height: 88, fit: cover, corner: 12)
@@ -961,7 +961,7 @@ pub fn album_card(app: enji::Client, album: enji::Album) -> impl View {
     ui! {
         Column(gap: 8, appear: rise) {
             Button(id: open_album, label: album.name, variant: card) {
-                if app.cover_glow {
+                if app.cover_glow && !window.tv && !window.watch && !(app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram)) {
                     Image(source: album.cover, aspect: 1, fit: cover, corner: 12, glow: 1)
                 } else {
                     Image(source: album.cover, aspect: 1, fit: cover, corner: 12)
@@ -1528,7 +1528,7 @@ pub fn album_page(app: enji::Client, album: enji::Album, active: bool) -> impl V
                         Row(padding_x: 10, padding_y: 10) {
                             Spacer
                             Column(gap: 14, align: center) {
-                                if app.cover_glow {
+                                if app.cover_glow && !(app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram)) {
                                     Image(source: album.cover, width: 200, height: 200, fit: cover, corner: 14, glow: 1, glow_opacity: 0.35)
                                 } else {
                                     Image(source: album.cover, width: 200, height: 200, fit: cover, corner: 14)
@@ -1544,7 +1544,7 @@ pub fn album_page(app: enji::Client, album: enji::Album, active: bool) -> impl V
                         }
                     } else {
                         Row(gap: 32, padding_x: 8, padding_y: 16, align: center) {
-                            if app.cover_glow {
+                            if app.cover_glow && !(app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram)) {
                                 Image(source: album.cover, width: 216, height: 216, fit: cover, corner: 16, glow: 1, glow_opacity: 0.35)
                             } else {
                                 Image(source: album.cover, width: 216, height: 216, fit: cover, corner: 16)
@@ -1962,7 +1962,7 @@ pub fn playlist_page(app: enji::Client, list: enji::Playlist, active: bool) -> i
                         Row(padding_x: 10, padding_y: 10) {
                             Spacer
                             Column(gap: 14, align: center) {
-                                if app.cover_glow {
+                                if app.cover_glow && !(app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram)) {
                                     Image(source: list.cover, width: 200, height: 200, fit: cover, corner: 14, glow: 1, glow_opacity: 0.35)
                                 } else {
                                     Image(source: list.cover, width: 200, height: 200, fit: cover, corner: 14)
@@ -1980,7 +1980,7 @@ pub fn playlist_page(app: enji::Client, list: enji::Playlist, active: bool) -> i
                         }
                     } else {
                         Row(gap: 32, padding_x: 8, padding_y: 16, align: center) {
-                            if app.cover_glow {
+                            if app.cover_glow && !(app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram)) {
                                 Image(source: list.cover, width: 216, height: 216, fit: cover, corner: 16, glow: 1, glow_opacity: 0.35)
                             } else {
                                 Image(source: list.cover, width: 216, height: 216, fit: cover, corner: 16)
@@ -2264,7 +2264,7 @@ pub fn playlist_card(app: enji::Client, list: enji::Playlist) -> impl View {
         Column(gap: 8, appear: rise) {
             if list.owned {
                 Button(id: open_own_list, label: list.name, variant: card) {
-                    if app.cover_glow {
+                    if app.cover_glow && !window.tv && !window.watch && !(app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram)) {
                         Image(source: list.cover, aspect: 1, fit: cover, corner: 12, glow: 1)
                     } else {
                         Image(source: list.cover, aspect: 1, fit: cover, corner: 12)
@@ -2277,7 +2277,7 @@ pub fn playlist_card(app: enji::Client, list: enji::Playlist) -> impl View {
                 } => app.show_playlist(list)
             } else {
                 Button(id: open_list, label: list.name, variant: card) {
-                    if app.cover_glow {
+                    if app.cover_glow && !window.tv && !window.watch && !(app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram)) {
                         Image(source: list.cover, aspect: 1, fit: cover, corner: 12, glow: 1)
                     } else {
                         Image(source: list.cover, aspect: 1, fit: cover, corner: 12)
@@ -2553,7 +2553,9 @@ pub fn song_line(app: enji::Client, song: enji::Song, full: bool, marked: bool) 
             }
             Stack(width: if window.watch { 34 } else { 44 }, height: if window.watch { 34 } else { 44 }) {
                 cover_placeholder(side: if window.watch { 34.0 } else { 44.0 })
-                Image(source: song.cover, width: if window.watch { 34 } else { 44 }, height: if window.watch { 34 } else { 44 }, fit: cover, corner: 6)
+                if song.cover.url != "" {
+                    Image(source: song.cover, width: if window.watch { 34 } else { 44 }, height: if window.watch { 34 } else { 44 }, fit: cover, corner: 6)
+                }
             }
             Column(gap: if window.watch { 1 } else { 3 }, align: leading) {
                 if song.id == app.current_id {
@@ -2921,22 +2923,7 @@ pub fn side_now_playing(
                             Spacer
                             Row {
                                 Spacer
-                                Stack(nudge_key: app.cover_pulse_strong, nudge_scale: 1.055, nudge_motion: beat) {
-                                    Stack(nudge_key: app.cover_pulse, nudge_scale: 1.035, nudge_motion: beat) {
-                                        Stack(nudge_key: app.cover_pulse_soft, nudge_scale: 1.018, nudge_motion: beat) {
-                                            Image(source: "assets/cover-place.png", width: 280, height: 280, fit: cover, corner: 18)
-                                            if song.artwork.url != "" {
-                                                Progress
-                                            }
-                                            Image(source: song.cover, width: 280, height: 280, fit: cover, corner: 18)
-                                            if app.cover_glow {
-                                                Image(source: song.artwork, width: 280, height: 280, fit: cover, corner: 18, glow: 1.05, glow_opacity: 0.22)
-                                            } else {
-                                                Image(source: song.artwork, width: 280, height: 280, fit: cover, corner: 18)
-                                            }
-                                        }
-                                    }
-                                }
+                                side_now_cover(app: app, song: song)
                                 Spacer
                             }
                             Spacer
@@ -2966,6 +2953,100 @@ pub fn side_now_playing(
             }
             // Android's Back closes it, as the button beside the song does.
             Shortcut(key: "escape") => draft.now.set(false)
+        }
+    }
+}
+
+#[component]
+pub fn side_now_cover(app: enji::Client, song: enji::Song) -> impl View {
+    ui! {
+        Stack(nudge_key: app.cover_pulse_strong, nudge_scale: 1.055, nudge_motion: beat) {
+            Stack(nudge_key: app.cover_pulse, nudge_scale: 1.035, nudge_motion: beat) {
+                Stack(nudge_key: app.cover_pulse_soft, nudge_scale: 1.018, nudge_motion: beat) {
+                    Image(source: "assets/cover-place.png", width: 280, height: 280, fit: cover, corner: 18)
+                    if song.artwork.url != "" {
+                        Progress
+                    }
+                    if song.cover.url != "" && song.cover.url != song.artwork.url {
+                        Image(source: song.cover, width: 280, height: 280, fit: cover, corner: 18)
+                    }
+                    if song.artwork.url != "" {
+                        if app.cover_glow && !(app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram)) {
+                            Image(source: song.artwork, width: 280, height: 280, fit: cover, corner: 18, glow: 1.05, glow_opacity: 0.22)
+                        } else {
+                            Image(source: song.artwork, width: 280, height: 280, fit: cover, corner: 18)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn phone_now_cover(app: enji::Client, song: enji::Song) -> impl View {
+    ui! {
+        Stack(nudge_key: app.cover_pulse_strong, nudge_scale: 1.055, nudge_motion: beat) {
+            Stack(nudge_key: app.cover_pulse, nudge_scale: 1.035, nudge_motion: beat) {
+                Stack(nudge_key: app.cover_pulse_soft, nudge_scale: 1.018, nudge_motion: beat) {
+                    Canvas {}
+                    Image(source: "assets/cover-place.png", aspect: 1, fit: cover, corner: 18)
+                    // Only while a picture is coming: a song
+                    // without one keeps the place.
+                    if song.artwork.url != "" {
+                        Progress
+                    }
+                    if song.cover.url != "" && song.cover.url != song.artwork.url {
+                        Image(source: song.cover, aspect: 1, fit: cover, corner: 18)
+                    }
+                    if song.artwork.url != "" {
+                        if app.cover_glow && !(app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram)) {
+                            Image(source: song.artwork, aspect: 1, fit: cover, corner: 18, glow: 1.05, glow_opacity: 0.22)
+                        } else {
+                            Image(source: song.artwork, aspect: 1, fit: cover, corner: 18)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn phone_cover_lyric_now(app: enji::Client) -> impl View {
+    ui! {
+        Text(content: app.lyric_now, ruby: if app.show_furigana { app.lyric_now_ruby } else { "" }, style: callout, bold: true, lines: 1, lit: app.lyric_lit, lit_path: app.lyric_now_path, lit_clock: app.lyric_clock, lit_since: app.lyric_since, font_family: app.lyric_font)
+    }
+}
+
+#[component]
+pub fn now_cover(app: enji::Client, song: enji::Song) -> impl View {
+    ui! {
+        Stack(nudge_key: app.cover_pulse_strong, nudge_scale: 1.055, nudge_motion: beat) {
+            Stack(nudge_key: app.cover_pulse, nudge_scale: 1.035, nudge_motion: beat) {
+                Stack(nudge_key: app.cover_pulse_soft, nudge_scale: 1.018, nudge_motion: beat) {
+                    Canvas(width: if app.android { 340 } else { 400 }, height: if app.android { 340 } else { 400 }) {
+                        Shape(kind: rounded, corner: 20, fill: fill.subtle)
+                    }
+                    // Only while a picture is coming: a song without
+                    // one keeps the place.
+                    if song.artwork.url != "" {
+                        Progress
+                    } else {
+                        Image(source: "assets/cover-place.png", width: if app.android { 340 } else { 400 }, height: if app.android { 340 } else { 400 }, fit: cover, corner: 20)
+                    }
+                    if song.cover.url != "" && song.cover.url != song.artwork.url {
+                        Image(source: song.cover, width: if app.android { 340 } else { 400 }, height: if app.android { 340 } else { 400 }, fit: cover, corner: 20)
+                    }
+                    if song.artwork.url != "" {
+                        if app.cover_glow && !(app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram)) {
+                            Image(source: song.artwork, width: if app.android { 340 } else { 400 }, height: if app.android { 340 } else { 400 }, fit: cover, corner: 20, glow: 1.05, glow_opacity: 0.22)
+                        } else {
+                            Image(source: song.artwork, width: if app.android { 340 } else { 400 }, height: if app.android { 340 } else { 400 }, fit: cover, corner: 20)
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -3040,25 +3121,7 @@ pub fn phone_now_playing(
                             // A plugin's pulses give it a nudge each, as strong as they are.
                             Row(gap: 0, align: center) {
                                 Spacer
-                                Stack(nudge_key: app.cover_pulse_strong, nudge_scale: 1.055, nudge_motion: beat) {
-                                    Stack(nudge_key: app.cover_pulse, nudge_scale: 1.035, nudge_motion: beat) {
-                                        Stack(nudge_key: app.cover_pulse_soft, nudge_scale: 1.018, nudge_motion: beat) {
-                                            Canvas {}
-                                            Image(source: "assets/cover-place.png", aspect: 1, fit: cover, corner: 18)
-                                            // Only while a picture is coming: a song
-                                            // without one keeps the place.
-                                            if song.artwork.url != "" {
-                                                Progress
-                                            }
-                                            Image(source: song.cover, aspect: 1, fit: cover, corner: 18)
-                                            if app.cover_glow {
-                                                Image(source: song.artwork, aspect: 1, fit: cover, corner: 18, glow: 1.05, glow_opacity: 0.22)
-                                            } else {
-                                                Image(source: song.artwork, aspect: 1, fit: cover, corner: 18)
-                                            }
-                                        }
-                                    }
-                                }
+                                phone_now_cover(app: app, song: song)
                                 Spacer
                             }
                             Spacer
@@ -3084,7 +3147,7 @@ pub fn phone_now_playing(
                                             if app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram) {
                                                 Text(content: app.lyric_now, style: callout, bold: true, lines: 1, font_family: app.lyric_font)
                                             } else {
-                                                Text(content: app.lyric_now, ruby: if app.show_furigana { app.lyric_now_ruby } else { "" }, style: callout, bold: true, lines: 1, lit: app.lyric_lit, lit_path: app.lyric_now_path, lit_clock: app.lyric_clock, lit_since: app.lyric_since, font_family: app.lyric_font)
+                                                phone_cover_lyric_now(app: app)
                                             }
                                         }
                                         Stack(height: 24, align: bottom_leading) {
@@ -3147,28 +3210,7 @@ pub fn now_playing(
                         // comes: the small cover, often loaded already for the
                         // lists and the player bar, then the sharp one over it.
                         // A plugin's pulses give it a nudge each, as strong as they are.
-                        Stack(nudge_key: app.cover_pulse_strong, nudge_scale: 1.055, nudge_motion: beat) {
-                            Stack(nudge_key: app.cover_pulse, nudge_scale: 1.035, nudge_motion: beat) {
-                                Stack(nudge_key: app.cover_pulse_soft, nudge_scale: 1.018, nudge_motion: beat) {
-                                    Canvas(width: if app.android { 340 } else { 400 }, height: if app.android { 340 } else { 400 }) {
-                                        Shape(kind: rounded, corner: 20, fill: fill.subtle)
-                                    }
-                                    // Only while a picture is coming: a song without
-                                    // one keeps the place.
-                                    if song.artwork.url != "" {
-                                        Progress
-                                    } else {
-                                        Image(source: "assets/cover-place.png", width: if app.android { 340 } else { 400 }, height: if app.android { 340 } else { 400 }, fit: cover, corner: 20)
-                                    }
-                                    Image(source: song.cover, width: if app.android { 340 } else { 400 }, height: if app.android { 340 } else { 400 }, fit: cover, corner: 20)
-                                    if app.cover_glow {
-                                        Image(source: song.artwork, width: if app.android { 340 } else { 400 }, height: if app.android { 340 } else { 400 }, fit: cover, corner: 20, glow: 1.05, glow_opacity: 0.22)
-                                    } else {
-                                        Image(source: song.artwork, width: if app.android { 340 } else { 400 }, height: if app.android { 340 } else { 400 }, fit: cover, corner: 20)
-                                    }
-                                }
-                            }
-                        }
+                        now_cover(app: app, song: song)
                         Column(gap: 4, align: leading) {
                             Row(gap: 10, align: center) {
                                 Text(content: song.name, style: title, lines: 2, font_family: app.track_font)
@@ -3482,6 +3524,21 @@ pub fn lyric_line_button(app: enji::Client, line: LyricLine) -> impl View {
     }
 }
 
+/// Isolated so only the single active lyric line subscribes to live
+/// word-lighting fields (`lyric_lit`, `lyric_clock`, `lyric_since`).
+#[component]
+pub fn lyric_current_text(app: enji::Client, line: LyricLine) -> impl View {
+    ui! {
+        if window.watch || app.lyric_align == LyricAlign::Leading {
+            Text(content: line.text, ruby: if app.show_furigana { line.ruby } else { "" }, lit: app.lyric_lit, lit_path: line.word_path, lit_clock: app.lyric_clock, lit_since: app.lyric_since, style: title2, font_size: if window.watch { 17 } else if window.compact { app.lyric_metrics.compact_current } else { app.lyric_metrics.desktop_current }, bold: true, align: leading, animate: smooth, font_family: app.lyric_font)
+        } else if app.lyric_align == LyricAlign::Center {
+            Text(content: line.text, ruby: if app.show_furigana { line.ruby } else { "" }, lit: app.lyric_lit, lit_path: line.word_path, lit_clock: app.lyric_clock, lit_since: app.lyric_since, style: title2, font_size: if window.compact { app.lyric_metrics.compact_current } else { app.lyric_metrics.desktop_current }, bold: true, align: center, animate: smooth, font_family: app.lyric_font)
+        } else {
+            Text(content: line.text, ruby: if app.show_furigana { line.ruby } else { "" }, lit: app.lyric_lit, lit_path: line.word_path, lit_clock: app.lyric_clock, lit_since: app.lyric_since, style: title2, font_size: if window.compact { app.lyric_metrics.compact_current } else { app.lyric_metrics.desktop_current }, bold: true, align: trailing, animate: smooth, font_family: app.lyric_font)
+        }
+    }
+}
+
 #[component]
 pub fn lyric_line_content(app: enji::Client, line: LyricLine) -> impl View {
     ui! {
@@ -3500,8 +3557,10 @@ pub fn lyric_line_content(app: enji::Client, line: LyricLine) -> impl View {
                     } else {
                         Text(content: line.text, style: title2, font_size: if window.watch { 13 } else if window.compact { app.lyric_metrics.compact_other } else { app.lyric_metrics.desktop_other }, emphasis: secondary, align: leading, font_family: app.lyric_font)
                     }
+                } else if line.current {
+                    lyric_current_text(app: app, line: line)
                 } else {
-                    Text(content: line.text, ruby: if app.show_furigana { line.ruby } else { "" }, lit: if line.current { app.lyric_lit } else { -1.0 }, lit_path: line.word_path, lit_clock: app.lyric_clock, lit_since: app.lyric_since, style: title2, font_size: if window.watch && line.current { 17 } else if window.watch { 13 } else if line.current && window.compact { app.lyric_metrics.compact_current } else if line.current { app.lyric_metrics.desktop_current } else if window.compact { app.lyric_metrics.compact_other } else { app.lyric_metrics.desktop_other }, bold: line.current, align: leading, animate: smooth, font_family: app.lyric_font)
+                    Text(content: line.text, ruby: if app.show_furigana { line.ruby } else { "" }, style: title2, font_size: if window.watch { 13 } else if window.compact { app.lyric_metrics.compact_other } else { app.lyric_metrics.desktop_other }, bold: false, align: leading, animate: smooth, font_family: app.lyric_font)
                 }
                 if line.translated && app.show_translation {
                     Text(content: line.translation, font_size: if window.watch { 11 } else if window.compact { app.lyric_metrics.compact_tr } else if line.current { app.lyric_metrics.desktop_tr_current } else { app.lyric_metrics.desktop_tr_other }, emphasis: secondary, align: leading, animate: smooth, font_family: app.lyric_font)
@@ -3522,8 +3581,10 @@ pub fn lyric_line_content(app: enji::Client, line: LyricLine) -> impl View {
                     } else {
                         Text(content: line.text, style: title2, font_size: if window.compact { app.lyric_metrics.compact_other } else { app.lyric_metrics.desktop_other }, emphasis: secondary, align: center, font_family: app.lyric_font)
                     }
+                } else if line.current {
+                    lyric_current_text(app: app, line: line)
                 } else {
-                    Text(content: line.text, ruby: if app.show_furigana { line.ruby } else { "" }, lit: if line.current { app.lyric_lit } else { -1.0 }, lit_path: line.word_path, lit_clock: app.lyric_clock, lit_since: app.lyric_since, style: title2, font_size: if line.current && window.compact { app.lyric_metrics.compact_current } else if line.current { app.lyric_metrics.desktop_current } else if window.compact { app.lyric_metrics.compact_other } else { app.lyric_metrics.desktop_other }, bold: line.current, align: center, animate: smooth, font_family: app.lyric_font)
+                    Text(content: line.text, ruby: if app.show_furigana { line.ruby } else { "" }, style: title2, font_size: if window.compact { app.lyric_metrics.compact_other } else { app.lyric_metrics.desktop_other }, bold: false, align: center, animate: smooth, font_family: app.lyric_font)
                 }
                 if line.translated && app.show_translation {
                     Text(content: line.translation, font_size: if window.compact { app.lyric_metrics.compact_tr } else if line.current { app.lyric_metrics.desktop_tr_current } else { app.lyric_metrics.desktop_tr_other }, emphasis: secondary, align: center, animate: smooth, font_family: app.lyric_font)
@@ -3544,8 +3605,10 @@ pub fn lyric_line_content(app: enji::Client, line: LyricLine) -> impl View {
                     } else {
                         Text(content: line.text, style: title2, font_size: if window.compact { app.lyric_metrics.compact_other } else { app.lyric_metrics.desktop_other }, emphasis: secondary, align: trailing, font_family: app.lyric_font)
                     }
+                } else if line.current {
+                    lyric_current_text(app: app, line: line)
                 } else {
-                    Text(content: line.text, ruby: if app.show_furigana { line.ruby } else { "" }, lit: if line.current { app.lyric_lit } else { -1.0 }, lit_path: line.word_path, lit_clock: app.lyric_clock, lit_since: app.lyric_since, style: title2, font_size: if line.current && window.compact { app.lyric_metrics.compact_current } else if line.current { app.lyric_metrics.desktop_current } else if window.compact { app.lyric_metrics.compact_other } else { app.lyric_metrics.desktop_other }, bold: line.current, align: trailing, animate: smooth, font_family: app.lyric_font)
+                    Text(content: line.text, ruby: if app.show_furigana { line.ruby } else { "" }, style: title2, font_size: if window.compact { app.lyric_metrics.compact_other } else { app.lyric_metrics.desktop_other }, bold: false, align: trailing, animate: smooth, font_family: app.lyric_font)
                 }
                 if line.translated && app.show_translation {
                     Text(content: line.translation, font_size: if window.compact { app.lyric_metrics.compact_tr } else if line.current { app.lyric_metrics.desktop_tr_current } else { app.lyric_metrics.desktop_tr_other }, emphasis: secondary, align: trailing, animate: smooth, font_family: app.lyric_font)
@@ -3891,6 +3954,42 @@ pub fn tv_small_controls(app: enji::Client) -> impl View {
     }
 }
 
+#[component]
+pub fn tv_now_cover(app: enji::Client, song: enji::Song) -> impl View {
+    ui! {
+        Stack(nudge_key: app.cover_pulse_strong, nudge_scale: 1.055, nudge_motion: beat) {
+            Stack(nudge_key: app.cover_pulse, nudge_scale: 1.035, nudge_motion: beat) {
+                Stack(nudge_key: app.cover_pulse_soft, nudge_scale: 1.018, nudge_motion: beat) {
+                    Image(source: song.artwork, width: if window.short { 260 } else { 500 }, height: if window.short { 260 } else { 500 }, fit: cover, corner: if window.short { 12 } else { 20 }, label: song.name)
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn tv_lyric_current_text(app: enji::Client, line: LyricLine) -> impl View {
+    ui! {
+        Text(content: line.text, ruby: if app.show_furigana { line.ruby } else { "" }, style: large_title, bold: true, lines: 2, lit: app.lyric_lit, lit_path: line.word_path, lit_clock: app.lyric_clock, lit_since: app.lyric_since, font_family: app.lyric_font)
+    }
+}
+
+#[component]
+pub fn watch_play_ring(app: enji::Client) -> impl View {
+    ui! {
+        Stack(align: center) {
+            Progress(style: ring, value: app.progress, total: 1, width: 54, stroke_width: 3, label: tr! { "zh-Hans" => "播放进度", "en" => "Progress" })
+            Stack(nudge_key: app.cover_pulse_soft, nudge_scale: 1.04, nudge_motion: beat) {
+                if app.playing {
+                    IconButton(id: watch_pause, icon: "pause.fill", height: 44, font_size: 20, prominence: prominent, label: tr! { "zh-Hans" => "暂停", "en" => "Pause" }) => app.toggle()
+                } else {
+                    IconButton(id: watch_play, icon: "play.fill", height: 44, font_size: 20, prominence: prominent, label: tr! { "zh-Hans" => "播放", "en" => "Play" }) => app.toggle()
+                }
+            }
+        }
+    }
+}
+
 /// The playing song on a TV, as a music app stands there: the cover, what
 /// plays, where it is and the controls down one side, and the lyrics large
 /// on the other, for reading across the room. Android TV counts 960×540 dp
@@ -3903,13 +4002,7 @@ pub fn tv_now_playing(
         if let Some(song) = app.current {
             Row(gap: if window.short { 48 } else { 112 }, padding_x: if window.short { 32 } else { 120 }, padding_y: 12, align: center) {
                 Column(gap: if window.short { 8 } else { 18 }, width: if window.short { 330 } else { 620 }, align: leading) {
-                    Stack(nudge_key: app.cover_pulse_strong, nudge_scale: 1.055, nudge_motion: beat) {
-                        Stack(nudge_key: app.cover_pulse, nudge_scale: 1.035, nudge_motion: beat) {
-                            Stack(nudge_key: app.cover_pulse_soft, nudge_scale: 1.018, nudge_motion: beat) {
-                                Image(source: song.artwork, width: if window.short { 260 } else { 500 }, height: if window.short { 260 } else { 500 }, fit: cover, corner: if window.short { 12 } else { 20 }, label: song.name)
-                            }
-                        }
-                    }
+                    tv_now_cover(app: app, song: song)
                     Row(gap: 8, align: center) {
                         Column(gap: 2, align: leading) {
                             Text(content: song.name, style: title3, bold: true, lines: 1, font_family: app.track_font)
@@ -3932,7 +4025,7 @@ pub fn tv_now_playing(
                                 if app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram) {
                                     Text(content: line.text, style: large_title, bold: true, lines: 2, font_family: app.lyric_font)
                                 } else {
-                                    Text(content: line.text, ruby: if app.show_furigana { line.ruby } else { "" }, style: large_title, bold: true, lines: 2, lit: app.lyric_lit, lit_path: line.word_path, lit_clock: app.lyric_clock, lit_since: app.lyric_since, font_family: app.lyric_font)
+                                    tv_lyric_current_text(app: app, line: line)
                                 }
                                 if line.translation != "" {
                                     Text(content: line.translation, style: title3, emphasis: secondary, lines: 2, font_family: app.lyric_font)
@@ -3995,16 +4088,7 @@ pub fn watch_now_playing(
                         Spacer
                         Row(gap: 6, align: center) {
                             IconButton(id: watch_previous, icon: "backward.fill", height: 36, font_size: 16, label: tr! { "zh-Hans" => "上一首", "en" => "Previous" }) => app.previous_song()
-                            Stack(align: center) {
-                                Progress(style: ring, value: app.progress, total: 1, width: 54, stroke_width: 3, label: tr! { "zh-Hans" => "播放进度", "en" => "Progress" })
-                                Stack(nudge_key: app.cover_pulse_soft, nudge_scale: 1.04, nudge_motion: beat) {
-                                    if app.playing {
-                                        IconButton(id: watch_pause, icon: "pause.fill", height: 44, font_size: 20, prominence: prominent, label: tr! { "zh-Hans" => "暂停", "en" => "Pause" }) => app.toggle()
-                                    } else {
-                                        IconButton(id: watch_play, icon: "play.fill", height: 44, font_size: 20, prominence: prominent, label: tr! { "zh-Hans" => "播放", "en" => "Play" }) => app.toggle()
-                                    }
-                                }
-                            }
+                            watch_play_ring(app: app)
                             IconButton(id: watch_next, icon: "forward.fill", height: 36, font_size: 16, label: tr! { "zh-Hans" => "下一首", "en" => "Next" }) => app.next_song()
                         }
                         Spacer

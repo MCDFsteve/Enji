@@ -627,6 +627,38 @@ struct RawSpan {
     anchored: bool,
 }
 
+/// Verify in O(nr) that `r` can reach `nr` using either valid kana steps or
+/// ASCII alphanumerics present in `written`. If unreachable, `dp[0][0]` is
+/// guaranteed to stay `INF`, so we bail out before consulting `jp_lexicon`.
+fn can_consume_reading(
+    written: &[(usize, char)],
+    r: &[(char, Break)],
+    steps: &[Option<([char; 2], usize, usize)>],
+) -> bool {
+    let nr = r.len();
+    let mut ascii_present = [false; 128];
+    for &(_, c) in written {
+        if c.is_ascii_digit() || c.is_ascii_lowercase() {
+            ascii_present[c as usize] = true;
+        }
+    }
+    let mut reachable = vec![false; nr + 1];
+    reachable[0] = true;
+    for j in 0..nr {
+        if !reachable[j] {
+            continue;
+        }
+        if let Some((_, _, nj)) = steps[j] {
+            reachable[nj] = true;
+        }
+        let c = r[j].0;
+        if (c.is_ascii_digit() || c.is_ascii_lowercase()) && ascii_present[c as usize] {
+            reachable[j + 1] = true;
+        }
+    }
+    reachable[nr]
+}
+
 fn dp_align(
     chars: &[char],
     written: &[(usize, char)],
@@ -639,9 +671,15 @@ fn dp_align(
         return Vec::new();
     }
     let annotatable = |c: char| kanji(c) || (allow_digits && c.is_ascii_digit());
+    if !written.iter().any(|&(_, c)| annotatable(c)) {
+        return Vec::new();
+    }
     let nw = written.len();
     let nr = r.len();
     let steps: Vec<Option<([char; 2], usize, usize)>> = (0..nr).map(|j| kana_step(r, j)).collect();
+    if !can_consume_reading(written, r, &steps) {
+        return Vec::new();
+    }
     const INF: i64 = i64::MAX / 4;
     let mut dp = vec![vec![INF; nr + 1]; nw + 1];
     let mut choice = vec![vec![Choice::None; nr + 1]; nw + 1];
@@ -1030,6 +1068,9 @@ fn annotate_raw(
     known: &HashMap<String, String>,
 ) -> (Vec<char>, Vec<RawSpan>) {
     let chars: Vec<char> = original.chars().collect();
+    if roman.trim().is_empty() {
+        return (chars, Vec::new());
+    }
     let allow_digits = chars.iter().any(|&c| kanji(c) || kana(c));
     let written: Vec<(usize, char)> = chars
         .iter()
@@ -1571,5 +1612,29 @@ mod tests {
         );
         assert_eq!(remap("今日", "明日", &result), None);
         assert!(annotate("今日", "broken input").is_empty());
+    }
+
+    #[test]
+    fn non_japanese_and_unparseable_readings_bail_before_lexicon() {
+        let check = |orig: &str, roma: &str| -> bool {
+            let chars: Vec<char> = orig.chars().collect();
+            let written: Vec<(usize, char)> = chars
+                .iter()
+                .copied()
+                .enumerate()
+                .filter(|(_, c)| kept(*c))
+                .map(|(i, c)| (i, norm_ascii(hiragana(c))))
+                .collect();
+            let r = parse_roman(roma);
+            let steps: Vec<_> = (0..r.len()).map(|j| kana_step(&r, j)).collect();
+            can_consume_reading(&written, &r, &steps)
+        };
+        assert!(!check("今日", "broken input"));
+        assert!(!check("你好中国", "ni hao zhong guo"));
+        assert!(check("今日", "kyo u"));
+        assert!(check("君とLOVE", "ki mi to LOVE"));
+        // Chinese / English lyrics with empty romanization produce no ruby.
+        assert!(annotate("你好世界", "").is_empty());
+        assert!(annotate("Hello World", "").is_empty());
     }
 }

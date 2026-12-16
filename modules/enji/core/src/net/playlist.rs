@@ -9,7 +9,7 @@ use enji_protocol::enji::{Song, SongOrder};
 use ncm_api_rs::{ApiClient, CryptoType, Query, RequestOption};
 use serde_json::{Value, json};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     fs,
     io::{self, BufWriter, Write},
     path::{Path, PathBuf},
@@ -27,11 +27,78 @@ pub(super) const CONCURRENCY: usize = 5;
 
 const CACHE_VERSION: u64 = 1;
 const MAX_CACHED_PLAYLISTS: usize = 40;
+/// Maximum number of full playlists retained in RAM (disk cache keeps up to 40).
+pub(crate) const MAX_MEMORY_PLAYLISTS: usize = 2;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const OUTLINE_RETRIES: [Duration; 1] = [Duration::from_millis(400)];
 const BATCH_RETRIES: [Duration; 2] = [Duration::from_millis(300), Duration::from_millis(800)];
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Bounded in-memory LRU cache for recently opened playlists.
+/// Most recently used entry stays at the front; least recently used is evicted
+/// from the back once `capacity` is exceeded (the 40-entry disk cache remains
+/// as fallback).
+pub(crate) struct PlaylistLru {
+    entries: VecDeque<((i64, i64), CachedPlaylist)>,
+    capacity: usize,
+}
+
+impl Default for PlaylistLru {
+    fn default() -> Self {
+        Self::with_capacity(MAX_MEMORY_PLAYLISTS)
+    }
+}
+
+impl PlaylistLru {
+    pub(crate) fn with_capacity(capacity: usize) -> Self {
+        let cap = capacity.max(1);
+        Self {
+            entries: VecDeque::with_capacity(cap),
+            capacity: cap,
+        }
+    }
+
+    fn promote(&mut self, key: &(i64, i64)) -> bool {
+        let Some(pos) = self.entries.iter().position(|(k, _)| k == key) else {
+            return false;
+        };
+        if pos > 0
+            && let Some(entry) = self.entries.remove(pos)
+        {
+            self.entries.push_front(entry);
+        }
+        true
+    }
+
+    pub(crate) fn get(&mut self, key: &(i64, i64)) -> Option<&CachedPlaylist> {
+        self.promote(key).then(|| &self.entries[0].1)
+    }
+
+    pub(crate) fn get_mut(&mut self, key: &(i64, i64)) -> Option<&mut CachedPlaylist> {
+        self.promote(key).then(|| &mut self.entries[0].1)
+    }
+
+    pub(crate) fn insert(&mut self, key: (i64, i64), value: CachedPlaylist) {
+        if let Some(pos) = self.entries.iter().position(|(k, _)| *k == key) {
+            self.entries.remove(pos);
+        }
+        self.entries.push_front((key, value));
+        while self.entries.len() > self.capacity {
+            self.entries.pop_back();
+        }
+    }
+
+    pub(crate) fn remove(&mut self, key: &(i64, i64)) -> Option<CachedPlaylist> {
+        let pos = self.entries.iter().position(|(k, _)| k == key)?;
+        self.entries.remove(pos).map(|(_, value)| value)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
 
 /// A playlist snapshot kept in memory and on disk, always stored in canonical
 /// playlist order (`place` ascending).
@@ -334,47 +401,20 @@ fn cache_path(uid: i64, id: i64) -> PathBuf {
     cache_dir().join(format!("{uid}-{id}.json"))
 }
 
-fn song_to_cache_json(song: &Song) -> Value {
-    json!({
-        "id": song.id,
-        "name": song.name,
-        "artists": song.artists,
-        "album": song.album,
-        "cover": song.cover.url,
-        "artwork": song.artwork.url,
-        "seconds": song.seconds,
-        "unavailable": song.unavailable,
-        "album_id": song.album_id,
-        "artist_id": song.artist_id,
-        "added": song.added,
-        "place": song.place,
-    })
-}
-
-fn song_from_cache_json(value: &Value, index: usize) -> Option<Song> {
-    let id = value["id"].as_i64().filter(|&id| id != 0)?;
-    let text = |key: &str| value[key].as_str().unwrap_or("").to_string();
-    let seconds = value["seconds"].as_f64().unwrap_or(0.0);
-    Some(Song {
-        id,
-        index: index as i64,
-        rank: index as i64 + 1,
-        name: text("name"),
-        artists: text("artists"),
-        album: text("album"),
-        cover: MediaSource::new(text("cover")),
-        artwork: MediaSource::new(text("artwork")),
-        seconds,
-        duration: convert::clock(seconds),
-        unavailable: value["unavailable"].as_bool().unwrap_or(false),
-        album_id: value["album_id"].as_i64().unwrap_or(0),
-        artist_id: value["artist_id"].as_i64().unwrap_or(0),
-        file: String::new(),
-        plays: 0,
-        added: value["added"].as_i64().unwrap_or(0),
-        place: value["place"].as_i64().unwrap_or(index as i64),
-        downloaded: false,
-    })
+#[derive(serde::Serialize)]
+struct CachedSongRef<'a> {
+    id: i64,
+    name: &'a str,
+    artists: &'a str,
+    album: &'a str,
+    cover: &'a str,
+    artwork: &'a str,
+    seconds: f64,
+    unavailable: bool,
+    album_id: i64,
+    artist_id: i64,
+    added: i64,
+    place: i64,
 }
 
 fn write_cache(out: &mut impl Write, entry: &CachedPlaylist) -> io::Result<()> {
@@ -389,30 +429,109 @@ fn write_cache(out: &mut impl Write, entry: &CachedPlaylist) -> io::Result<()> {
         if index > 0 {
             out.write_all(b",")?;
         }
-        serde_json::to_writer(&mut *out, &song_to_cache_json(song))?;
+        let row = CachedSongRef {
+            id: song.id,
+            name: &song.name,
+            artists: &song.artists,
+            album: &song.album,
+            cover: &song.cover.url,
+            artwork: &song.artwork.url,
+            seconds: song.seconds,
+            unavailable: song.unavailable,
+            album_id: song.album_id,
+            artist_id: song.artist_id,
+            added: song.added,
+            place: song.place,
+        };
+        serde_json::to_writer(&mut *out, &row)?;
     }
     out.write_all(b"]}")
 }
 
-fn parse_cache(value: &Value) -> Option<CachedPlaylist> {
-    if value["version"].as_u64() != Some(CACHE_VERSION) {
+#[derive(serde::Deserialize)]
+struct CachedSongRow {
+    #[serde(default)]
+    id: i64,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    artists: String,
+    #[serde(default)]
+    album: String,
+    #[serde(default)]
+    cover: String,
+    #[serde(default)]
+    artwork: String,
+    #[serde(default)]
+    seconds: f64,
+    #[serde(default)]
+    unavailable: bool,
+    #[serde(default)]
+    album_id: i64,
+    #[serde(default)]
+    artist_id: i64,
+    #[serde(default)]
+    added: i64,
+    #[serde(default)]
+    place: Option<i64>,
+}
+
+#[derive(serde::Deserialize)]
+struct CachedPlaylistFile {
+    #[serde(default)]
+    version: u64,
+    #[serde(default)]
+    changed: i64,
+    #[serde(default)]
+    info: Value,
+    #[serde(default)]
+    songs: Vec<CachedSongRow>,
+}
+
+impl CachedSongRow {
+    fn into_song(self, index: usize) -> Option<Song> {
+        if self.id == 0 {
+            return None;
+        }
+        let place = self.place.unwrap_or(index as i64);
+        Some(Song {
+            id: self.id,
+            index: index as i64,
+            rank: index as i64 + 1,
+            name: self.name,
+            artists: self.artists,
+            album: self.album,
+            cover: MediaSource::new(self.cover),
+            artwork: MediaSource::new(self.artwork),
+            seconds: self.seconds,
+            duration: convert::clock(self.seconds),
+            unavailable: self.unavailable,
+            album_id: self.album_id,
+            artist_id: self.artist_id,
+            file: String::new(),
+            plays: 0,
+            added: self.added,
+            place,
+            downloaded: false,
+        })
+    }
+}
+
+fn parse_cache_file(file: CachedPlaylistFile) -> Option<CachedPlaylist> {
+    if file.version != CACHE_VERSION || !file.info.is_object() {
         return None;
     }
-    let info = value["info"].clone();
-    if !info.is_object() {
-        return None;
-    }
-    let changed = value["changed"].as_i64().unwrap_or(0);
-    let mut songs: Vec<Song> = value["songs"]
-        .as_array()?
-        .iter()
+    let mut songs: Vec<Song> = file
+        .songs
+        .into_iter()
         .enumerate()
-        .filter_map(|(index, one)| song_from_cache_json(one, index))
+        .filter_map(|(index, row)| row.into_song(index))
         .collect();
     enji_kit::dress_all(&mut songs);
+    songs.shrink_to_fit();
     Some(CachedPlaylist {
-        changed,
-        info,
+        changed: file.changed,
+        info: file.info,
         songs,
     })
 }
@@ -421,9 +540,10 @@ fn parse_cache(value: &Value) -> Option<CachedPlaylist> {
 /// missing/corrupt files.
 pub(super) fn load_cache(uid: i64, id: i64) -> Option<CachedPlaylist> {
     let path = cache_path(uid, id);
-    let text = fs::read_to_string(&path).ok()?;
-    let value: Value = serde_json::from_str(&text).ok()?;
-    let parsed = parse_cache(&value)?;
+    let file = fs::File::open(&path).ok()?;
+    let reader = io::BufReader::new(file);
+    let parsed_file: CachedPlaylistFile = serde_json::from_reader(reader).ok()?;
+    let parsed = parse_cache_file(parsed_file)?;
     if let Ok(file) = fs::OpenOptions::new().write(true).open(&path) {
         let _ = file.set_modified(SystemTime::now());
     }
@@ -563,8 +683,8 @@ mod tests {
         };
         let mut bytes = Vec::new();
         write_cache(&mut bytes, &cached).unwrap();
-        let value: Value = serde_json::from_slice(&bytes).unwrap();
-        let restored = parse_cache(&value).unwrap();
+        let file: CachedPlaylistFile = serde_json::from_slice(&bytes).unwrap();
+        let restored = parse_cache_file(file).unwrap();
         assert_eq!(restored.changed, 123456);
         assert_eq!(restored.songs.len(), 1);
         assert_eq!(restored.songs[0].id, 1);
@@ -600,5 +720,45 @@ mod tests {
         assert_eq!(assembled[0].added, 999);
         assert_eq!(assembled[0].place, 0);
         assert_eq!(assembled[0].rank, 1);
+    }
+
+    #[test]
+    fn playlist_lru_evicts_least_recently_used_and_promotes_on_access() {
+        let make = |changed: i64| CachedPlaylist {
+            changed,
+            info: json!({}),
+            songs: Vec::new(),
+        };
+        let mut lru = PlaylistLru::with_capacity(3);
+        lru.insert((1, 10), make(10));
+        lru.insert((1, 20), make(20));
+        lru.insert((1, 30), make(30));
+        assert_eq!(lru.len(), 3);
+
+        // Accessing (1, 10) promotes it to MRU so (1, 20) becomes the LRU victim.
+        assert_eq!(lru.get(&(1, 10)).unwrap().changed, 10);
+        lru.insert((1, 40), make(40));
+        assert_eq!(lru.len(), 3);
+        assert!(lru.get(&(1, 20)).is_none());
+        assert!(lru.get(&(1, 10)).is_some());
+        assert!(lru.get(&(1, 30)).is_some());
+        assert!(lru.get(&(1, 40)).is_some());
+
+        // Mutating via get_mut also refreshes recency.
+        lru.get_mut(&(1, 10)).unwrap().changed = 11;
+        lru.insert((1, 50), make(50));
+        assert!(lru.get(&(1, 30)).is_none());
+        assert_eq!(lru.get(&(1, 10)).unwrap().changed, 11);
+
+        assert!(lru.remove(&(1, 40)).is_some());
+        assert_eq!(lru.len(), 2);
+
+        let mut default_lru = PlaylistLru::default();
+        default_lru.insert((1, 1), make(1));
+        default_lru.insert((1, 2), make(2));
+        default_lru.insert((1, 3), make(3));
+        assert_eq!(MAX_MEMORY_PLAYLISTS, 2);
+        assert_eq!(default_lru.len(), 2);
+        assert!(default_lru.get(&(1, 1)).is_none());
     }
 }

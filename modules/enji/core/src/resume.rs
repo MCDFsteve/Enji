@@ -5,8 +5,7 @@
 use enji_kit::convert;
 use enji_protocol::enji::Song;
 use serde_json::{json, Value};
-use std::fs;
-use std::io::{self, BufWriter, Write};
+use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
 const QUEUE: &str = "queue.json";
@@ -67,21 +66,10 @@ fn write_queue(out: &mut impl Write, songs: &[Song]) -> io::Result<()> {
 }
 
 fn save_queue(songs: &[Song]) -> io::Result<()> {
-    let dir = enji_kit::store::dir();
-    fs::create_dir_all(&dir)?;
-    let temp = dir.join(format!("queue.{}.tmp", std::process::id()));
-    let save = || {
-        let mut out = BufWriter::new(fs::File::create(&temp)?);
-        write_queue(&mut out, songs)?;
-        out.flush()?;
-        drop(out);
-        fs::rename(&temp, dir.join(QUEUE))
-    };
-    let result = save();
-    if result.is_err() {
-        let _ = fs::remove_file(temp);
-    }
-    result
+    let mut bytes = Vec::with_capacity(songs.len().saturating_mul(256).max(2));
+    write_queue(&mut bytes, songs)?;
+    enji_kit::store::write_bytes(QUEUE, bytes);
+    Ok(())
 }
 
 #[derive(Default)]

@@ -29,7 +29,7 @@ pub fn search_page(
     #[session] draft: SearchDraft,
 ) -> impl View {
     ui! {
-        if app.detail != Detail::Page {
+        if app.detail != Detail::Page && !app.detail_default_library {
             detail_view(app: app)
         } else if window.watch {
             watch_search_page(app: app, search: search)
@@ -43,6 +43,7 @@ pub fn search_page(
                     search_kinds(search: search)
                 }
                 search_body(app: app, search: search)
+                Watch(value: true) => search.ensure_hot()
                 Watch(value: search.search_tick) => draft.query.set(search.searched)
             }
         }
@@ -84,6 +85,7 @@ pub fn watch_search_page(
                         watch_search_results_content(app: app, search: search)
                     }
                 }
+                Watch(value: true) => search.ensure_hot()
                 Watch(value: search.search_tick) => draft.query.set(search.searched)
             }
         }
@@ -129,6 +131,7 @@ pub fn phone_search(
                         search_body(app: app, search: search)
                     }
                 }
+                Watch(value: true) => search.ensure_hot()
                 Watch(value: search.search_tick) => draft.query.set(search.searched)
                 Shortcut(key: "escape", enabled: app.overlay_detail == Detail::Page) => draft.finding.set(false)
             }

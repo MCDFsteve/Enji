@@ -69,6 +69,8 @@ pub struct SearchEngine {
     lookups: [Lookup; 5],
     /// The core's state was read once, as the engine started.
     started: bool,
+    /// The search surface has been opened at least once, allowing hot-search fetches.
+    hot_activated: bool,
     /// The settings want the most searched words.
     wants_hot: bool,
     /// The last `wake` changed nothing.
@@ -107,6 +109,7 @@ impl Default for SearchEngine {
             ask: 0,
             lookups: [Lookup::Idle; 5],
             started: false,
+            hot_activated: false,
             wants_hot: true,
             dressed: enji_kit::dressing(),
             quiet: false,
@@ -270,6 +273,12 @@ impl SearchEngine {
 }
 
 impl search::Commands for SearchEngine {
+    fn ensure_hot(&mut self) -> Result<(), CommandError> {
+        self.hot_activated = true;
+        self.follow_hot();
+        Ok(())
+    }
+
     fn search(&mut self, text: String) -> Result<(), CommandError> {
         let text = text.trim().to_string();
         if text.is_empty() {
@@ -289,11 +298,13 @@ impl search::Commands for SearchEngine {
             self.state.has_recent = true;
             store::write("search.json", &json!({ "recent": self.state.recent.iter().map(|word| &word.word).collect::<Vec<_>>() }));
         }
-        // The local music at once.
+        // The local music at once, scanning `enji_kit::copies` in place without
+        // cloning the entire core `enji::State`.
         let wanted = text.to_lowercase();
-        let local = enji::current_state().map(|core| core.local).unwrap_or_default();
-        let found = local.into_iter().filter(|song| {
-            [&song.name, &song.artists, &song.album].iter().any(|field| field.to_lowercase().contains(&wanted))
+        let found = enji_kit::copies::filter(|song| {
+            [&song.name, &song.artists, &song.album]
+                .iter()
+                .any(|field| contains_folded(field, &wanted))
         });
         self.set_local_results(renumbered(found));
         self.forget_results();
@@ -328,7 +339,9 @@ impl search::Commands for SearchEngine {
     fn netease_changed(&mut self, on: bool) -> Result<(), CommandError> {
         self.state.netease = on;
         if on {
-            self.follow_hot();
+            if self.hot_activated {
+                self.follow_hot();
+            }
             self.load_kind();
         } else {
             self.drop_hot();
@@ -342,7 +355,9 @@ impl search::Commands for SearchEngine {
     fn hot_search_changed(&mut self, on: bool) -> Result<(), CommandError> {
         self.wants_hot = on;
         if on {
-            self.follow_hot();
+            if self.hot_activated {
+                self.follow_hot();
+            }
         } else {
             self.drop_hot();
         }
@@ -359,11 +374,16 @@ impl search::Engine for SearchEngine {
         let first = !self.started;
         if first {
             self.started = true;
-            if let Some(core) = enji::current_state() {
+            if let Some(flags) = enji_kit::core_flags() {
+                self.state.netease = flags.netease;
+                self.wants_hot = flags.hot_search;
+            } else if let Some(core) = enji::current_state() {
                 self.state.netease = core.netease;
                 self.wants_hot = core.hot_search;
             }
-            self.follow_hot();
+            if self.hot_activated {
+                self.follow_hot();
+            }
         }
         let arrived: Vec<Answer> = {
             let mut inbox = self.inbox.lock().unwrap_or_else(|e| e.into_inner());
@@ -432,6 +452,22 @@ impl search::Engine for SearchEngine {
     fn quiet(&self) -> bool {
         self.quiet
     }
+}
+
+/// Case-insensitive substring check where `needle_lower` is already lowercased.
+/// Avoids temporary `String` allocations on ASCII text and exact CJK matches.
+fn contains_folded(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if haystack.is_ascii() && needle_lower.is_ascii() {
+        let needle = needle_lower.as_bytes();
+        return haystack
+            .as_bytes()
+            .windows(needle.len())
+            .any(|window| window.iter().zip(needle).all(|(a, b)| a.to_ascii_lowercase() == *b));
+    }
+    haystack.contains(needle_lower) || haystack.to_lowercase().contains(needle_lower)
 }
 
 #[cfg(test)]
@@ -550,5 +586,60 @@ mod tests {
         // Disabling NetEase falls back to Songs while preserving the new search tick.
         engine.netease_changed(false).unwrap();
         assert_eq!(engine.state.results_scroll_key, "search:2:songs");
+    }
+
+    #[test]
+    fn cold_start_wake_defers_hot_search_until_surface_opens() {
+        let mut engine = SearchEngine::default();
+        engine.state.netease = true;
+        engine.wants_hot = true;
+        engine.wake();
+        assert!(!engine.hot_activated);
+        assert!(!engine.state.loading);
+
+        // Enabling hot search in settings before visiting Search does not prefetch.
+        engine.hot_search_changed(true).unwrap();
+        assert!(!engine.state.loading);
+    }
+
+    #[test]
+    fn search_reads_local_songs_from_copies_index_without_core_state() {
+        use bern::media::MediaSource;
+        let song = |id: i64, name: &str, artists: &str, album: &str| Song {
+            id,
+            index: 0,
+            rank: 1,
+            name: name.into(),
+            artists: artists.into(),
+            album: album.into(),
+            cover: MediaSource::new(""),
+            artwork: MediaSource::new(""),
+            seconds: 180.0,
+            duration: "3:00".into(),
+            unavailable: false,
+            album_id: 0,
+            artist_id: 0,
+            file: format!("file:///Music/{id}.flac"),
+            plays: 0,
+            added: 0,
+            place: 0,
+            downloaded: false,
+        };
+        enji_kit::copies::set_copies(&[
+            song(-1, "Blue Sky", "Alice", "Daybreak"),
+            song(-2, "晴天", "周杰伦", "叶惠美"),
+        ]);
+        let found_en = enji_kit::copies::filter(|s| {
+            [&s.name, &s.artists, &s.album].iter().any(|f| contains_folded(f, "sky"))
+        });
+        assert_eq!(found_en.len(), 1);
+        assert_eq!(found_en[0].name, "Blue Sky");
+
+        let found_zh = enji_kit::copies::filter(|s| {
+            [&s.name, &s.artists, &s.album].iter().any(|f| contains_folded(f, "晴天"))
+        });
+        assert_eq!(found_zh.len(), 1);
+        assert_eq!(found_zh[0].name, "晴天");
+        enji_kit::copies::set_copies(&[]);
     }
 }

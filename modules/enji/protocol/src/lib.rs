@@ -774,6 +774,8 @@ pub mod enji {
         pub opened_owned: bool,
         /// The open playlist is the one the account's page opens into.
         pub opened_is_default: bool,
+        /// The current base detail is the default playlist pinned to the Library page.
+        pub detail_default_library: bool,
         /// The playing song appears in the open playlist (already loaded or in its track list).
         pub opened_has_current: bool,
         /// Row index of the playing song to scroll to in the open playlist.

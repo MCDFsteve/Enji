@@ -34,10 +34,15 @@ publish = false
 [profile.dev.package."*"]
 opt-level = 3
 
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+
 [workspace.dependencies]
 # Framework and build tool use the same immutable source commit.
-bern = { git = "https://github.com/AimesSoft/Bern.git", rev = "0675e078b5b46f0253247523d1fb5636faa33531" }
-bern-script = { git = "https://github.com/AimesSoft/Bern.git", rev = "0675e078b5b46f0253247523d1fb5636faa33531" }
+bern = { git = "https://github.com/AimesSoft/Bern.git", rev = "6dd51e01447a2b97298757a618bf674e4093eaa5" }
+bern-script = { git = "https://github.com/AimesSoft/Bern.git", rev = "6dd51e01447a2b97298757a618bf674e4093eaa5" }
 enji-protocol = { path = "modules/enji/protocol" }
 enji-kit = { path = "modules/enji/kit" }
 enji-ui = { path = "modules/enji/ui" }

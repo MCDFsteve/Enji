@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
 use std::{
     collections::{HashMap, VecDeque}, fs, io::Read,
-    sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc::{self, SyncSender}},
+    sync::{Arc, Condvar, Mutex, atomic::{AtomicBool, Ordering}, mpsc::{self, SyncSender}},
     time::{Duration, Instant},
 };
 use tokio::sync::{mpsc::UnboundedSender, watch};
@@ -116,41 +116,61 @@ struct Measure {
     cancel: Arc<AtomicBool>,
 }
 
+struct ActiveGuard(Arc<(Mutex<bool>, Condvar)>);
+
+impl Drop for ActiveGuard {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.0;
+        *lock.lock().unwrap_or_else(|e| e.into_inner()) = false;
+        cvar.notify_all();
+    }
+}
+
 /// Spawned lazily on the first complete track. One decoder, up to eight waiting streams;
 /// full PCM is never retained, the audio thread never waits, and nothing is downloaded here.
-fn analyzer(mut cache: Cache, jobs: UnboundedSender<Job>) -> Option<SyncSender<Measure>> {
+fn analyzer(mut cache: Cache, jobs: UnboundedSender<Job>, active: Arc<(Mutex<bool>, Condvar)>) -> Option<SyncSender<Measure>> {
     let (tx, rx) = mpsc::sync_channel::<Measure>(8);
     std::thread::Builder::new().name("enji-loudness".into()).spawn(move || {
         for task in rx {
             if task.cancel.load(Ordering::Relaxed) { continue; }
-            let key = task.key.or_else(|| loudness::content_key(&task.stream, &task.cancel));
-            let info = key.as_deref().and_then(|key| {
-                let mut dirty = false;
-                let info = if let Some(info) = cache.get(key).filter(|info| info.source() == "measured") {
-                    info
-                } else {
-                    let info = loudness::measure(&task.stream, task.seconds, &task.cancel)?;
-                    if task.cancel.load(Ordering::Relaxed) { return None; }
-                    cache.insert(key.to_owned(), info);
-                    dirty = true;
-                    info
-                };
-                if let Some(fallback) = task.fallback_key.as_deref()
-                    && cache.get(fallback) != Some(info)
-                {
-                    cache.insert(fallback.to_owned(), info);
-                    dirty = true;
-                }
-                if dirty && let Err(err) = cache.save() { eprintln!("loudness cache: {err}"); }
-                Some(info)
-            });
-            if !task.cancel.load(Ordering::Relaxed) {
-                let _ = jobs.send(Job::SourceMeasured {
-                    token: task.token,
-                    key,
-                    fallback_key: task.fallback_key,
-                    info,
+            {
+                let (lock, _) = &*active;
+                *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+            }
+            // `_guard` is declared before `task` is consumed in the inner block so
+            // `task.stream` (and any OS file handle) drops before waiters wake up.
+            let _guard = ActiveGuard(active.clone());
+            {
+                let task = task;
+                let key = task.key.or_else(|| loudness::content_key(&task.stream, &task.cancel));
+                let info = key.as_deref().and_then(|key| {
+                    let mut dirty = false;
+                    let info = if let Some(info) = cache.get(key).filter(|info| info.source() == "measured") {
+                        info
+                    } else {
+                        let info = loudness::measure(&task.stream, task.seconds, &task.cancel)?;
+                        if task.cancel.load(Ordering::Relaxed) { return None; }
+                        cache.insert(key.to_owned(), info);
+                        dirty = true;
+                        info
+                    };
+                    if let Some(fallback) = task.fallback_key.as_deref()
+                        && cache.get(fallback) != Some(info)
+                    {
+                        cache.insert(fallback.to_owned(), info);
+                        dirty = true;
+                    }
+                    if dirty && let Err(err) = cache.save() { eprintln!("loudness cache: {err}"); }
+                    Some(info)
                 });
+                if !task.cancel.load(Ordering::Relaxed) {
+                    let _ = jobs.send(Job::SourceMeasured {
+                        token: task.token,
+                        key,
+                        fallback_key: task.fallback_key,
+                        info,
+                    });
+                }
             }
         }
     }).ok()?;
@@ -192,6 +212,7 @@ pub(super) struct Normalization {
     cache: Cache,
     analysis: Option<SyncSender<Measure>>,
     cancel: Arc<AtomicBool>,
+    active: Arc<(Mutex<bool>, Condvar)>,
     /// Report the gain the output acknowledges, never the one we merely requested.
     actual: Option<(f32, bool)>,
     pub(super) scopes: HashMap<String, String>,
@@ -204,6 +225,7 @@ pub(super) struct Normalization {
 impl Normalization {
     pub(super) fn load() -> Self {
         Self { current: None, cache: Cache::load(), analysis: None, cancel: Arc::new(AtomicBool::new(false)),
+            active: Arc::new((Mutex::new(false), Condvar::new())),
             actual: None, scopes: HashMap::new(), hints: load_hints(), writer: None, dirty: false, last_save: None }
     }
 
@@ -247,6 +269,15 @@ impl Normalization {
         }
     }
 
+    /// Cancel any in-flight loudness analysis and wait until its OS file handle
+    /// is closed (required before deleting a local audio file on Windows).
+    pub(super) fn cancel_and_wait(&mut self) {
+        self.cancel_measurements();
+        let (lock, cvar) = &*self.active;
+        let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = cvar.wait_timeout_while(guard, Duration::from_secs(2), |busy| *busy);
+    }
+
     pub(super) fn incomplete(&mut self) {
         if let Some(source) = &mut self.current {
             if source.preview { return; }
@@ -264,7 +295,7 @@ impl Normalization {
         let already_measured = source.strong_hit
             && source.info.is_some_and(|info| info.source() == "measured");
         if !source.eligible || !source.measurable || source.status == "measuring" || already_measured { return; }
-        if self.analysis.is_none() { self.analysis = analyzer(self.cache.clone(), jobs.clone()); }
+        if self.analysis.is_none() { self.analysis = analyzer(self.cache.clone(), jobs.clone(), self.active.clone()); }
         let task = Measure {
             token,
             stream,
@@ -359,6 +390,7 @@ mod tests {
             cache: Cache::default(),
             analysis: None,
             cancel: Arc::new(AtomicBool::new(false)),
+            active: Arc::new((Mutex::new(false), Condvar::new())),
             actual: None,
             scopes: HashMap::new(),
             hints: Hints::new(),

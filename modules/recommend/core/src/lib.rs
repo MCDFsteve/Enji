@@ -143,7 +143,10 @@ impl recommend::Engine for RecommendEngine {
         let first = !self.started;
         if first {
             self.started = true;
-            if let Some(core) = enji::current_state() {
+            if let Some(flags) = enji_kit::core_flags() {
+                self.state.available = flags.netease;
+                self.signed_in = flags.signed_in;
+            } else if let Some(core) = enji::current_state() {
                 self.state.available = core.netease;
                 self.signed_in = core.login == Login::In;
             }

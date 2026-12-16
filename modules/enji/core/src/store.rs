@@ -20,21 +20,13 @@ pub fn save_cookie(cookie: &str) -> std::io::Result<()> {
     Ok(())
 }
 
-fn settings_path() -> PathBuf {
-    dir().join("settings.json")
-}
-
 /// The settings saved last, if any.
 pub fn settings() -> serde_json::Value {
-    fs::read_to_string(settings_path())
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or(serde_json::Value::Null)
+    enji_kit::store::read("settings.json")
 }
 
 pub fn save_settings(settings: &serde_json::Value) {
-    let _ = fs::create_dir_all(dir());
-    let _ = fs::write(settings_path(), settings.to_string());
+    enji_kit::store::write("settings.json", settings);
 }
 
 /// Directory storing user-imported custom font files (`.ttf`, `.otf`, `.ttc`).
@@ -42,22 +34,16 @@ pub fn fonts_dir() -> PathBuf {
     dir().join("fonts")
 }
 
-fn history_path() -> PathBuf {
-    dir().join("history.json")
-}
-
 /// What was played, as it was kept.
 pub fn history() -> Vec<serde_json::Value> {
-    fs::read_to_string(history_path())
-        .ok()
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-        .and_then(|value| value.as_array().cloned())
+    enji_kit::store::read("history.json")
+        .as_array()
+        .cloned()
         .unwrap_or_default()
 }
 
 pub fn save_history(entries: &[serde_json::Value]) {
-    let _ = fs::create_dir_all(dir());
-    let _ = fs::write(history_path(), serde_json::Value::Array(entries.to_vec()).to_string());
+    enji_kit::store::write("history.json", &serde_json::Value::Array(entries.to_vec()));
 }
 
 /// Where a phone looks for music: the app's own Documents folder, which

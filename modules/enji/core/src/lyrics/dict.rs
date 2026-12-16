@@ -26,16 +26,15 @@ const LEXICON_ZIP: &[u8] = include_bytes!("jp_lexicon.zip");
 
 static LEXICON: OnceLock<Lexicon> = OnceLock::new();
 
-struct Entry {
-    start: u32,
-    surf_end: u32,
-    stand_end: u32,
-    line_end: u32,
-}
-
 struct Lexicon {
-    data: String,
-    entries: Vec<Entry>,
+    /// Exact-fit contiguous UTF-8 text pool (zero per-entry `String` heap
+    /// allocations and zero slack capacity).
+    data: Box<str>,
+    /// Compact line-start byte offsets (4 bytes/entry) followed by a sentinel
+    /// `data.len() as u32`. Every line is at most ~126 bytes, so slicing tabs
+    /// directly inside `&data[start..next]` keeps the binary-search index 4x
+    /// smaller (~444 KiB vs ~1.8+ MiB) and denser in CPU cache.
+    offsets: Box<[u32]>,
 }
 
 impl Lexicon {
@@ -44,9 +43,12 @@ impl Lexicon {
         if let Ok(mut archive) = zip::ZipArchive::new(Cursor::new(LEXICON_ZIP))
             && let Ok(mut file) = archive.by_index(0)
         {
+            if let Ok(cap) = usize::try_from(file.size()) {
+                data.reserve_exact(cap);
+            }
             let _ = file.read_to_string(&mut data);
         }
-        let mut entries = Vec::with_capacity(data.len() / 24);
+        let mut offsets = Vec::with_capacity(data.len() / 22 + 1);
         if u32::try_from(data.len()).is_ok() {
             let bytes = data.as_bytes();
             let mut pos = 0usize;
@@ -62,43 +64,62 @@ impl Lexicon {
                 if line_end > line_start && bytes[line_end - 1] == b'\r' {
                     line_end -= 1;
                 }
-                if line_end <= line_start {
-                    continue;
+                if line_end > line_start && bytes[line_start..line_end].contains(&b'\t') {
+                    offsets.push(line_start as u32);
                 }
-                let line = &bytes[line_start..line_end];
-                let Some(tab1) = line.iter().position(|&b| b == b'\t') else {
-                    continue;
-                };
-                let surf_end = line_start + tab1;
-                let rest = &bytes[surf_end + 1..line_end];
-                let stand_end = match rest.iter().position(|&b| b == b'\t') {
-                    Some(tab2) => surf_end + 1 + tab2,
-                    None => line_end,
-                };
-                entries.push(Entry {
-                    start: line_start as u32,
-                    surf_end: surf_end as u32,
-                    stand_end: stand_end as u32,
-                    line_end: line_end as u32,
-                });
             }
+            offsets.push(bytes.len() as u32);
         }
-        Self { data, entries }
+        Self {
+            data: data.into_boxed_str(),
+            offsets: offsets.into_boxed_slice(),
+        }
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        self.offsets.len().saturating_sub(1)
+    }
+
+    #[inline]
+    fn line_at(&self, idx: usize) -> &str {
+        let start = self.offsets[idx] as usize;
+        let next = self.offsets[idx + 1] as usize;
+        let slice = &self.data[start..next];
+        let trimmed = match slice.as_bytes().iter().position(|&b| b == b'\n') {
+            Some(nl) => &slice[..nl],
+            None => slice,
+        };
+        trimmed.strip_suffix('\r').unwrap_or(trimmed)
+    }
+
+    #[inline]
+    fn surface_at(&self, idx: usize) -> &str {
+        let line = self.line_at(idx);
+        let tab = line.as_bytes().iter().position(|&b| b == b'\t').unwrap_or(line.len());
+        &line[..tab]
     }
 
     fn raw_lookup(&self, surface: &str) -> Option<(&str, &str)> {
-        let idx = self
-            .entries
-            .binary_search_by(|e| self.data[e.start as usize..e.surf_end as usize].cmp(surface))
-            .ok()?;
-        let e = &self.entries[idx];
-        let standalone = &self.data[e.surf_end as usize + 1..e.stand_end as usize];
-        let okuri = if e.stand_end < e.line_end {
-            &self.data[e.stand_end as usize + 1..e.line_end as usize]
-        } else {
-            ""
+        let count = self.len();
+        let (mut lo, mut hi) = (0usize, count);
+        let idx = loop {
+            if lo >= hi {
+                return None;
+            }
+            let mid = lo + (hi - lo) / 2;
+            match self.surface_at(mid).cmp(surface) {
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+                std::cmp::Ordering::Equal => break mid,
+            }
         };
-        Some((standalone, okuri))
+        let line = self.line_at(idx);
+        let (_, rest) = line.split_once('\t')?;
+        match rest.split_once('\t') {
+            Some((standalone, okuri)) => Some((standalone, okuri)),
+            None => Some((rest, "")),
+        }
     }
 }
 
@@ -286,12 +307,11 @@ mod tests {
     #[test]
     fn lexicon_loads_sorted_and_covers_core_morphemes() {
         let lex = lexicon();
-        assert!(lex.entries.len() > 100_000);
-        assert!(lex.entries.windows(2).all(|w| {
-            let a = &lex.data[w[0].start as usize..w[0].surf_end as usize];
-            let b = &lex.data[w[1].start as usize..w[1].surf_end as usize];
-            a < b
-        }));
+        assert!(lex.len() > 100_000);
+        assert_eq!(lex.offsets.len(), lex.len() + 1);
+        assert!(lex.data.len() < 3 * 1024 * 1024);
+        assert!(std::mem::size_of_val(&*lex.offsets) < 600 * 1024);
+        assert!((0..lex.len() - 1).all(|i| lex.surface_at(i) < lex.surface_at(i + 1)));
 
         assert_eq!(
             lookup("突然", false).classify("とつぜん", false, false),

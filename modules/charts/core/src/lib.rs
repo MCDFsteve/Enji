@@ -19,6 +19,8 @@ pub struct ChartsEngine {
     load: u64,
     /// The core's state was read once, as the engine started.
     started: bool,
+    /// The Charts page has been visited or explicitly refreshed at least once.
+    activated: bool,
     /// The last `wake` changed nothing.
     quiet: bool,
 }
@@ -34,6 +36,7 @@ impl Default for ChartsEngine {
             inbox: Arc::default(),
             load: 0,
             started: false,
+            activated: false,
             quiet: false,
         }
     }
@@ -64,7 +67,16 @@ impl ChartsEngine {
 }
 
 impl charts::Commands for ChartsEngine {
+    fn ensure_loaded(&mut self) -> Result<(), CommandError> {
+        self.activated = true;
+        if self.state.available && self.state.charts.is_empty() && !self.state.loading {
+            self.reload();
+        }
+        Ok(())
+    }
+
     fn refresh(&mut self) -> Result<(), CommandError> {
+        self.activated = true;
         if self.state.available {
             self.reload();
         }
@@ -74,7 +86,9 @@ impl charts::Commands for ChartsEngine {
     fn netease_changed(&mut self, on: bool) -> Result<(), CommandError> {
         self.state.available = on;
         if on {
-            self.reload();
+            if self.activated {
+                self.reload();
+            }
         } else {
             self.load += 1;
             self.state.loading = false;
@@ -93,8 +107,10 @@ impl charts::Engine for ChartsEngine {
         let first = !self.started;
         if first {
             self.started = true;
-            self.state.available = enji::current_state().is_some_and(|core| core.netease);
-            if self.state.available {
+            self.state.available = enji_kit::core_flags()
+                .map(|flags| flags.netease)
+                .unwrap_or_else(|| enji::current_state().is_some_and(|core| core.netease));
+            if self.activated && self.state.available && self.state.charts.is_empty() && !self.state.loading {
                 self.reload();
             }
         }
@@ -114,5 +130,26 @@ impl charts::Engine for ChartsEngine {
 
     fn quiet(&self) -> bool {
         self.quiet
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use charts::{Commands, Engine};
+
+    #[test]
+    fn cold_start_wake_defers_network_fetch_until_activated() {
+        let mut engine = ChartsEngine::default();
+        engine.state.available = true;
+        engine.wake();
+        assert!(!engine.activated);
+        assert!(!engine.state.loading);
+        assert_eq!(engine.load, 0);
+
+        // NetEase toggle before activation does not pre-fetch.
+        engine.netease_changed(true).unwrap();
+        assert!(!engine.state.loading);
+        assert_eq!(engine.load, 0);
     }
 }

@@ -58,14 +58,16 @@ pub fn of_answer(body: &Value, by_word: bool) -> Vec<Line> {
     let text = |key: &str| body[key]["lyric"].as_str().unwrap_or("");
     let mut plain = parse(text("lrc"), text("tlyric"));
     let roman = timed(text("romalrc"));
-    let plain_rubies = furigana::annotate_lines((0..plain.len()).map(|i| {
-        (
-            plain[i].text.as_str(),
-            match_timed(&plain, i, &roman).unwrap_or(""),
-        )
-    }));
-    for (line, ruby) in plain.iter_mut().zip(plain_rubies) {
-        line.ruby = ruby;
+    if !roman.is_empty() {
+        let plain_rubies = furigana::annotate_lines((0..plain.len()).map(|i| {
+            (
+                plain[i].text.as_str(),
+                match_timed(&plain, i, &roman).unwrap_or(""),
+            )
+        }));
+        for (line, ruby) in plain.iter_mut().zip(plain_rubies) {
+            line.ruby = ruby;
+        }
     }
     let lines = if by_word {
         word_timed(text("yrc"))
@@ -82,19 +84,30 @@ pub fn of_answer(body: &Value, by_word: bool) -> Vec<Line> {
     };
     let mut lines = translated(lines, &timed(translation));
     let roman = timed(text("yromalrc"));
-    let matched_roman: Vec<Option<&str>> = (0..lines.len())
-        .map(|i| match_timed(&lines, i, &roman))
-        .collect();
-    let word_rubies = furigana::annotate_lines(
-        lines
-            .iter()
-            .zip(&matched_roman)
-            .map(|(line, r)| (line.text.as_str(), r.unwrap_or(""))),
-    );
+    let matched_roman: Vec<Option<&str>> = if roman.is_empty() {
+        vec![None; lines.len()]
+    } else {
+        (0..lines.len())
+            .map(|i| match_timed(&lines, i, &roman))
+            .collect()
+    };
+    let word_rubies = if roman.is_empty() {
+        None
+    } else {
+        Some(furigana::annotate_lines(
+            lines
+                .iter()
+                .zip(&matched_roman)
+                .map(|(line, r)| (line.text.as_str(), r.unwrap_or(""))),
+        ))
+    };
+    let plain_has_ruby = plain.iter().any(|other| !other.ruby.is_empty());
     for i in 0..lines.len() {
         if matched_roman[i].is_some() {
-            lines[i].ruby = word_rubies[i].clone();
-        } else {
+            if let Some(rubies) = &word_rubies {
+                lines[i].ruby = rubies[i].clone();
+            }
+        } else if plain_has_ruby {
             let (start, end) = line_span(&lines, i);
             if let Some(mapped) = plain
                 .iter()
@@ -114,9 +127,11 @@ pub fn of_answer(body: &Value, by_word: bool) -> Vec<Line> {
                 .min_by(|a, b| a.0.total_cmp(&b.0))
             {
                 lines[i].ruby = mapped.1;
-            } else {
-                lines[i].ruby = word_rubies[i].clone();
+            } else if let Some(rubies) = &word_rubies {
+                lines[i].ruby = rubies[i].clone();
             }
+        } else if let Some(rubies) = &word_rubies {
+            lines[i].ruby = rubies[i].clone();
         }
     }
     lines

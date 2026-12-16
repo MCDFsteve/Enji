@@ -15,6 +15,7 @@ mod net;
 mod plugins;
 mod resume;
 mod shuffle;
+mod state_sync;
 mod store;
 mod together;
 mod update;
@@ -46,11 +47,14 @@ use tokio::sync::mpsc;
 
 pub struct EnjiEngine {
     state: State,
-    shared: Arc<Mutex<State>>,
+    shared: Arc<Mutex<state_sync::SharedState>>,
     /// The worker changed `shared`: `wake` wakes for other parts too, many
     /// times a second, and this state is too big to copy each time.
     changed: Arc<AtomicBool>,
-    /// The last `wake` found `shared` as it was.
+    /// Exact protocol field indices that changed since the last publish;
+    /// drained by `enji::Engine::take_dirty_fields`.
+    pending_dirty: Vec<usize>,
+    /// The last `wake` found nothing changed.
     quiet: bool,
     jobs: Option<mpsc::UnboundedSender<Job>>,
     /// Set on Android after requesting All Files Access so `wake()` starts the
@@ -62,14 +66,29 @@ pub struct EnjiEngine {
 impl Default for EnjiEngine {
     fn default() -> Self {
         let state = net::initial_state();
+        enji_kit::set_core_flags(enji_kit::CoreFlags {
+            netease: state.netease,
+            hot_search: state.hot_search,
+            signed_in: state.login == Login::In,
+        });
         Self {
-            shared: Arc::new(Mutex::new(state.clone())),
+            shared: Arc::new(Mutex::new(state_sync::SharedState::new(state.clone()))),
             changed: Arc::new(AtomicBool::new(true)),
+            pending_dirty: Vec::new(),
             quiet: false,
             state,
             jobs: None,
             pending_auto_scan: None,
         }
+    }
+}
+
+impl Drop for EnjiEngine {
+    fn drop(&mut self) {
+        // Closing the job channel lets `net::run` break and flush; flush here as well
+        // in case `EnjiEngine` drops before the worker thread finishes exiting.
+        self.jobs.take();
+        enji_kit::store::flush();
     }
 }
 
@@ -89,17 +108,40 @@ impl EnjiEngine {
     }
 
     fn sync_live(&mut self) {
+        use enji::field_index as F;
         enji_kit::live::read(|live| {
-            self.state.progress = live.progress;
-            if self.state.elapsed != live.elapsed {
-                self.state.elapsed = live.elapsed.clone();
+            if self.state.progress.to_bits() != live.progress.to_bits() {
+                self.state.progress = live.progress;
+                self.pending_dirty.push(F::PROGRESS);
             }
-            self.state.lyric_lit = live.lit;
-            self.state.lyric_clock = live.clock;
-            self.state.lyric_since = live.since;
-            self.state.cover_pulse_soft = live.pulse_soft;
-            self.state.cover_pulse = live.pulse;
-            self.state.cover_pulse_strong = live.pulse_strong;
+            if self.state.elapsed != live.elapsed {
+                self.state.elapsed.clone_from(&live.elapsed);
+                self.pending_dirty.push(F::ELAPSED);
+            }
+            if self.state.lyric_lit.to_bits() != live.lit.to_bits() {
+                self.state.lyric_lit = live.lit;
+                self.pending_dirty.push(F::LYRIC_LIT);
+            }
+            if self.state.lyric_clock.to_bits() != live.clock.to_bits() {
+                self.state.lyric_clock = live.clock;
+                self.pending_dirty.push(F::LYRIC_CLOCK);
+            }
+            if self.state.lyric_since.to_bits() != live.since.to_bits() {
+                self.state.lyric_since = live.since;
+                self.pending_dirty.push(F::LYRIC_SINCE);
+            }
+            if self.state.cover_pulse_soft != live.pulse_soft {
+                self.state.cover_pulse_soft = live.pulse_soft;
+                self.pending_dirty.push(F::COVER_PULSE_SOFT);
+            }
+            if self.state.cover_pulse != live.pulse {
+                self.state.cover_pulse = live.pulse;
+                self.pending_dirty.push(F::COVER_PULSE);
+            }
+            if self.state.cover_pulse_strong != live.pulse_strong {
+                self.state.cover_pulse_strong = live.pulse_strong;
+                self.pending_dirty.push(F::COVER_PULSE_STRONG);
+            }
         });
     }
 
@@ -129,9 +171,9 @@ impl enji::Engine for EnjiEngine {
                 self.pending_auto_scan = None;
             }
         }
-        self.quiet = !self.changed.swap(false, Ordering::Acquire);
-        if self.quiet {
+        if !self.changed.swap(false, Ordering::Acquire) {
             self.sync_live();
+            self.quiet = self.pending_dirty.is_empty();
             return;
         }
         let (signed_in, account_key, netease, hot_search) = (
@@ -140,10 +182,23 @@ impl enji::Engine for EnjiEngine {
             self.state.netease,
             self.state.hot_search,
         );
-        self.state = self.shared.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let synced = self
+            .shared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .sync_into(&mut self.state, &mut self.pending_dirty);
         self.sync_live();
+        self.quiet = self.pending_dirty.is_empty();
+        if !synced {
+            return;
+        }
         // The modules follow the account and the NetEase switch.
         let now_signed_in = self.state.login == Login::In;
+        enji_kit::set_core_flags(enji_kit::CoreFlags {
+            netease: self.state.netease,
+            hot_search: self.state.hot_search,
+            signed_in: now_signed_in,
+        });
         let switched = now_signed_in
             && !self.state.account_scroll_key.is_empty()
             && self.state.account_scroll_key != account_key;
@@ -156,6 +211,10 @@ impl enji::Engine for EnjiEngine {
         if self.state.hot_search != hot_search {
             enji::emit::hot_search_changed(self.state.hot_search);
         }
+    }
+
+    fn take_dirty_fields(&mut self) -> Option<Vec<usize>> {
+        Some(std::mem::take(&mut self.pending_dirty))
     }
 
     fn quiet(&self) -> bool {
@@ -706,4 +765,43 @@ impl enji::Commands for EnjiEngine {
 /// A place in a list, which starts at 0.
 fn place(index: i64) -> Result<usize, CommandError> {
     usize::try_from(index).map_err(|_| CommandError::new("invalid_index", "the index starts at 0"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use enji::{Commands, Engine};
+
+    #[test]
+    fn noop_command_and_live_sync_report_exact_dirty_fields() {
+        let mut engine = EnjiEngine::default();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        engine.jobs = Some(tx);
+        engine.changed.store(false, Ordering::Release);
+
+        // Async-submitted commands like `page_changed` do not mutate `self.state`
+        // synchronously, so `invoked_fields` short-circuits via `Some(vec![])`.
+        engine.page_changed(false).unwrap();
+        assert_eq!(engine.take_dirty_fields(), Some(Vec::new()));
+
+        // A live-only stream update reports only the changed stream fields,
+        // and a subsequent unchanged wake reports empty dirty fields.
+        enji_kit::live::update(|live| {
+            live.progress = 0.25;
+            live.elapsed = "0:45".into();
+        });
+        engine.wake();
+        assert!(!engine.quiet());
+        let dirty = engine.take_dirty_fields().unwrap();
+        assert_eq!(dirty, vec![enji::field_index::PROGRESS, enji::field_index::ELAPSED]);
+
+        engine.wake();
+        assert!(engine.quiet());
+        assert_eq!(engine.take_dirty_fields(), Some(Vec::new()));
+
+        enji_kit::live::update(|live| {
+            live.progress = 0.0;
+            live.elapsed = "0:00".into();
+        });
+    }
 }

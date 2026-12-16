@@ -17,6 +17,8 @@ pub mod charts {
 
     #[commands]
     pub trait Commands {
+        /// Load the charts on first page activation if not already loaded.
+        fn ensure_loaded(&mut self) -> Result<(), CommandError>;
         /// Load the charts again.
         fn refresh(&mut self) -> Result<(), CommandError>;
         /// NetEase was switched on or off.

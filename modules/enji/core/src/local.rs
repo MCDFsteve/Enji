@@ -293,10 +293,6 @@ fn is_noise_dir(name: &str, rel_path: &str, android: bool) -> bool {
     }
 }
 
-fn library_path() -> PathBuf {
-    store::dir().join("library.json")
-}
-
 fn covers_dir() -> PathBuf {
     store::dir().join("covers")
 }
@@ -313,11 +309,12 @@ fn full_dir() -> PathBuf {
 
 impl Library {
     pub fn load() -> Self {
-        fs::read_to_string(library_path())
-            .ok()
-            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-            .map(|saved| Self::from_json(&saved))
-            .unwrap_or_default()
+        let saved = enji_kit::store::read("library.json");
+        if saved.is_null() {
+            Self::default()
+        } else {
+            Self::from_json(&saved)
+        }
     }
 
     fn from_json(saved: &Value) -> Self {
@@ -450,16 +447,14 @@ impl Library {
             .iter()
             .map(|folder| json!({ "url": folder.url, "name": folder.name, "auto_scan": folder.auto_scan }))
             .collect();
-        let _ = fs::create_dir_all(store::dir());
-        let _ = fs::write(
-            library_path(),
-            json!({
+        enji_kit::store::write(
+            "library.json",
+            &json!({
                 "version": LIBRARY_VERSION,
                 "default_music_seeded": self.default_music_seeded,
                 "folders": folders,
                 "tracks": tracks,
-            })
-            .to_string(),
+            }),
         );
     }
 
@@ -504,7 +499,7 @@ impl Library {
         if total > 0 {
             let next = AtomicUsize::new(0);
             let (send, receive) = mpsc::channel();
-            let threads = std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(1, 8);
+            let threads = std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(1, 4);
             std::thread::scope(|scope| {
                 for _ in 0..threads {
                     let (next, send, wanted, found) = (&next, send.clone(), &wanted, &found);
@@ -549,9 +544,11 @@ impl Library {
                 }
             });
         }
+        let mut tracks: Vec<Track> = tracks.into_iter().flatten().collect();
+        tracks.shrink_to_fit();
         Library {
             folders: self.folders.clone(),
-            tracks: tracks.into_iter().flatten().collect(),
+            tracks,
             default_music_seeded: self.default_music_seeded,
         }
     }

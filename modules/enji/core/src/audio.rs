@@ -27,9 +27,11 @@ use symphonia::core::{
     units::Time,
 };
 use std::{
-    io::{Read, Seek, SeekFrom},
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
         mpsc, Arc, Condvar, Mutex,
     },
     time::{Duration, Instant},
@@ -794,7 +796,148 @@ pub fn exclusive_available() -> bool {
     false
 }
 
-/// A song as it downloads.
+/// Read window size per audio / loudness reader (64 KiB).
+const READ_WINDOW_BYTES: usize = 64 * 1024;
+
+static STREAM_TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn stream_cache_dir() -> PathBuf {
+    crate::store::dir().join("stream-cache")
+}
+
+/// Remove orphaned temporary stream files left behind by a previous abnormal exit.
+pub fn cleanup_stream_cache() {
+    for dir in [stream_cache_dir(), std::env::temp_dir().join("enji-stream-cache")] {
+        let Ok(entries) = fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("stream-") && name.ends_with(".tmp"))
+            {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+}
+
+struct TempStreamFile {
+    path: PathBuf,
+}
+
+impl Drop for TempStreamFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+#[derive(Clone)]
+enum Backing {
+    Temp(Arc<TempStreamFile>),
+    Local(Arc<PathBuf>),
+}
+
+impl Backing {
+    fn path(&self) -> &Path {
+        match self {
+            Backing::Temp(temp) => &temp.path,
+            Backing::Local(path) => path.as_path(),
+        }
+    }
+}
+
+fn create_temp_stream_file() -> io::Result<(File, Backing)> {
+    let pid = std::process::id();
+    let seq = STREAM_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let name = format!("stream-{pid}-{seq}.tmp");
+    let dirs = [stream_cache_dir(), std::env::temp_dir().join("enji-stream-cache")];
+    let mut last_err = None;
+    for dir in dirs {
+        if let Err(err) = fs::create_dir_all(&dir) {
+            last_err = Some(err);
+            continue;
+        }
+        let path = dir.join(&name);
+        match OpenOptions::new().create_new(true).write(true).read(true).open(&path) {
+            Ok(file) => return Ok((file, Backing::Temp(Arc::new(TempStreamFile { path })))),
+            Err(err) => last_err = Some(err),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| io::Error::other("unable to create stream cache file")))
+}
+
+/// Small windowed reader over an independent OS file handle.
+/// Never caches stale EOF across concurrent appends and caps per-reader memory at 64 KiB.
+struct FileWindow {
+    file: File,
+    buf: Vec<u8>,
+    buf_start: u64,
+    buf_len: usize,
+    file_pos: u64,
+}
+
+impl FileWindow {
+    fn open(path: &Path) -> io::Result<Self> {
+        let file = File::open(path)?;
+        Ok(Self {
+            file,
+            buf: Vec::new(),
+            buf_start: 0,
+            buf_len: 0,
+            file_pos: 0,
+        })
+    }
+
+    fn read_at(&mut self, offset: u64, out: &mut [u8], max_end: u64) -> io::Result<usize> {
+        if out.is_empty() || offset >= max_end {
+            return Ok(0);
+        }
+        let buf_end = self.buf_start.saturating_add(self.buf_len as u64);
+        if offset >= self.buf_start && offset < buf_end {
+            let from = (offset - self.buf_start) as usize;
+            let avail = ((buf_end.min(max_end)) - offset) as usize;
+            let n = out.len().min(avail);
+            out[..n].copy_from_slice(&self.buf[from..from + n]);
+            return Ok(n);
+        }
+        if self.buf.is_empty() {
+            self.buf.resize(READ_WINDOW_BYTES, 0);
+        }
+        if self.file_pos != offset {
+            self.file.seek(SeekFrom::Start(offset))?;
+            self.file_pos = offset;
+        }
+        let want = ((max_end - offset).min(self.buf.len() as u64)) as usize;
+        let n = loop {
+            match self.file.read(&mut self.buf[..want]) {
+                Ok(n) => break n,
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(err) => return Err(err),
+            }
+        };
+        self.buf_start = offset;
+        self.buf_len = n;
+        self.file_pos = self.file_pos.saturating_add(n as u64);
+        let copied = out.len().min(n);
+        out[..copied].copy_from_slice(&self.buf[..copied]);
+        Ok(copied)
+    }
+
+    fn read_exact_at(&mut self, mut offset: u64, mut out: &mut [u8], max_end: u64) -> io::Result<()> {
+        while !out.is_empty() {
+            let n = self.read_at(offset, out, max_end)?;
+            if n == 0 {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            offset = offset.saturating_add(n as u64);
+            out = &mut out[n..];
+        }
+        Ok(())
+    }
+}
+
+/// A song backed by a local file or a temporary stream-cache file on disk.
 #[derive(Clone)]
 pub struct Stream {
     inner: Arc<(Mutex<Buffer>, Condvar)>,
@@ -810,9 +953,11 @@ enum Receipt {
 
 #[derive(Default)]
 struct Buffer {
-    // Unique while receiving. Only a successful EOF may publish another Arc,
-    // after which the bytes are immutable and need no second song-sized copy.
-    data: Arc<Vec<u8>>,
+    // Field order matters: `writer` drops before `backing` so the OS write handle
+    // closes before `TempStreamFile::drop` unlinks the temp file on Windows.
+    writer: Option<File>,
+    backing: Option<Backing>,
+    written: u64,
     total: Option<u64>,
     receipt: Receipt,
     /// Another song started: playback readers stop, even for a complete file.
@@ -820,10 +965,40 @@ struct Buffer {
 }
 
 impl Stream {
+    /// Create a disk-backed streaming buffer in `stream-cache/` for online audio
+    /// or non-native document providers.
     pub fn new(total: Option<u64>) -> Self {
-        // The length may come from an untrusted HTTP header or document provider.
-        let reserve = total.unwrap_or(0).min(256 * 1024) as usize;
-        let buffer = Buffer { total, data: Arc::new(Vec::with_capacity(reserve)), ..Buffer::default() };
+        let buffer = match create_temp_stream_file() {
+            Ok((writer, backing)) => Buffer {
+                writer: Some(writer),
+                backing: Some(backing),
+                written: 0,
+                total,
+                receipt: Receipt::Receiving,
+                cancelled: false,
+            },
+            Err(_) => Buffer {
+                writer: None,
+                backing: None,
+                written: 0,
+                total,
+                receipt: Receipt::Failed,
+                cancelled: false,
+            },
+        };
+        Self { inner: Arc::new((Mutex::new(buffer), Condvar::new())) }
+    }
+
+    /// Wrap an existing local audio file directly without copying its bytes into RAM.
+    pub fn from_local(path: PathBuf, len: u64) -> Self {
+        let buffer = Buffer {
+            writer: None,
+            backing: Some(Backing::Local(Arc::new(path))),
+            written: len,
+            total: Some(len),
+            receipt: if len > 0 { Receipt::Complete } else { Receipt::Failed },
+            cancelled: false,
+        };
         Self { inner: Arc::new((Mutex::new(buffer), Condvar::new())) }
     }
 
@@ -833,9 +1008,23 @@ impl Stream {
     }
 
     pub fn push(&self, chunk: &[u8]) {
+        if chunk.is_empty() {
+            return;
+        }
         self.change(|b| {
-            if b.receipt == Receipt::Receiving {
-                Arc::get_mut(&mut b.data).expect("receiving bytes are private").extend_from_slice(chunk);
+            if b.receipt != Receipt::Receiving {
+                return;
+            }
+            let Some(writer) = b.writer.as_mut() else {
+                b.receipt = Receipt::Failed;
+                return;
+            };
+            match writer.write_all(chunk) {
+                Ok(()) => b.written = b.written.saturating_add(chunk.len() as u64),
+                Err(_) => {
+                    b.writer = None;
+                    b.receipt = Receipt::Failed;
+                }
             }
         });
     }
@@ -845,8 +1034,15 @@ impl Stream {
     pub fn finish(&self) {
         self.change(|b| {
             if b.receipt == Receipt::Receiving {
-                let len = b.data.len() as u64;
-                b.receipt = if len > 0 && b.total.is_none_or(|n| n == len) { Receipt::Complete } else { Receipt::Failed };
+                if let Some(mut writer) = b.writer.take() {
+                    let _ = writer.flush();
+                }
+                let len = b.written;
+                b.receipt = if len > 0 && b.total.is_none_or(|n| n == len) {
+                    Receipt::Complete
+                } else {
+                    Receipt::Failed
+                };
                 b.total.get_or_insert(len);
             }
         });
@@ -856,6 +1052,7 @@ impl Stream {
     pub fn fail(&self) {
         self.change(|b| {
             if b.receipt == Receipt::Receiving {
+                b.writer = None;
                 b.receipt = Receipt::Failed;
             }
         });
@@ -865,83 +1062,196 @@ impl Stream {
         self.change(|b| {
             b.cancelled = true;
             if b.receipt == Receipt::Receiving {
+                b.writer = None;
                 b.receipt = Receipt::Failed;
             }
         });
     }
 
-    /// Does not wait for data. Switching songs after EOF doesn't revoke a
-    /// complete file; the analysis job has its own cancellation token.
-    fn complete_bytes(&self) -> Option<Arc<Vec<u8>>> {
-        let b = self.inner.0.lock().unwrap_or_else(|e| e.into_inner());
-        (b.receipt == Receipt::Complete).then(|| Arc::clone(&b.data))
+    /// Open an independent read-only handle over a successfully completed stream.
+    /// Switching songs after EOF does not revoke a complete file; the analysis job
+    /// has its own cancellation token and keeps the backing file alive until dropped.
+    pub(crate) fn open_complete(&self) -> Option<CompleteReader> {
+        let (backing, len) = {
+            let b = self.inner.0.lock().unwrap_or_else(|e| e.into_inner());
+            if b.receipt != Receipt::Complete || b.written == 0 {
+                return None;
+            }
+            (b.backing.clone()?, b.written)
+        };
+        let window = FileWindow::open(backing.path()).ok()?;
+        Some(CompleteReader { window, backing, len, at: 0 })
     }
+
     pub fn cancelled(&self) -> bool {
         self.inner.0.lock().unwrap_or_else(|e| e.into_inner()).cancelled
     }
 
     fn reader(&self) -> Reader {
-        Reader { stream: self.clone(), at: 0 }
+        Reader { window: None, stream: self.clone(), at: 0 }
     }
 
     fn total(&self) -> Option<u64> {
         self.inner.0.lock().unwrap_or_else(|e| e.into_inner()).total
     }
+
+    #[cfg(test)]
+    fn backing_path(&self) -> Option<PathBuf> {
+        self.inner
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .backing
+            .as_ref()
+            .map(|b| b.path().to_path_buf())
+    }
+}
+
+/// Independent complete-file reader for loudness measurement and hashing.
+/// Keeps the temporary cache file alive while in use and closes its OS file
+/// handle before releasing the backing `Arc`.
+pub(crate) struct CompleteReader {
+    window: FileWindow,
+    backing: Backing,
+    len: u64,
+    at: u64,
+}
+
+impl CompleteReader {
+    pub(crate) fn len(&self) -> u64 {
+        self.len
+    }
+
+    pub(crate) fn reopen(&self) -> Option<Self> {
+        let window = FileWindow::open(self.backing.path()).ok()?;
+        Some(Self {
+            window,
+            backing: self.backing.clone(),
+            len: self.len,
+            at: 0,
+        })
+    }
+
+    pub(crate) fn read_exact_at(&mut self, offset: u64, out: &mut [u8]) -> io::Result<()> {
+        self.window.read_exact_at(offset, out, self.len)
+    }
+}
+
+impl Read for CompleteReader {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        let n = self.window.read_at(self.at, into, self.len)?;
+        self.at = self.at.saturating_add(n as u64);
+        Ok(n)
+    }
+}
+
+impl Seek for CompleteReader {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.at = match to {
+            SeekFrom::Start(at) => Some(at),
+            SeekFrom::Current(by) => self.at.checked_add_signed(by),
+            SeekFrom::End(by) => self.len.checked_add_signed(by),
+        }
+        .ok_or(io::ErrorKind::InvalidInput)?;
+        Ok(self.at)
+    }
+}
+
+impl MediaSource for CompleteReader {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        Some(self.len)
+    }
 }
 
 struct Reader {
+    // Field order matters: `window` drops before `stream` so the read handle
+    // closes before `TempStreamFile::drop` unlinks the file.
+    window: Option<FileWindow>,
     stream: Stream,
     at: u64,
 }
 
 impl Read for Reader {
-    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
-        if into.is_empty() { return Ok(0); }
-        let (lock, arrived) = &*self.stream.inner;
-        let mut buffer = lock.lock().unwrap_or_else(|e| e.into_inner());
-        loop {
-            if buffer.cancelled {
-                return Ok(0);
-            }
-            let have = buffer.data.len() as u64;
-            if self.at < have {
-                let from = self.at as usize;
-                let n = into.len().min(buffer.data.len() - from);
-                into[..n].copy_from_slice(&buffer.data[from..from + n]);
-                self.at += n as u64;
-                return Ok(n);
-            }
-            match buffer.receipt {
-                Receipt::Complete => return Ok(0),
-                Receipt::Failed => return Err(std::io::ErrorKind::UnexpectedEof.into()),
-                Receipt::Receiving => {}
-            }
-            buffer = arrived.wait_timeout(buffer, Duration::from_millis(200)).unwrap_or_else(|e| e.into_inner()).0;
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        if into.is_empty() {
+            return Ok(0);
         }
+        let (lock, arrived) = &*self.stream.inner;
+        let (have, path_to_open) = {
+            let mut buffer = lock.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                if buffer.cancelled {
+                    return Ok(0);
+                }
+                let have = buffer.written;
+                if self.at < have {
+                    let path = if self.window.is_none() {
+                        Some(
+                            buffer
+                                .backing
+                                .as_ref()
+                                .ok_or(io::ErrorKind::UnexpectedEof)?
+                                .path()
+                                .to_path_buf(),
+                        )
+                    } else {
+                        None
+                    };
+                    break (have, path);
+                }
+                match buffer.receipt {
+                    Receipt::Complete => return Ok(0),
+                    Receipt::Failed => return Err(io::ErrorKind::UnexpectedEof.into()),
+                    Receipt::Receiving => {}
+                }
+                buffer = arrived
+                    .wait_timeout(buffer, Duration::from_millis(200))
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0;
+            }
+        };
+        if let Some(path) = path_to_open {
+            self.window = Some(FileWindow::open(&path)?);
+        }
+        let window = self.window.as_mut().expect("opened above");
+        let n = window.read_at(self.at, into, have)?;
+        self.at = self.at.saturating_add(n as u64);
+        Ok(n)
     }
 }
 
 impl Seek for Reader {
-    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
         let (lock, arrived) = &*self.stream.inner;
         let mut buffer = lock.lock().unwrap_or_else(|e| e.into_inner());
         let end = loop {
+            if buffer.cancelled {
+                break buffer.total.unwrap_or(buffer.written);
+            }
             if let Some(total) = buffer.total {
                 break total;
             }
             if buffer.receipt != Receipt::Receiving {
-                break buffer.data.len() as u64;
+                break buffer.written;
             }
             if !matches!(to, SeekFrom::End(_)) {
                 break 0;
             }
-            buffer = arrived.wait_timeout(buffer, Duration::from_millis(200)).unwrap_or_else(|e| e.into_inner()).0;
+            buffer = arrived
+                .wait_timeout(buffer, Duration::from_millis(200))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
         };
         self.at = match to {
             SeekFrom::Start(at) => Some(at),
             SeekFrom::Current(by) => self.at.checked_add_signed(by),
             SeekFrom::End(by) => end.checked_add_signed(by),
-        }.ok_or(std::io::ErrorKind::InvalidInput)?;
+        }
+        .ok_or(io::ErrorKind::InvalidInput)?;
         Ok(self.at)
     }
 }
@@ -1148,6 +1458,7 @@ enum Command {
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     RouteChanged,
     Stop,
+    StopSync(mpsc::Sender<()>),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1218,6 +1529,14 @@ impl Audio {
     }
     pub fn stop(&self) {
         let _ = self.commands.send(Command::Stop);
+    }
+    /// Stop playback and wait until the audio thread has dropped the active
+    /// decoder and closed any local file handle (required on Windows before deleting).
+    pub fn stop_sync(&self) {
+        let (tx, rx) = mpsc::channel();
+        if self.commands.send(Command::StopSync(tx)).is_ok() {
+            let _ = rx.recv_timeout(Duration::from_secs(2));
+        }
     }
     /// Whether a USB DAC is to be used alone, the song playing moving at once.
     pub fn exclusive(&self, on: bool) {
@@ -1575,6 +1894,21 @@ fn run(
                 missing_since = None;
                 no_output_reported = false;
             }
+            Ok(Command::StopSync(done)) => {
+                if sink.take().is_some() {
+                    output.rest();
+                }
+                if output.is_broken() {
+                    output.release();
+                }
+                output.mark_missing(false);
+                current = None;
+                song = None;
+                suspended = None;
+                missing_since = None;
+                no_output_reported = false;
+                let _ = done.send(());
+            }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
         }
@@ -1719,26 +2053,35 @@ mod tests {
 
     #[test]
     fn only_a_successful_complete_receipt_survives_playback_cancellation() {
-        use std::{io::Read, sync::Arc};
+        use std::io::Read;
         let stream = Stream::new(None);
+        let temp_path = stream.backing_path().unwrap();
+        assert!(temp_path.exists());
         assert_eq!(stream.reader().read(&mut []).unwrap(), 0);
         stream.push(b"abcd");
-        assert!(stream.complete_bytes().is_none());
+        assert!(stream.open_complete().is_none());
         stream.finish();
-        let sealed = stream.complete_bytes().unwrap();
+        let mut sealed = stream.open_complete().unwrap();
         assert_eq!(stream.total(), Some(4));
         stream.cancel();
         stream.fail();
         stream.push(b"late");
         assert_eq!(stream.reader().read(&mut [0; 1]).unwrap(), 0);
-        assert_eq!(sealed.as_slice(), b"abcd");
-        assert!(Arc::ptr_eq(&sealed, &stream.complete_bytes().unwrap()));
+        let mut got = Vec::new();
+        sealed.read_to_end(&mut got).unwrap();
+        assert_eq!(got.as_slice(), b"abcd");
+        // Dropping `stream` while `sealed` still holds the backing keeps the file alive.
+        drop(stream);
+        assert!(temp_path.exists());
+        drop(sealed);
+        // Once every reader and stream reference drops, the temporary cache file is deleted.
+        assert!(!temp_path.exists());
 
         for length in [Some(2), Some(6)] {
             let wrong = Stream::new(length);
             wrong.push(b"abcd");
             wrong.finish();
-            assert!(wrong.complete_bytes().is_none());
+            assert!(wrong.open_complete().is_none());
             assert_eq!(wrong.reader().read_to_end(&mut Vec::new()).unwrap_err().kind(), std::io::ErrorKind::UnexpectedEof);
         }
         for end in [Stream::fail, Stream::cancel] {
@@ -1746,11 +2089,11 @@ mod tests {
             partial.push(b"prefix");
             end(&partial);
             partial.finish();
-            assert!(partial.complete_bytes().is_none());
+            assert!(partial.open_complete().is_none());
         }
         let empty = Stream::new(None);
         empty.finish();
-        assert!(empty.complete_bytes().is_none());
+        assert!(empty.open_complete().is_none());
     }
 
     #[test]
@@ -1854,5 +2197,76 @@ mod tests {
         let samples: Vec<f32> = hot.take(2000).collect();
         let peak = samples.iter().fold(0.0f32, |acc, &s| acc.max(s.abs()));
         assert!(peak > 0.85 && peak <= 0.944_061, "unexpected limited peak {peak}");
+    }
+
+    #[test]
+    fn local_file_stream_reads_and_seeks_directly_without_deleting_source() {
+        use rodio::Source;
+        use std::time::Duration;
+
+        let wav = tone();
+        let path = std::env::temp_dir().join(format!(
+            "enji-local-stream-test-{}-{:016x}.wav",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        std::fs::write(&path, &wav).unwrap();
+
+        let stream = Stream::from_local(path.clone(), wav.len() as u64);
+        let mut decoded = Decoded::open(&stream).expect("local WAV decodes directly from file");
+        decoded.try_seek(Duration::from_millis(500)).unwrap();
+        let samples: Vec<f32> = decoded.take(1024).collect();
+        assert_eq!(samples.len(), 1024);
+
+        let complete = stream.open_complete().expect("local file exposes complete reader");
+        assert_eq!(complete.len(), wav.len() as u64);
+        drop(complete);
+        drop(stream);
+
+        // Local source files must NEVER be unlinked when Stream drops.
+        assert!(path.exists());
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn streaming_reader_waits_for_progressive_chunks_and_cleans_up_temp_file() {
+        use std::io::{Read, Seek, SeekFrom};
+
+        let payload: Vec<u8> = (0..(150 * 1024usize)).map(|i| (i % 251) as u8).collect();
+        let stream = Stream::new(Some(payload.len() as u64));
+        let temp_path = stream.backing_path().unwrap();
+        assert!(temp_path.exists());
+
+        let producer = stream.clone();
+        let expected = payload.clone();
+        let writer = std::thread::spawn(move || {
+            for chunk in expected.chunks(19 * 1024) {
+                producer.push(chunk);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            producer.finish();
+        });
+
+        let mut reader = stream.reader();
+        let mut received = Vec::new();
+        reader.read_to_end(&mut received).unwrap();
+        assert_eq!(received, payload);
+
+        // Backward seek across the 64 KiB read window must serve exact bytes.
+        reader.seek(SeekFrom::Start(1234)).unwrap();
+        let mut slice = [0u8; 256];
+        reader.read_exact(&mut slice).unwrap();
+        assert_eq!(&slice[..], &payload[1234..1234 + 256]);
+
+        // SeekFrom::End also resolves cleanly once total is known.
+        reader.seek(SeekFrom::End(-64)).unwrap();
+        let mut tail = [0u8; 64];
+        reader.read_exact(&mut tail).unwrap();
+        assert_eq!(&tail[..], &payload[payload.len() - 64..]);
+
+        writer.join().unwrap();
+        drop(reader);
+        drop(stream);
+        assert!(!temp_path.exists());
     }
 }

@@ -84,6 +84,8 @@ pub mod search {
 
     #[commands]
     pub trait Commands {
+        /// Load trending search words on first activation of the search surface.
+        fn ensure_hot(&mut self) -> Result<(), CommandError>;
         /// Search songs by name, singer or album: the local music, and
         /// NetEase while it is on.
         fn search(&mut self, text: String) -> Result<(), CommandError>;

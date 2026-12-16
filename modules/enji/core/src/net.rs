@@ -30,6 +30,7 @@ use crate::{
     listens,
     local, lyrics, plugins, resume,
     shuffle::Shuffle,
+    state_sync::{self, SharedState},
     store, together, update,
 };
 use bern::{media::MediaSource, wake::Waker};
@@ -402,6 +403,7 @@ fn state_from_settings(saved: &Value) -> State {
         opened_owner_avatar: MediaSource::new(""),
         opened_meta: String::new(),
         opened_is_default: false,
+        detail_default_library: false,
         opened_has_current: false,
         opened_locate_index: 0,
         opened_locate_tick: 0,
@@ -664,7 +666,22 @@ fn state_from_settings(saved: &Value) -> State {
     state
 }
 
-fn sync_mini_derived(s: &mut State) {
+fn sync_mini_lyric_text(s: &mut State) {
+    let lyric = s.lyric_now.trim();
+    let next_text = if !lyric.is_empty() {
+        lyric
+    } else if let Some(title) = s.current.as_ref().map(|c| c.name.trim()).filter(|t| !t.is_empty()) {
+        title
+    } else {
+        "Enji Music"
+    };
+    if s.mini_lyric_text != next_text {
+        s.mini_lyric_text.clear();
+        s.mini_lyric_text.push_str(next_text);
+    }
+}
+
+fn sync_mini_scalars(s: &mut State) {
     s.mini_height = MINI_BAR_HEIGHT
         + if s.mini_volume_open { MINI_VOLUME_HEIGHT } else { 0.0 }
         + if s.mini_playlist_open { MINI_PLAYLIST_HEIGHT } else { 0.0 };
@@ -702,19 +719,11 @@ fn sync_mini_derived(s: &mut State) {
     let primary = s.desktop_style.primary_size.clamp(10.0, 72.0);
     s.mini_lyric_size = 11.5 + ((primary - 10.0) / 62.0) * 4.0;
     s.mini_lyric_opacity = s.desktop_style.opacity.clamp(35.0, 100.0) / 100.0;
+    sync_mini_lyric_text(s);
+}
 
-    let lyric = s.lyric_now.trim();
-    let next_text = if !lyric.is_empty() {
-        lyric
-    } else if let Some(title) = s.current.as_ref().map(|c| c.name.trim()).filter(|t| !t.is_empty()) {
-        title
-    } else {
-        "Enji Music"
-    };
-    if s.mini_lyric_text != next_text {
-        s.mini_lyric_text.clear();
-        s.mini_lyric_text.push_str(next_text);
-    }
+fn sync_mini_derived(s: &mut State) {
+    sync_mini_scalars(s);
 
     s.mini_has_queue = !s.queue.is_empty();
     let queue_matches = s.mini_queue.len() == s.queue.len()
@@ -988,7 +997,7 @@ fn level(quality: Quality) -> &'static str {
 /// Writes the shared state and wakes the engine.
 #[derive(Clone)]
 struct Shared {
-    state: Arc<Mutex<State>>,
+    state: Arc<Mutex<SharedState>>,
     waker: Option<Waker>,
     /// The state changed since the engine last took it in.
     changed: Arc<AtomicBool>,
@@ -997,9 +1006,41 @@ struct Shared {
 impl Shared {
     fn update(&self, change: impl FnOnce(&mut State)) {
         {
-            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            change(&mut state);
-            sync_mini_derived(&mut state);
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            change(&mut guard.state);
+            sync_mini_derived(&mut guard.state);
+            guard.mark(state_sync::DIRTY_AUTO);
+        }
+        self.changed.store(true, Ordering::Release);
+        if let Some(waker) = &self.waker {
+            waker.wake();
+        }
+    }
+
+    /// Update only lightweight scalar / small fields without scanning `mini_queue`
+    /// or comparing/cloning any heavy `Vec` collections on wake.
+    fn update_scalars(&self, change: impl FnOnce(&mut State)) {
+        {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            change(&mut guard.state);
+            sync_mini_scalars(&mut guard.state);
+            guard.mark(state_sync::DIRTY_SCALARS);
+        }
+        self.changed.store(true, Ordering::Release);
+        if let Some(waker) = &self.waker {
+            waker.wake();
+        }
+    }
+
+    /// Fast path for lyric line transitions and blur/browsing updates: skips
+    /// `mini_queue` diffing and lets `EnjiEngine::wake` update lyric flags in place
+    /// without cloning any large `Vec` or lyric text strings.
+    fn update_lyrics_line(&self, change: impl FnOnce(&mut State)) {
+        {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            change(&mut guard.state);
+            sync_mini_lyric_text(&mut guard.state);
+            guard.mark(state_sync::DIRTY_LYRICS_LINE);
         }
         self.changed.store(true, Ordering::Release);
         if let Some(waker) = &self.waker {
@@ -1019,13 +1060,13 @@ impl Shared {
     }
 
     fn read<T>(&self, read: impl FnOnce(&State) -> T) -> T {
-        read(&self.state.lock().unwrap_or_else(|e| e.into_inner()))
+        read(&self.state.lock().unwrap_or_else(|e| e.into_inner()).state)
     }
 
     fn tell(&self, message: impl Into<String>) {
         let message = message.into();
         // One at a time: the newest says what just happened.
-        self.update(|s| {
+        self.update_scalars(|s| {
             s.notice = message;
             s.notice_key += 1;
             s.has_notice = true;
@@ -1035,7 +1076,7 @@ impl Shared {
 
     fn fail(&self, message: impl Into<String>) {
         let message = message.into();
-        self.update(|s| {
+        self.update_scalars(|s| {
             s.error = message;
             s.error_key += 1;
             s.has_error = true;
@@ -1048,6 +1089,108 @@ struct LocalReader {
     url: String,
     stream: Stream,
     done: Arc<(Mutex<bool>, Condvar)>,
+}
+
+struct LocalReadTask {
+    done: Arc<(Mutex<bool>, Condvar)>,
+    file: local::AudioFile,
+    inspect_loudness: bool,
+    scanned: Option<local::Track>,
+    source_url: String,
+    name: String,
+    jobs: mpsc::UnboundedSender<Job>,
+    token: u64,
+    native_path: Option<PathBuf>,
+    stream: Stream,
+    lines: Vec<lyrics::Line>,
+}
+
+fn spawn_local_reader_worker() -> Option<std::sync::mpsc::Sender<LocalReadTask>> {
+    let (tx, rx) = std::sync::mpsc::channel::<LocalReadTask>();
+    std::thread::Builder::new()
+        .name("enji-local-reader".into())
+        .stack_size(512 * 1024)
+        .spawn(move || {
+            for task in rx {
+                run_local_read_task(task);
+            }
+        })
+        .ok()?;
+    Some(tx)
+}
+
+fn run_local_read_task(task: LocalReadTask) {
+    // Declared before `file` so `file` drops (closing the OS handle)
+    // before `DoneGuard` notifies any waiter deleting this file.
+    let _done = DoneGuard(task.done);
+    let mut file = task.file;
+    let stream = task.stream;
+    if stream.cancelled() {
+        return;
+    }
+    let (key, tag) = if task.inspect_loudness {
+        match local::opened_loudness(task.scanned.as_ref(), &task.source_url, &task.name, &mut file) {
+            Ok(level) => level,
+            Err(e) => {
+                let _ = task.jobs.send(Job::Failed {
+                    token: task.token,
+                    message: format!("读完音频标签后无法回到《{}》开头：{e}", task.name),
+                });
+                return;
+            }
+        }
+    } else {
+        (None, None)
+    };
+    let _ = task.jobs.send(Job::SourcePrepared {
+        token: task.token,
+        level: SourceLevel::new(key.clone(), tag, false),
+    });
+    if task.native_path.is_some() {
+        let intact = file.len() > 0 && file.revision_matches(&task.source_url, key.as_deref());
+        // Close the tag-probe handle immediately before playback opens its own handle.
+        drop(file);
+        if stream.cancelled() {
+            return;
+        }
+        let _ = task.jobs.send(Job::Ready {
+            token: task.token,
+            stream: stream.clone(),
+            preview: false,
+            lines: task.lines,
+            format: String::new(),
+        });
+        if intact {
+            let _ = task.jobs.send(Job::SourceComplete { token: task.token, stream });
+        } else {
+            let _ = task.jobs.send(Job::SourceIncomplete { token: task.token });
+        }
+        return;
+    }
+    let _ = task.jobs.send(Job::Ready {
+        token: task.token,
+        stream: stream.clone(),
+        preview: false,
+        lines: task.lines,
+        format: String::new(),
+    });
+    let mut chunk = vec![0u8; 64 * 1024];
+    loop {
+        match file.read(&mut chunk) {
+            Ok(0) if file.revision_matches(&task.source_url, key.as_deref()) => {
+                stream.finish();
+                let _ = task.jobs.send(Job::SourceComplete { token: task.token, stream });
+                break;
+            }
+            Ok(0) | Err(_) => {
+                stream.fail();
+                let _ = task.jobs.send(Job::SourceIncomplete { token: task.token });
+                break;
+            }
+            Ok(n) if !stream.cancelled() => stream.push(&chunk[..n]),
+            Ok(_) => break,
+        }
+    }
 }
 
 struct DoneGuard(Arc<(Mutex<bool>, Condvar)>);
@@ -1124,9 +1267,12 @@ struct Worker {
     paused: bool,
     /// The song downloading, stopped when another starts.
     stream: Option<Stream>,
-    /// Active local-file reader thread, tracked so its OS file handle can be
+    /// Active local-file reader task, tracked so its OS file handle can be
     /// deterministically closed before deleting the file on Windows.
     local_reader: Option<LocalReader>,
+    /// Reusable single-thread worker queue for local track probing/reading,
+    /// spawned lazily on the first local play so track switches don't churn OS threads.
+    local_reader_tx: Option<std::sync::mpsc::Sender<LocalReadTask>>,
     /// The lyrics are being scrolled by hand right now, and when that last
     /// stopped.
     scrolling: bool,
@@ -1233,6 +1379,8 @@ struct Worker {
     local_results: Vec<Song>,
     /// Detail stacks for the base pages and any full-screen overlay above them.
     details: DetailStacks,
+    /// Whether the shell is currently showing the Library page.
+    on_library_page: bool,
     /// Local files are being matched with NetEase in the background.
     auto_matching: bool,
     /// A scan is reading the folders; another was asked for meanwhile.
@@ -1240,8 +1388,8 @@ struct Worker {
     scan_again: bool,
     /// When the library was last shown while a scan reads.
     shown_at: Instant,
-    /// The playlists opened before, by the account and the list.
-    kept: Arc<Mutex<HashMap<(i64, i64), playlist::CachedPlaylist>>>,
+    /// The playlists opened before, by the account and the list (bounded LRU).
+    kept: Arc<Mutex<playlist::PlaylistLru>>,
     /// Active background task loading the open playlist, aborted on switch or close.
     open_task: Option<JoinHandle<()>>,
     /// Generation counter for playlist opens so late messages from aborted tasks are dropped.
@@ -1514,10 +1662,11 @@ fn when(at: i64) -> String {
 pub async fn run(
     mut receive: mpsc::UnboundedReceiver<Job>,
     jobs: mpsc::UnboundedSender<Job>,
-    state: Arc<Mutex<State>>,
+    state: Arc<Mutex<SharedState>>,
     changed: Arc<AtomicBool>,
     waker: Option<Waker>,
 ) {
+    audio::cleanup_stream_cache();
     let shared = Shared { state, waker, changed };
     let opens_links = bern::platform::can_open_https(BERN_HOMEPAGE);
     let github_links = bern::platform::can_open_https(update::GITHUB_REPO_URL);
@@ -1561,6 +1710,8 @@ pub async fn run(
     let mut worker = Worker {
         http: reqwest::Client::builder()
             .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)")
+            .pool_max_idle_per_host(2)
+            .pool_idle_timeout(Duration::from_secs(15))
             .build()
             .unwrap_or_default(),
         jobs,
@@ -1588,6 +1739,7 @@ pub async fn run(
         paused: false,
         stream: None,
         local_reader: None,
+        local_reader_tx: None,
         scrolling: false,
         scrolled_at: Instant::now(),
         shuffle: Shuffle::default(),
@@ -1647,6 +1799,7 @@ pub async fn run(
         results: Vec::new(),
         local_results: Vec::new(),
         details: DetailStacks::default(),
+        on_library_page: false,
         auto_matching: false,
         scanning: false,
         scan_again: false,
@@ -1709,6 +1862,7 @@ pub async fn run(
             _ = words.tick(), if worker.lines.iter().any(|line| !line.words.is_empty()) => worker.word_tick(),
         }
     }
+    enji_kit::store::flush();
 }
 
 /// How far the song's place may stray from the clock of the sung words
@@ -2077,7 +2231,10 @@ impl Worker {
                     s.detail = Detail::Page;
                     s.overlay_detail = Detail::Page;
                     s.detail_overlay = overlay_active;
+                    s.detail_default_library = false;
                     s.opened = None;
+                    s.opened_songs.clear();
+                    s.opened_songs.shrink_to_fit();
                     s.opened_scroll_key.clear();
                     s.opened_loading = false;
                     s.opened_more = false;
@@ -2338,13 +2495,47 @@ impl Worker {
             Job::SetDefaultPlaylist(id) => self.shared.update(|s| {
                 s.default_playlist = id;
                 s.opened_is_default = id != 0 && s.opened.as_ref().is_some_and(|list| list.id == id);
+                if !s.opened_is_default {
+                    s.detail_default_library = false;
+                }
                 save_settings(s);
             }),
             Job::PageChanged(library) => {
-                self.handle(Job::Close);
-                let (open, signed_in) = self.shared.read(|s| (s.default_playlist, s.login == Login::In));
+                self.on_library_page = library;
+                let (open, signed_in, keep_default_library) = self.shared.read(|s| {
+                    let is_default_only = self.details.overlay.is_empty()
+                        && self.details.base.len() == 1
+                        && self.open_incomplete.is_none()
+                        && s.detail_default_library
+                        && s.detail == Detail::Playlist
+                        && s.default_playlist != 0
+                        && s.opened.as_ref().is_some_and(|list| list.id == s.default_playlist);
+                    (s.default_playlist, s.login == Login::In, is_default_only)
+                });
+                if keep_default_library {
+                    return;
+                }
+                let has_detail = self.open_task.is_some()
+                    || self.open_incomplete.is_some()
+                    || self.pending_playlist_locate.is_some()
+                    || !self.details.base.is_empty()
+                    || !self.details.overlay.is_empty()
+                    || self.shared.read(|s| {
+                        s.detail != Detail::Page
+                            || s.overlay_detail != Detail::Page
+                            || s.opened.is_some()
+                            || s.album.is_some()
+                            || s.artist.is_some()
+                            || s.user.is_some()
+                    });
+                if has_detail {
+                    self.handle(Job::Close);
+                }
                 if library && open != 0 && signed_in {
                     self.handle(Job::Open(open));
+                    self.shared.update(|s| {
+                        s.detail_default_library = true;
+                    });
                 }
             }
             Job::SetQuality(quality) => self.shared.update(|s| {
@@ -2811,12 +3002,12 @@ impl Worker {
             Job::Browse(active) => {
                 self.scrolling = active;
                 if active {
-                    self.shared.update(|s| {
-                        if !s.browsing {
+                    if !self.shared.read(|s| s.browsing) {
+                        self.shared.update_lyrics_line(|s| {
                             s.browsing = true;
                             dress(&mut s.lyrics, s.line, true);
-                        }
-                    });
+                        });
+                    }
                 } else {
                     self.scrolled_at = Instant::now();
                 }
@@ -3825,11 +4016,12 @@ impl Worker {
         if was_current || reader_hit {
             self.finish_listening();
             self.token += 1;
-            self.audio.stop();
+            self.audio.stop_sync();
             if let Some(stream) = self.stream.take() {
                 stream.cancel();
             }
             self.release_local_reader(&url);
+            self.normalization.cancel_and_wait();
             self.paused = true;
             self.seeking = None;
             self.normalization.reset_track();
@@ -4755,6 +4947,12 @@ impl Worker {
     /// `kind` `id` opened over what is open; opened already on top, nothing
     /// more.
     fn push(&mut self, kind: Detail, id: i64) {
+        if !self.details.overlay_active
+            && !self.on_library_page
+            && self.shared.read(|s| s.detail_default_library)
+        {
+            self.details.base.clear();
+        }
         self.details.push(kind.clone(), id);
         let base = self.details.base_detail();
         let overlay = self.details.overlay_detail();
@@ -4779,6 +4977,7 @@ impl Worker {
             }
             s.detail = base;
             s.overlay_detail = overlay;
+            s.detail_default_library = false;
         });
     }
 
@@ -4796,6 +4995,7 @@ impl Worker {
                 s.detail = Detail::Page;
                 s.overlay_detail = Detail::Page;
                 s.detail_overlay = overlay_active;
+                s.detail_default_library = false;
                 s.opened = None;
                 s.opened_scroll_key.clear();
                 s.opened_loading = false;
@@ -4838,6 +5038,12 @@ impl Worker {
             s.detail = base;
             s.overlay_detail = overlay;
             s.detail_overlay = overlay_active;
+            s.detail_default_library = self.on_library_page
+                && !overlay_active
+                && self.details.base.len() == 1
+                && kind == Detail::Playlist
+                && s.default_playlist != 0
+                && s.default_playlist == id;
         });
         let reload_playlist = kind == Detail::Playlist && self.open_incomplete == Some(id);
         if shown != Some(id) || reload_playlist {
@@ -6427,8 +6633,14 @@ impl Worker {
                 }
             });
         }
-        // Some providers hand over a stream without a length.
-        let stream = Stream::new(Some(file.len()).filter(|&len| len > 0));
+        // Native filesystem files stream directly from disk via `Stream::from_local`
+        // without copying the whole file into memory; non-native document providers
+        // (such as Android SAF URIs) spool into a temporary stream-cache file on disk.
+        let native_path = bern::files::file_path(&song.file);
+        let stream = match &native_path {
+            Some(path) => Stream::from_local(path.clone(), file.len()),
+            None => Stream::new(Some(file.len()).filter(|&len| len > 0)),
+        };
         let done = Arc::new((Mutex::new(false), Condvar::new()));
         self.stream = Some(stream.clone());
         self.local_reader = Some(LocalReader {
@@ -6442,40 +6654,45 @@ impl Worker {
         } else if online && netease && song.id < 0 && (lines.is_empty() || song.cover.url.is_empty()) {
             self.look_up(song.clone(), lines.is_empty());
         }
-        std::thread::spawn(move || {
-            // Declared before `file` so `file` drops (closing the OS handle)
-            // before `DoneGuard` notifies any waiter deleting this file.
-            let _done = DoneGuard(done);
-            let mut file = file;
-            let (key, tag) = if inspect_loudness {
-                match local::opened_loudness(scanned.as_ref(), &source_url, &name, &mut file) {
-                    Ok(level) => level,
-                    Err(e) => {
-                        let _ = jobs.send(Job::Failed { token, message: format!("读完音频标签后无法回到《{name}》开头：{e}") });
-                        return;
-                    }
+        let task = LocalReadTask {
+            done,
+            file,
+            inspect_loudness,
+            scanned,
+            source_url,
+            name,
+            jobs,
+            token,
+            native_path,
+            stream,
+            lines,
+        };
+        let mut pending = Some(task);
+        if let Some(tx) = &self.local_reader_tx
+            && let Err(err) = tx.send(pending.take().unwrap())
+        {
+            pending = Some(err.0);
+            self.local_reader_tx = None;
+        }
+        if let Some(task) = pending {
+            if let Some(tx) = spawn_local_reader_worker() {
+                if let Err(err) = tx.send(task) {
+                    let _done = DoneGuard(err.0.done);
+                    let _ = err.0.jobs.send(Job::Failed {
+                        token: err.0.token,
+                        message: format!("本地音频读取线程不可用，无法播放《{}》", err.0.name),
+                    });
+                } else {
+                    self.local_reader_tx = Some(tx);
                 }
-            } else { (None, None) };
-            let _ = jobs.send(Job::SourcePrepared { token, level: SourceLevel::new(key.clone(), tag, false) });
-            let _ = jobs.send(Job::Ready { token, stream: stream.clone(), preview: false, lines, format: String::new() });
-            let mut chunk = vec![0u8; 256 * 1024];
-            loop {
-                match file.read(&mut chunk) {
-                    Ok(0) if file.revision_matches(&source_url, key.as_deref()) => {
-                        stream.finish();
-                        let _ = jobs.send(Job::SourceComplete { token, stream });
-                        break;
-                    }
-                    Ok(0) | Err(_) => {
-                        stream.fail();
-                        let _ = jobs.send(Job::SourceIncomplete { token });
-                        break;
-                    }
-                    Ok(n) if !stream.cancelled() => stream.push(&chunk[..n]),
-                    Ok(_) => break,
-                }
+            } else {
+                let _done = DoneGuard(task.done);
+                let _ = task.jobs.send(Job::Failed {
+                    token: task.token,
+                    message: format!("无法启动本地音频读取线程来播放《{}》", task.name),
+                });
             }
-        });
+        }
     }
 
     /// The lyrics of the NetEase song `id`, for its local copy.
@@ -7448,7 +7665,7 @@ impl Worker {
         let secs = remaining.as_secs() + u64::from(remaining.subsec_nanos() > 0);
         let formatted = format_sleep_countdown(secs);
         if self.shared.read(|s| s.sleep_timer_countdown != formatted) {
-            self.shared.update(|s| s.sleep_timer_countdown = formatted);
+            self.shared.update_scalars(|s| s.sleep_timer_countdown = formatted);
         }
         false
     }
@@ -7456,7 +7673,7 @@ impl Worker {
     /// Back from browsing: the lines blurred again and the lyrics at the
     /// sung line, or at `line` when one was chosen.
     fn settle(&mut self, line: Option<i64>) {
-        self.shared.update(|s| {
+        self.shared.update_lyrics_line(|s| {
             if let Some(line) = line {
                 s.line = line;
             }
@@ -7638,7 +7855,7 @@ impl Worker {
             }
         });
         if line_changed {
-            self.shared.update(|s| {
+            self.shared.update_lyrics_line(|s| {
                 s.line = line;
                 dress(&mut s.lyrics, line, s.browsing);
                 sung(s);

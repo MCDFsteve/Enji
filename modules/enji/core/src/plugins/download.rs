@@ -100,6 +100,8 @@ fn client() -> Result<&'static Client, String> {
         Client::builder()
             .user_agent("Enji-plugin-market")
             .connect_timeout(Duration::from_secs(4))
+            .pool_max_idle_per_host(2)
+            .pool_idle_timeout(Duration::from_secs(15))
             .build()
             .map_err(|e| e.without_url().to_string())
     })

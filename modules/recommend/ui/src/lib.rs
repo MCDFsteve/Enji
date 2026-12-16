@@ -13,7 +13,7 @@ use recommend_protocol::recommend::{self, DayPart};
 #[component]
 pub fn recommend_page(app: enji::Client, recommend: recommend::Client) -> impl View {
     ui! {
-        if app.detail != Detail::Page {
+        if app.detail != Detail::Page && !app.detail_default_library {
             detail_view(app: app)
         } else {
             home_page(app: app, recommend: recommend)
