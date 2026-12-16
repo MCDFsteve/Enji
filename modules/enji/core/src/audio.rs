@@ -1561,6 +1561,36 @@ impl Audio {
         status.error = None;
         now
     }
+
+    #[cfg(test)]
+    pub(crate) fn stub() -> (Self, AudioProbe) {
+        let (commands, receive) = mpsc::channel();
+        let status = Arc::new(Mutex::new(Status::default()));
+        (Self { commands, status: status.clone() }, AudioProbe { receive, status })
+    }
+}
+
+#[cfg(test)]
+pub(crate) struct AudioProbe {
+    receive: mpsc::Receiver<Command>,
+    status: Arc<Mutex<Status>>,
+}
+
+#[cfg(test)]
+impl AudioProbe {
+    pub(crate) fn set_status(&self, status: Status) {
+        *self.status.lock().unwrap_or_else(|e| e.into_inner()) = status;
+    }
+
+    pub(crate) fn take_seeks(&self) -> Vec<f64> {
+        let mut seeks = Vec::new();
+        while let Ok(command) = self.receive.try_recv() {
+            if let Command::Seek(seconds) = command {
+                seeks.push(seconds);
+            }
+        }
+        seeks
+    }
 }
 
 fn routed_gain(requested: f32, bit_perfect: bool) -> f32 {

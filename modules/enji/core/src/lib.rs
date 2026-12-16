@@ -768,12 +768,20 @@ fn place(index: i64) -> Result<usize, CommandError> {
 }
 
 #[cfg(test)]
+pub(crate) fn live_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    use std::sync::OnceLock;
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(())).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use enji::{Commands, Engine};
 
     #[test]
     fn noop_command_and_live_sync_report_exact_dirty_fields() {
+        let _guard = live_test_lock();
         let mut engine = EnjiEngine::default();
         let (tx, _rx) = mpsc::unbounded_channel();
         engine.jobs = Some(tx);

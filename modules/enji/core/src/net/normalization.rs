@@ -229,6 +229,23 @@ impl Normalization {
             actual: None, scopes: HashMap::new(), hints: load_hints(), writer: None, dirty: false, last_save: None }
     }
 
+    #[cfg(test)]
+    pub(super) fn empty() -> Self {
+        Self {
+            current: None,
+            cache: Cache::default(),
+            analysis: None,
+            cancel: Arc::new(AtomicBool::new(false)),
+            active: Arc::new((Mutex::new(false), Condvar::new())),
+            actual: None,
+            scopes: HashMap::new(),
+            hints: Hints::default(),
+            writer: None,
+            dirty: false,
+            last_save: None,
+        }
+    }
+
     pub(super) fn reset_track(&mut self) { self.current = None; self.actual = None; }
 
     pub(super) fn prepare(&mut self, mut level: SourceLevel) {

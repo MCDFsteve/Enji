@@ -2397,9 +2397,15 @@ impl Worker {
             Job::Next => self.advance(true, false),
             Job::Previous => {
                 if self.position > 3.0 || self.queue.len() < 2 {
+                    if self.left_at.is_some() {
+                        return self.show_left(0.0, true);
+                    }
                     self.audio.seek(0.0);
                     self.show_now_playing(Some(0.0));
                     self.moved_to(0.0);
+                    if self.paused {
+                        self.resume.place(self.at, 0.0);
+                    }
                 } else {
                     self.advance(false, false);
                 }
@@ -2973,24 +2979,28 @@ impl Worker {
             }),
             Job::Seek(progress) => {
                 let length = self.shared.read(|s| s.current.as_ref().map_or(0.0, |song| song.seconds));
+                let target = progress.clamp(0.0, 1.0) * length;
                 if self.left_at.is_some() {
-                    return self.show_left(progress.clamp(0.0, 1.0) * length, true);
+                    return self.show_left(target, true);
                 }
-                self.audio.seek(progress.clamp(0.0, 1.0) * length);
-                self.show_now_playing(Some(progress.clamp(0.0, 1.0) * length));
-                self.moved_to(progress.clamp(0.0, 1.0) * length);
+                self.audio.seek(target);
+                self.show_now_playing(Some(target));
+                self.moved_to(target);
+                if self.paused {
+                    self.resume.place(self.at, target);
+                }
                 self.report_to_room(true);
             }
             Job::SeekLine(key) => {
                 if let Some(line) = self.lines.get(key as usize) {
+                    let time = line.time;
                     if self.left_at.is_some() {
-                        let time = line.time;
                         self.show_left(time, true);
                         return self.toggle();
                     }
-                    self.audio.seek(line.time);
-                    self.show_now_playing(Some(line.time));
-                    self.moved_to(line.time);
+                    self.audio.seek(time);
+                    self.show_now_playing(Some(time));
+                    self.moved_to_line(time, Some(key));
                     self.report_to_room(true);
                     self.scrolling = false;
                     self.settle(Some(key));
@@ -3637,15 +3647,28 @@ impl Worker {
                 if !lines.is_empty() && self.lines.is_empty() {
                     let shown = shown_lines(&lines);
                     self.lines = lines;
+                    let initial_line = if self.position > 0.0 { line_at(&self.lines, self.position) } else { 0 };
                     self.shared.update(|s| {
                         s.has_lyrics = true;
                         s.lyrics = shown;
-                        s.line = 0;
-                        dress(&mut s.lyrics, 0, s.browsing);
+                        s.line = initial_line;
+                        dress(&mut s.lyrics, initial_line, s.browsing);
                         sung(s);
-                        s.scroll_to = 0;
+                        s.scroll_to = initial_line;
                         s.scroll_tick += 1;
                     });
+                    if self.position > 0.0 {
+                        let lit = self.lit_of(initial_line);
+                        let position = self.position;
+                        let frozen = self.paused || self.left_at.is_some();
+                        self.shared.live(|live| {
+                            live.lit = lit;
+                            live.clock = position;
+                            if frozen {
+                                live.since = 0.0;
+                            }
+                        });
+                    }
                     self.tell_lyrics();
                     self.desktop_lyrics();
                     self.speaker_lyrics();
@@ -3720,6 +3743,7 @@ impl Worker {
                     self.lines = lines;
                     self.tell_lyrics();
                 }
+                let initial_line = if from > 0.0 { line_at(&self.lines, from) } else { 0 };
                 let shown = shown_lines(&self.lines);
                 self.shared.update(|s| {
                     s.buffering = false;
@@ -3730,13 +3754,21 @@ impl Worker {
                     }
                     s.has_lyrics = !shown.is_empty();
                     s.lyrics = shown;
-                    s.line = 0;
+                    s.line = initial_line;
                     s.browsing = false;
-                    dress(&mut s.lyrics, 0, false);
+                    dress(&mut s.lyrics, initial_line, false);
                     sung(s);
-                    s.scroll_to = 0;
+                    s.scroll_to = initial_line;
                     s.scroll_tick += 1;
                 });
+                if from > 0.0 {
+                    let lit = self.lit_of(initial_line);
+                    self.shared.live(|live| {
+                        live.lit = lit;
+                        live.clock = from;
+                        live.since = 0.0;
+                    });
+                }
                 self.tell_playback();
                 self.show_now_playing(Some(from));
                 self.desktop_lyrics();
@@ -6409,11 +6441,7 @@ impl Worker {
         if save {
             self.resume.place(self.at, position);
         }
-        let length = self.shared.read(|s| s.current.as_ref().map_or(0.0, |song| song.seconds));
-        self.shared.live(|live| {
-            live.progress = progress_at(position, length);
-            live.elapsed = convert::clock(position);
-        });
+        self.show_position(position, None, false, true);
     }
 
     /// The lyrics of the song left last time, before it plays.
@@ -6791,8 +6819,17 @@ impl Worker {
     /// clock of its own: this only tells it when the song's place leaves
     /// that clock, as when it stops, starts or jumps.
     fn word_tick(&mut self) {
-        let (line, desktop) = self.shared.read(|s| (s.line, s.desktop_lyrics));
+        if self.left_at.is_some() {
+            return;
+        }
         let (position, playing) = (self.audio.position(), self.audio.playing());
+        if let Some((target, at)) = self.seeking
+            && (position - target).abs() > SEEK_ARRIVED
+            && at.elapsed() < SEEK_WAIT
+        {
+            return;
+        }
+        let (line, desktop) = self.shared.read(|s| (s.line, s.desktop_lyrics));
         let now = unix_seconds();
         let lit = self.lit_of(line);
         let (was, clock, since) = enji_kit::live::read(|live| (live.lit, live.clock, live.since));
@@ -7012,10 +7049,62 @@ impl Worker {
         self.resume.update(&self.queue, self.at, self.position, self.play_next_count);
     }
 
+    /// Project `position` onto the live progress bar, elapsed clock, and lyric
+    /// line. When `sync_clock` is true (such as an explicit seek), refresh the
+    /// word-lyric anchor even if the lyric line index did not change.
+    fn show_position(&mut self, position: f64, line: Option<i64>, playing: bool, sync_clock: bool) {
+        let line = line.unwrap_or_else(|| line_at(&self.lines, position));
+        let (length, line_changed, desktop) = self.shared.read(|s| {
+            (s.current.as_ref().map_or(0.0, |song| song.seconds), s.line != line, s.desktop_lyrics)
+        });
+        let lit = self.lit_of(line);
+        let now = if playing { unix_seconds() } else { 0.0 };
+        let mut desktop_clock_changed = false;
+        self.shared.live(|live| {
+            live.progress = progress_at(position, length);
+            live.elapsed = convert::clock(position);
+            if line_changed || sync_clock {
+                let since = if playing { now } else { 0.0 };
+                let was_lit = live.lit;
+                desktop_clock_changed = (lit >= 0.0 || was_lit >= 0.0)
+                    && (was_lit.to_bits() != lit.to_bits()
+                        || live.clock.to_bits() != position.to_bits()
+                        || live.since.to_bits() != since.to_bits());
+                live.lit = lit;
+                live.clock = position;
+                live.since = since;
+            }
+        });
+        if line_changed {
+            self.shared.update_lyrics_line(|s| {
+                s.line = line;
+                dress(&mut s.lyrics, line, s.browsing);
+                sung(s);
+                // Browsed lyrics stay where the person put them.
+                if !s.browsing {
+                    s.scroll_to = line;
+                    s.scroll_tick += 1;
+                }
+            });
+            self.desktop_lyrics();
+        } else if desktop_clock_changed && desktop {
+            self.show_desktop_lyrics();
+        }
+    }
+
     /// The song was moved to `position`, which it reaches soon.
     fn moved_to(&mut self, position: f64) {
+        self.moved_to_line(position, None);
+    }
+
+    /// The song was moved to `position` (optionally targeting an explicit lyric
+    /// `line` chosen by the user), which it reaches soon.
+    fn moved_to_line(&mut self, position: f64, line: Option<i64>) {
         self.position = position;
         self.seeking = Some((position, Instant::now()));
+        // Hold the word-lyric clock at `position` until the audio thread
+        // actually reaches it (or stays paused there).
+        self.show_position(position, line, false, true);
         self.tell_playback();
         self.speaker_lyrics();
     }
@@ -7310,6 +7399,9 @@ impl Worker {
             self.audio.seek(position);
             self.show_now_playing(Some(position));
             self.moved_to(position);
+            if self.paused && !command.playback.playing {
+                self.resume.place(self.at, position);
+            }
         }
         if command.playback.playing == self.paused {
             self.toggle();
@@ -7826,49 +7918,29 @@ impl Worker {
         let next_second = self.position.floor() != status.position.floor();
         self.position = status.position;
         if next_second { self.tell_playback(); }
-        self.listens.heard(status.position);
-        self.resume.heard(self.at, status.position);
-        let line = self
-            .lines
-            .iter()
-            .rposition(|line| line.time <= status.position + 0.25)
-            .unwrap_or(0) as i64;
         let position = status.position;
-        // Played long enough to count once.
-        let (id, length) = self.shared.read(|s| s.current.as_ref().map_or((0, 0.0), |song| (song.id, song.seconds)));
-        if self.counted != self.token && id != 0 && length > 0.0 && position >= crate::plays::threshold(length) {
-            self.counted = self.token;
-            crate::plays::played(id);
-            self.show_counts();
-        }
-        let (length, line_changed) =
-            self.shared.read(|s| (s.current.as_ref().map_or(0.0, |song| song.seconds), s.line != line));
-        let lit = self.lit_of(line);
-        let (playing, now) = (status.playing, unix_seconds());
-        self.shared.live(|live| {
-            live.progress = progress_at(position, length);
-            live.elapsed = convert::clock(position);
-            if line_changed {
-                live.lit = lit;
-                live.clock = position;
-                live.since = if playing { now } else { 0.0 };
+        if !self.paused && status.playing {
+            self.listens.heard(position);
+            self.resume.heard(self.at, position);
+            // Played long enough to count once.
+            let (id, length) = self.shared.read(|s| s.current.as_ref().map_or((0, 0.0), |song| (song.id, song.seconds)));
+            if self.counted != self.token && id != 0 && length > 0.0 && position >= crate::plays::threshold(length) {
+                self.counted = self.token;
+                crate::plays::played(id);
+                self.show_counts();
             }
-        });
-        if line_changed {
-            self.shared.update_lyrics_line(|s| {
-                s.line = line;
-                dress(&mut s.lyrics, line, s.browsing);
-                sung(s);
-                // Browsed lyrics stay where the person put them.
-                if !s.browsing {
-                    s.scroll_to = line;
-                    s.scroll_tick += 1;
-                }
-            });
-            self.desktop_lyrics();
         }
+        self.show_position(position, None, status.playing, false);
         self.speaker_lyrics();
     }
+}
+
+/// The lyric line index sung at `position` seconds.
+fn line_at(lines: &[lyrics::Line], position: f64) -> i64 {
+    lines
+        .iter()
+        .rposition(|line| line.time <= position + 0.25)
+        .unwrap_or(0) as i64
 }
 
 /// The lines a TV shows above the sung one, and from it on.
@@ -9136,5 +9208,392 @@ mod sleep_timer_tests {
         assert!(!state.sleep_timer_end_of_track);
         assert_eq!(state.sleep_timer_minutes, 0);
         assert!(state.sleep_timer_countdown.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod seek_sync_tests {
+    use super::*;
+    use crate::audio::{Audio, AudioProbe, Status};
+    use crate::lyrics::{Line, Word};
+
+    struct LiveResetGuard(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+
+    impl LiveResetGuard {
+        fn lock() -> Self {
+            let guard = crate::live_test_lock();
+            enji_kit::live::update(|live| {
+                live.progress = 0.0;
+                live.elapsed = "0:00".into();
+                live.lit = -1.0;
+                live.clock = 0.0;
+                live.since = 0.0;
+            });
+            Self(guard)
+        }
+    }
+
+    impl Drop for LiveResetGuard {
+        fn drop(&mut self) {
+            enji_kit::live::update(|live| {
+                live.progress = 0.0;
+                live.elapsed = "0:00".into();
+                live.lit = -1.0;
+                live.clock = 0.0;
+                live.since = 0.0;
+            });
+        }
+    }
+
+    fn lyric_line(time: f64, text: &str, timed: bool) -> Line {
+        let words = if timed {
+            vec![Word { time, length: 2.0, end: text.chars().count() }]
+        } else {
+            Vec::new()
+        };
+        Line {
+            time,
+            text: text.into(),
+            translation: None,
+            ruby: Vec::new(),
+            words,
+        }
+    }
+
+    fn make_worker(
+        song_id: i64,
+        seconds: f64,
+        lines: Vec<Line>,
+        paused: bool,
+        position: f64,
+        left_at: Option<f64>,
+    ) -> (Worker, AudioProbe, mpsc::UnboundedReceiver<Job>) {
+        let (jobs, rx) = mpsc::unbounded_channel();
+        let (audio, probe) = Audio::stub();
+        let mut state = state_from_settings(&serde_json::json!({
+            "netease": false,
+            "desktop_lyrics": false,
+            "speaker_lyrics": false,
+            "report_listening": false,
+            "word_lyrics": true,
+        }));
+        let song = Song {
+            id: song_id,
+            index: 0,
+            rank: 1,
+            name: "Track".into(),
+            artists: "Artist".into(),
+            album: String::new(),
+            cover: MediaSource::new(""),
+            artwork: MediaSource::new(""),
+            seconds,
+            duration: convert::clock(seconds),
+            unavailable: false,
+            album_id: 0,
+            artist_id: 0,
+            file: String::new(),
+            plays: 0,
+            added: 0,
+            place: 0,
+            downloaded: false,
+        };
+        let shown = shown_lines(&lines);
+        let initial_line = line_at(&lines, position);
+        state.current = Some(song.clone());
+        state.current_id = song.id;
+        state.playing = !paused;
+        state.has_lyrics = !shown.is_empty();
+        state.lyrics = shown;
+        state.line = initial_line;
+        dress(&mut state.lyrics, initial_line, false);
+        sung(&mut state);
+        state.scroll_to = initial_line;
+        state.scroll_tick = 1;
+
+        let shared = Shared {
+            state: Arc::new(Mutex::new(SharedState::new(state))),
+            waker: None,
+            changed: Arc::new(AtomicBool::new(false)),
+        };
+
+        let worker = Worker {
+            http: reqwest::Client::new(),
+            jobs,
+            shared,
+            audio,
+            normalization: Normalization::empty(),
+            queue_revision: 0,
+            lyrics_revision: 0,
+            menu_playback: None,
+            uid: 0,
+            accounts: accounts::AccountVault::default(),
+            adding_account: false,
+            profile_gender: 0,
+            profile_birthday: 0,
+            profile_province: 0,
+            profile_city: 0,
+            signing_in: None,
+            queue: vec![song],
+            at: 0,
+            token: 1,
+            counted: 0,
+            failures: 0,
+            lines,
+            position,
+            paused,
+            stream: None,
+            local_reader: None,
+            local_reader_tx: None,
+            scrolling: false,
+            scrolled_at: Instant::now(),
+            shuffle: Shuffle::default(),
+            play_next_count: 0,
+            comments_for: 0,
+            comments_page: 0,
+            details_for: 0,
+            comments_generation: 0,
+            details_generation: 0,
+            liked: HashSet::new(),
+            unmuted: 80.0,
+            library: local::Library::default(),
+            downloaded: downloads::Index::default(),
+            now_artwork: None,
+            speaker_shown: None,
+            plugins: plugins::Plugins::default(),
+            enabled_plugins: Vec::new(),
+            desktop_save_after: None,
+            listings: Vec::new(),
+            plugin_overlays: HashSet::new(),
+            desktop_lyric_colors: Vec::new(),
+            beats_told: 0,
+            plugins_heard: Instant::now(),
+            plugins_framed: Instant::now(),
+            plugins_started: Instant::now(),
+            taskbar_light: false,
+            taskbar_theme_checked: Instant::now(),
+            history: Vec::new(),
+            listens: listens::Listens::default(),
+            top_all: Vec::new(),
+            top_week: Vec::new(),
+            resume: resume::Resume::default(),
+            left_at,
+            start_at: None,
+            queue_list: 0,
+            reported_at: Instant::now(),
+            before_heart: None,
+            heart_asking: false,
+            heart_filled: false,
+            heart_pending: None,
+            fm_asking: false,
+            fm_starting: false,
+            fm_waiting: false,
+            fm_on_start_due: false,
+            seeking: None,
+            room: None,
+            room_reports: None,
+            room_reading: false,
+            following: false,
+            room_pending: None,
+            room_song_ended: None,
+            play_opened: None,
+            daily: Vec::new(),
+            results: Vec::new(),
+            local_results: Vec::new(),
+            details: DetailStacks::default(),
+            on_library_page: false,
+            auto_matching: false,
+            scanning: false,
+            scan_again: false,
+            shown_at: Instant::now(),
+            kept: Arc::new(Mutex::new(playlist::PlaylistLru::default())),
+            open_task: None,
+            open_generation: 0,
+            open_incomplete: None,
+            opened_track_ids: HashSet::new(),
+            pending_playlist_locate: None,
+            last_playlist_locate: None,
+            dirty_playlists: HashSet::new(),
+            web_ui_observed: (bern::web_ui::available(), bern::web_ui::status()),
+            mini_opening_until: None,
+            system_fonts: Vec::new(),
+            ui_lang_observed: bern::platform::ui_language(),
+            sleep_timer: SleepTimer::Off,
+        };
+        enji_kit::live::update(|live| {
+            live.progress = progress_at(position, seconds);
+            live.elapsed = convert::clock(position);
+            live.lit = worker.lit_of(initial_line);
+            live.clock = position;
+            live.since = 0.0;
+        });
+        (worker, probe, rx)
+    }
+
+    #[test]
+    fn paused_seek_updates_live_progress_elapsed_and_lyrics_immediately_and_survives_tick() {
+        let _live = LiveResetGuard::lock();
+        let lines = vec![
+            lyric_line(0.0, "Line 0", true),
+            lyric_line(30.0, "Line 1", true),
+            lyric_line(120.0, "Line 2", true),
+        ];
+        // Track was playing, paused at 15s (`left_at == None`).
+        let (mut worker, probe, _rx) = make_worker(42, 200.0, lines, true, 15.0, None);
+        probe.set_status(Status { position: 15.0, playing: false, ..Status::default() });
+
+        // Seek while paused to 75% (150s, past play-count threshold).
+        worker.handle(Job::Seek(0.75));
+
+        assert_eq!(probe.take_seeks(), vec![150.0]);
+        assert!((worker.position - 150.0).abs() < 1e-9);
+        assert!(worker.seeking.is_some());
+        assert_eq!(worker.counted, 0, "seeking while paused must not count a play");
+
+        let live = enji_kit::live::read(|l| l.clone());
+        assert_eq!(live.progress, progress_at(150.0, 200.0));
+        assert_eq!(live.elapsed, "2:30");
+        assert_eq!(live.lit, 0.0);
+        assert_eq!(live.clock, 150.0);
+        assert_eq!(live.since, 0.0);
+
+        let (line, lyric_now, scroll_to, scroll_tick) =
+            worker.shared.read(|s| (s.line, s.lyric_now.clone(), s.scroll_to, s.scroll_tick));
+        assert_eq!(line, 2);
+        assert_eq!(lyric_now, "Line 2");
+        assert_eq!(scroll_to, 2);
+        assert_eq!(scroll_tick, 2);
+
+        // Audio thread reports arrival at the exact seek target while still paused.
+        // Previously, `tick()` cleared `seeking` and early-returned leaving stale `live` values.
+        probe.set_status(Status { position: 150.0, playing: false, ..Status::default() });
+        worker.tick();
+
+        assert!(worker.seeking.is_none());
+        assert_eq!(worker.counted, 0);
+        let live_after = enji_kit::live::read(|l| l.clone());
+        assert_eq!(live_after.progress, progress_at(150.0, 200.0));
+        assert_eq!(live_after.elapsed, "2:30");
+        assert_eq!(live_after.clock, 150.0);
+        assert_eq!(live_after.since, 0.0);
+
+        // Seeking within the same lyric line while paused still updates progress, elapsed, and clock.
+        worker.handle(Job::Seek(0.8)); // 160s, still Line 2
+        let live_same_line = enji_kit::live::read(|l| l.clone());
+        assert_eq!(live_same_line.progress, progress_at(160.0, 200.0));
+        assert_eq!(live_same_line.elapsed, "2:40");
+        assert_eq!(live_same_line.clock, 160.0);
+        assert_eq!(live_same_line.since, 0.0);
+        assert_eq!(worker.shared.read(|s| s.line), 2);
+
+        // If decoder settles slightly off target (>= 0.05s) while paused, `tick()` reconciles
+        // position without counting a play.
+        probe.set_status(Status { position: 160.2, playing: false, ..Status::default() });
+        worker.tick();
+        assert_eq!(worker.counted, 0, "paused decoder settlement must not count a play");
+        let live_settled = enji_kit::live::read(|l| l.clone());
+        assert_eq!(live_settled.progress, progress_at(160.2, 200.0));
+        assert_eq!(live_settled.elapsed, "2:40");
+    }
+
+    #[test]
+    fn playing_seek_does_not_bounce_back_before_audio_arrives() {
+        let _live = LiveResetGuard::lock();
+        let lines = vec![
+            lyric_line(0.0, "Line 0", true),
+            lyric_line(40.0, "Line 1", true),
+            lyric_line(80.0, "Line 2", true),
+        ];
+        let (mut worker, probe, _rx) = make_worker(0, 200.0, lines, false, 10.0, None);
+        probe.set_status(Status { position: 10.0, playing: true, ..Status::default() });
+
+        worker.handle(Job::Seek(0.45)); // 90s (Line 2)
+        assert_eq!(probe.take_seeks(), vec![90.0]);
+        assert_eq!(enji_kit::live::read(|l| l.elapsed.clone()), "1:30");
+        assert_eq!(enji_kit::live::read(|l| l.clock), 90.0);
+        assert_eq!(enji_kit::live::read(|l| l.since), 0.0);
+        assert_eq!(worker.shared.read(|s| s.line), 2);
+
+        // Before the audio thread finishes seeking, it still reports the old position (10.2s).
+        // Neither `tick()` nor `word_tick()` may bounce `live` back to 10.2s.
+        probe.set_status(Status { position: 10.2, playing: true, ..Status::default() });
+        worker.word_tick();
+        worker.tick();
+        assert!(worker.seeking.is_some());
+        assert_eq!(enji_kit::live::read(|l| l.elapsed.clone()), "1:30");
+        assert_eq!(enji_kit::live::read(|l| l.clock), 90.0);
+        assert_eq!(worker.shared.read(|s| s.line), 2);
+
+        // Once audio arrives at 90.1s while playing, `word_tick()` resumes the word clock
+        // and `tick()` clears `seeking` and advances smoothly.
+        probe.set_status(Status { position: 90.1, playing: true, ..Status::default() });
+        worker.word_tick();
+        let live_word = enji_kit::live::read(|l| l.clone());
+        assert!((live_word.clock - 90.1).abs() < 1e-9);
+        assert!(live_word.since > 0.0);
+
+        worker.tick();
+        assert!(worker.seeking.is_none());
+        assert!((worker.position - 90.1).abs() < 1e-9);
+        assert_eq!(enji_kit::live::read(|l| l.elapsed.clone()), "1:30");
+    }
+
+    #[test]
+    fn seek_line_updates_live_and_exact_target_line_when_paused_and_playing() {
+        let _live = LiveResetGuard::lock();
+        // Line 1 and Line 2 are closer than 0.25s: clicking Line 1 must stay on Line 1.
+        let lines = vec![
+            lyric_line(0.0, "Intro", false),
+            lyric_line(50.0, "Chorus A", true),
+            lyric_line(50.1, "Chorus B", false),
+        ];
+        let (mut worker, probe, _rx) = make_worker(0, 200.0, lines, true, 5.0, None);
+        worker.shared.update_lyrics_line(|s| s.browsing = true);
+        worker.scrolling = true;
+
+        worker.handle(Job::SeekLine(1));
+
+        assert_eq!(probe.take_seeks(), vec![50.0]);
+        assert!(!worker.paused, "SeekLine from paused resumes playback");
+        assert!(!worker.scrolling);
+        let (line, browsing, playing, lyric_now) =
+            worker.shared.read(|s| (s.line, s.browsing, s.playing, s.lyric_now.clone()));
+        assert_eq!(line, 1);
+        assert!(!browsing);
+        assert!(playing);
+        assert_eq!(lyric_now, "Chorus A");
+
+        let live = enji_kit::live::read(|l| l.clone());
+        assert_eq!(live.progress, progress_at(50.0, 200.0));
+        assert_eq!(live.elapsed, "0:50");
+        assert_eq!(live.lit, 0.0, "lit must match the explicit chosen line (Line 1)");
+        assert_eq!(live.clock, 50.0);
+    }
+
+    #[test]
+    fn paused_previous_and_left_at_seek_sync_progress_and_lyrics() {
+        let _live = LiveResetGuard::lock();
+        let lines = vec![
+            lyric_line(0.0, "Start", false),
+            lyric_line(40.0, "Middle", false),
+            lyric_line(100.0, "End", false),
+        ];
+
+        // Paused track past 3s: Job::Previous seeks back to 0:00 and syncs live + lyrics.
+        let (mut worker, probe, _rx) = make_worker(0, 200.0, lines.clone(), true, 60.0, None);
+        assert_eq!(worker.shared.read(|s| s.line), 1);
+        worker.handle(Job::Previous);
+        assert_eq!(probe.take_seeks(), vec![0.0]);
+        assert_eq!(enji_kit::live::read(|l| l.progress), 0.0);
+        assert_eq!(enji_kit::live::read(|l| l.elapsed.clone()), "0:00");
+        assert_eq!(worker.shared.read(|s| s.line), 0);
+
+        // Unloaded resumed track (`left_at == Some(...)`): Job::Seek syncs live + lyrics too.
+        let (mut left_worker, _left_probe, _left_rx) =
+            make_worker(0, 200.0, lines, true, 10.0, Some(10.0));
+        left_worker.handle(Job::Seek(0.6)); // 120s (Line 2)
+        assert_eq!(left_worker.left_at, Some(120.0));
+        assert_eq!(enji_kit::live::read(|l| l.progress), progress_at(120.0, 200.0));
+        assert_eq!(enji_kit::live::read(|l| l.elapsed.clone()), "2:00");
+        assert_eq!(left_worker.shared.read(|s| s.line), 2);
     }
 }
