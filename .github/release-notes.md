@@ -1,11 +1,15 @@
 ## 本次更新
 
-- 升级底层框架至 Bern 0.6.2，修复 Windows `.msi` 安装包在双击覆盖安装时偶发 Windows Installer Error 2349 安装失败的问题，并移除安装过程约 40 秒的系统还原点卡顿。
-- 全面支持使用新版 `.msi` 直接原地覆盖升级旧版单文件 `-setup.exe` 与历史 `.msi` 安装：自动校验文件版本与哈希替换新版主程序及运行库，并自动清理旧版遗留的 `uninstall.exe` 与系统“设置 > 应用”重复卸载项。
-- 修复 Windows 端嵌套通顶覆盖层被外层标题栏下推及窗口失活时标题栏图标异常半透明的问题。
+- 升级底层框架至 Bern 0.7.0，同步升级 Rust 工具链至 1.100。
+- 优化高刷新率屏幕下的交互流畅度、页面切换响应与内存占用：减少冗余状态同步与列表重建，排行榜与热搜改为按需加载，显著降低 Windows 端运行与空闲时的内存占用。
+- 修复暂停状态下拖动播放进度条时，播放时间与歌词高亮不立即同步更新的问题。
+- Windows `.msi` 安装包新增原生安装目录向导，并自动记住自定义安装路径供后续覆盖升级直接复用。
+- 修复 Windows 端 Mini 窗口拖动卡死与松手粘滞跟随、切页转场动画丢失、窗口首次启动时标题栏图标误入失活半透明态以及覆盖页顶栏与顶部控制键错位等问题。
 
 ## What's new
 
-- Upgraded the underlying framework to Bern 0.6.2, fixing Windows Installer Error 2349 failures during interactive `.msi` installations and removing the 40-second System Restore Point stall.
-- Enabled seamless in-place `.msi` upgrades over both legacy single-file `-setup.exe` installers and earlier `.msi` packages: PE file versions and hashes now replace older executables cleanly while removing legacy `uninstall.exe` and duplicate Settings > Apps entries.
-- Fixed Windows nested edge-to-edge overlay pages being pushed down by the outer title bar and preserved titlebar icon opacity when the window is inactive.
+- Upgraded the underlying framework to Bern 0.7.0 and aligned the Rust toolchain to 1.100.
+- Improved high-refresh-rate smoothness, page-switch latency, and memory footprint: reduced redundant state sync and list rebuilds, switched Charts and hot search to on-demand loading, and significantly lowered active and idle memory usage on Windows.
+- Fixed dragging the seek bar while paused not immediately updating the displayed playback position and highlighted lyrics.
+- Added a native Windows `.msi` install directory wizard that automatically remembers custom install paths across subsequent in-place upgrades.
+- Fixed Windows Mini window drag freezes and sticky follow-through, missing page-switch transitions, inactive titlebar icon opacity on initial launch, and overlay page header misalignment with window caption controls.

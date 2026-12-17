@@ -11,7 +11,7 @@
 <p><sub>Named after Ange Ushiromiya (右代宫缘寿) from <i>Umineko When They Cry</i>, and unrelated to any other work or character of the same name.</sub></p>
 
 <p>
-<img alt="Rust" src="https://img.shields.io/badge/Rust-1.99-CE422B?style=for-the-badge&logo=rust&logoColor=white">
+<img alt="Rust" src="https://img.shields.io/badge/Rust-1.100-CE422B?style=for-the-badge&logo=rust&logoColor=white">
 <a href="https://github.com/AimesSoft/Bern"><img alt="Built with Bern" src="https://img.shields.io/badge/Built%20with-Bern-222222?style=for-the-badge"></a>
 <img alt="NetEase Cloud Music, third-party client" src="https://img.shields.io/badge/NetEase%20Cloud%20Music-third--party%20client-E60026?style=for-the-badge">
 </p>
@@ -205,7 +205,7 @@ To build your own app the same way, have a look at [Bern](https://github.com/Aim
 Enji is built with [Bern](https://github.com/AimesSoft/Bern). First install Bern's build tool `bern`, at the version of Bern that Enji uses:
 
 ```bash
-cargo install --locked --force --git https://github.com/AimesSoft/Bern.git --rev a058fce7e183d6d7a1ff6335c6460fcfcce38642 bern-cli
+cargo install --locked --force --git https://github.com/AimesSoft/Bern.git --rev 8f6e1cde305c5ceb5aa9945adf76872ad1fe6f78 bern-cli
 ```
 
 The build tool and `Cargo.toml` pin the same Bern commit. Use the version above to build the current source.

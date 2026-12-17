@@ -11,7 +11,7 @@
 <p><sub>名字来自《海猫鸣泣之时》的右代宫缘寿，与其他同名作品和角色无关。</sub></p>
 
 <p>
-<img alt="Rust" src="https://img.shields.io/badge/Rust-1.99-CE422B?style=for-the-badge&logo=rust&logoColor=white">
+<img alt="Rust" src="https://img.shields.io/badge/Rust-1.100-CE422B?style=for-the-badge&logo=rust&logoColor=white">
 <a href="https://github.com/AimesSoft/Bern"><img alt="Built with Bern" src="https://img.shields.io/badge/Built%20with-Bern-222222?style=for-the-badge"></a>
 <img alt="网易云音乐 第三方客户端" src="https://img.shields.io/badge/%E7%BD%91%E6%98%93%E4%BA%91%E9%9F%B3%E4%B9%90-%E7%AC%AC%E4%B8%89%E6%96%B9%E5%AE%A2%E6%88%B7%E7%AB%AF-E60026?style=for-the-badge">
 </p>
@@ -205,7 +205,7 @@ pub trait Commands {
 Enji 用 [Bern](https://github.com/AimesSoft/Bern) 构建。先装上 Bern 的构建工具 `bern`，版本和 Enji 用的 Bern 一致：
 
 ```bash
-cargo install --locked --force --git https://github.com/AimesSoft/Bern.git --rev a058fce7e183d6d7a1ff6335c6460fcfcce38642 bern-cli
+cargo install --locked --force --git https://github.com/AimesSoft/Bern.git --rev 8f6e1cde305c5ceb5aa9945adf76872ad1fe6f78 bern-cli
 ```
 
 构建工具与 `Cargo.toml` 固定到同一份 Bern 提交；请使用上面的版本构建当前源码。
