@@ -139,18 +139,35 @@ jobs:
 
   package-apple:
     name: ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
+    runs-on: >-
+      ${{
+        matrix.os == 'warp-macos-26-arm64-6x' &&
+        github.repository != 'MCDFsteve/Enji'
+        && 'macos-26' || matrix.os
+      }}
     strategy:
       fail-fast: false
       max-parallel: 2
       matrix:
         include:
-          - { name: macOS, os: macos-26, target: macos, key: macos-arm64 }
-          - { name: Apple TV, os: macos-26, target: tvos, key: tvos }
-          - { name: iOS, os: macos-26, target: ios, key: ios }
-          - { name: Apple Watch, os: macos-26, target: watchos, key: watchos }
+          - { name: macOS, os: warp-macos-26-arm64-6x, target: macos, key: macos-arm64 }
+          - { name: Apple TV, os: warp-macos-26-arm64-6x, target: tvos, key: tvos }
+          - { name: iOS, os: warp-macos-26-arm64-6x, target: ios, key: ios }
+          - { name: Apple Watch, os: warp-macos-26-arm64-6x, target: watchos, key: watchos }
     steps:
       - uses: actions/checkout@v4
+
+      - name: Rustup
+        shell: bash
+        run: |
+          if [ -d "$HOME/.cargo/bin" ]; then
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none --profile minimal
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
 
       - uses: Swatinem/rust-cache@v2
         with:
