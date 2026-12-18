@@ -14,7 +14,7 @@ use lofty::{
     prelude::*,
     tag::Tag,
 };
-use ncm_api_rs::{ApiClient, Query};
+use ncm_api_rs::ApiClient;
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
@@ -252,7 +252,7 @@ pub async fn fetch(
         kind => kind.to_string(),
     };
     let lines = client
-        .lyric_new(&Query::new().param("id", &id))
+        .lyric_new(&enji_kit::query().param("id", &id))
         .await
         .map(|r| {
             lyrics::parse(r.body["lrc"]["lyric"].as_str().unwrap_or(""), r.body["tlyric"]["lyric"].as_str().unwrap_or(""))

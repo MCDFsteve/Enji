@@ -387,6 +387,8 @@ fn sync_fields(src: &State, dst: &mut State, check_vecs: bool, dirty: &mut Vec<u
         phone,
         appearance,
         web_ui_available,
+        real_ip_enabled,
+        real_ip,
         web_ui_enabled,
         web_ui_port,
         web_ui_running,
@@ -681,6 +683,8 @@ fn sync_fields(src: &State, dst: &mut State, check_vecs: bool, dirty: &mut Vec<u
     sync_copy(phone, src.phone, F::PHONE, dirty);
     sync_eq(appearance, &src.appearance, F::APPEARANCE, dirty);
     sync_copy(web_ui_available, src.web_ui_available, F::WEB_UI_AVAILABLE, dirty);
+    sync_copy(real_ip_enabled, src.real_ip_enabled, F::REAL_IP_ENABLED, dirty);
+    sync_eq(real_ip, &src.real_ip, F::REAL_IP, dirty);
     sync_copy(web_ui_enabled, src.web_ui_enabled, F::WEB_UI_ENABLED, dirty);
     sync_eq(web_ui_port, &src.web_ui_port, F::WEB_UI_PORT, dirty);
     sync_copy(web_ui_running, src.web_ui_running, F::WEB_UI_RUNNING, dirty);

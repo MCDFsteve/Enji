@@ -6,7 +6,7 @@ use crate::store;
 use bern::media::MediaSource;
 use enji_kit::convert;
 use enji_protocol::enji::{Song, SongOrder};
-use ncm_api_rs::{ApiClient, CryptoType, Query, RequestOption};
+use ncm_api_rs::{ApiClient, CryptoType};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -229,10 +229,7 @@ pub(super) async fn fetch_outline(client: &ApiClient, id: i64) -> Result<Value, 
     let body = json!({ "id": id.to_string(), "n": 0, "s": 8 });
     let mut last_err = String::new();
     for attempt in 0..=OUTLINE_RETRIES.len() {
-        let option = RequestOption {
-            crypto: CryptoType::Eapi,
-            ..Default::default()
-        };
+        let option = enji_kit::request_option(CryptoType::Eapi);
         match tokio::time::timeout(
             REQUEST_TIMEOUT,
             client.request("/api/v6/playlist/detail", body.clone(), option),
@@ -277,7 +274,7 @@ pub(super) async fn fetch_batch(
 
     let mut last_err = String::new();
     for attempt in 0..=BATCH_RETRIES.len() {
-        let query = Query::new().param("ids", &asked);
+        let query = enji_kit::query().param("ids", &asked);
         match tokio::time::timeout(REQUEST_TIMEOUT, client.song_detail(&query)).await {
             Ok(Ok(r)) => {
                 let mut found: HashMap<i64, &Value> = HashMap::new();

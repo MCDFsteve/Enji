@@ -1122,6 +1122,11 @@ pub mod enji {
         pub appearance: Appearance,
         /// This build carries an embedded WebUI page.
         pub web_ui_available: bool,
+        /// Send a Chinese `realIP` header with NetEase requests for overseas playback.
+        pub real_ip_enabled: bool,
+        /// Optional custom IPv4/IPv6 address for `realIP`; empty uses a random Chinese IP.
+        #[content]
+        pub real_ip: String,
         /// The embedded WebUI server is enabled by the user.
         pub web_ui_enabled: bool,
         /// Port configured by the user; empty or `0` lets the system pick a free port.
@@ -1437,6 +1442,8 @@ pub mod enji {
         fn copy_external_ai_prompt(&mut self) -> Result<(), CommandError>;
         fn set_speaker_lyrics(&mut self, shown: bool) -> Result<(), CommandError>;
         fn set_appearance(&mut self, appearance: Appearance) -> Result<(), CommandError>;
+        fn set_real_ip_enabled(&mut self, enabled: bool) -> Result<(), CommandError>;
+        fn set_real_ip(&mut self, ip: String) -> Result<(), CommandError>;
         fn set_web_ui_enabled(&mut self, enabled: bool) -> Result<(), CommandError>;
         fn set_web_ui_port(&mut self, port: String) -> Result<(), CommandError>;
         fn open_web_ui(&mut self) -> Result<(), CommandError>;

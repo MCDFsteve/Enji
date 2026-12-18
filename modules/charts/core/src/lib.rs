@@ -6,7 +6,6 @@ use bern::CommandError;
 use charts_protocol::charts::{self, State};
 use enji_kit::{convert, list};
 use enji_protocol::enji::{self, Playlist};
-use ncm_api_rs::Query;
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
 
@@ -56,7 +55,7 @@ impl ChartsEngine {
         self.state.loading = true;
         let (load, inbox, waker) = (self.load, self.inbox.clone(), bern::wake::waker());
         enji_kit::runtime().spawn(async move {
-            let found = enji_kit::client().toplist(&Query::new()).await;
+            let found = enji_kit::client().toplist(&enji_kit::query()).await;
             let charts = found.ok().map(|r| list(&r.body["list"], chart));
             inbox.lock().unwrap_or_else(|e| e.into_inner()).push((load, charts));
             if let Some(waker) = waker {

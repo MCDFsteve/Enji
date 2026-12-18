@@ -6,7 +6,6 @@
 use bern::CommandError;
 use enji_kit::{convert, list, renumbered, store};
 use enji_protocol::enji::{self, Song, Source};
-use ncm_api_rs::Query;
 use search_protocol::search::{self, SearchKind, SearchWord, State};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
@@ -186,7 +185,7 @@ impl SearchEngine {
     fn load_hot(&mut self) {
         self.state.loading = true;
         self.ask(0, async {
-            match enji_kit::client().search_hot_detail(&Query::new()).await {
+            match enji_kit::client().search_hot_detail(&enji_kit::query()).await {
                 Ok(r) => Answer::Hot(hot_words(&r.body["data"], 20)),
                 Err(_) => Answer::Hot(Vec::new()),
             }
@@ -263,7 +262,7 @@ impl SearchEngine {
                 SearchKind::Playlists => ("1000", "40"),
                 SearchKind::Users => ("1002", "40"),
             };
-            let query = Query::new().param("keywords", &text).param("type", code).param("limit", limit);
+            let query = enji_kit::query().param("keywords", &text).param("type", code).param("limit", limit);
             match enji_kit::client().cloudsearch(&query).await {
                 Ok(r) => Answer::Found(kind, r.body["result"].clone()),
                 Err(e) => Answer::Failed(kind, format!("搜索失败：{e}")),

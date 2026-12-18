@@ -706,6 +706,12 @@ impl enji::Commands for EnjiEngine {
     fn set_appearance(&mut self, appearance: Appearance) -> Result<(), CommandError> {
         self.submit(Job::SetAppearance(appearance))
     }
+    fn set_real_ip_enabled(&mut self, enabled: bool) -> Result<(), CommandError> {
+        self.submit(Job::SetRealIpEnabled(enabled))
+    }
+    fn set_real_ip(&mut self, ip: String) -> Result<(), CommandError> {
+        self.submit(Job::SetRealIp(ip))
+    }
     fn set_web_ui_enabled(&mut self, enabled: bool) -> Result<(), CommandError> {
         self.submit(Job::SetWebUiEnabled(enabled))
     }

@@ -41,7 +41,7 @@ use enji_protocol::enji::{
     MiniQueueRow, MiniWindowTheme, Offer, Panel, PlayMode, Played, Playlist, Plugin, Profile,
     Quality, Song, SongOrder, Source, State, TogetherUser, TopRange, User,
 };
-use ncm_api_rs::{ApiClient, ApiResponse, CryptoType, NcmError, Query, RequestOption, util::config::choose_user_agent};
+use ncm_api_rs::{ApiClient, ApiResponse, CryptoType, NcmError, util::config::choose_user_agent};
 use rand::Rng;
 use serde_json::{json, Value};
 use std::{
@@ -203,6 +203,8 @@ pub enum Job {
     PluginInstalled(Result<plugins::Pack, String>),
     DownloadFailed { id: i64, message: String },
     SetAppearance(Appearance),
+    SetRealIpEnabled(bool),
+    SetRealIp(String),
     SetWebUiEnabled(bool),
     SetWebUiPort(String),
     OpenWebUi,
@@ -379,6 +381,7 @@ fn apply_library_to_state(library: &local::Library, state: &mut State) {
 pub fn initial_state() -> State {
     #[cfg_attr(test, allow(unused_mut))]
     let mut state = state_from_settings(&store::settings());
+    enji_kit::set_real_ip(state.real_ip_enabled, &state.real_ip);
     #[cfg(not(test))]
     {
         let accounts_vault = accounts::AccountVault::load();
@@ -700,6 +703,11 @@ fn state_from_settings(saved: &Value) -> State {
             _ => Appearance::System,
         },
         web_ui_available: false,
+        real_ip_enabled: saved["real_ip_enabled"].as_bool().unwrap_or(false),
+        real_ip: saved["real_ip"]
+            .as_str()
+            .and_then(|s| enji_kit::parse_real_ip(s).ok())
+            .unwrap_or_default(),
         web_ui_enabled: saved["web_ui_enabled"].as_bool().unwrap_or(false),
         web_ui_port: saved["web_ui_port"]
             .as_str()
@@ -1011,6 +1019,8 @@ fn settings_value(state: &State) -> Value {
         ),
     );
     set("appearance", json!(format!("{:?}", state.appearance)));
+    set("real_ip_enabled", json!(state.real_ip_enabled));
+    set("real_ip", json!(state.real_ip));
     set("web_ui_enabled", json!(state.web_ui_enabled));
     set("web_ui_port", json!(state.web_ui_port));
     set("netease", json!(state.netease));
@@ -1067,7 +1077,7 @@ async fn retried<T, F: Future<Output = Result<T, NcmError>>>(waits: &[Duration],
 /// The answer to where the song `name` plays from, or what to tell the
 /// listener: a refusal is tried again, and shown only if it lasts.
 pub(crate) async fn song_url(client: &ApiClient, name: &str, id: &str, level: &str) -> Result<ApiResponse, String> {
-    let mut query = Query::new().param("id", id).param("level", level);
+    let mut query = enji_kit::query().param("id", id).param("level", level);
     // The client's cookies call it a Windows PC, on every system. Beside
     // them its default user agent, an iPhone's, gets half of these calls
     // refused; this one none in thirty.
@@ -3182,6 +3192,30 @@ impl Worker {
                     }
                 }
             }
+            Job::SetRealIpEnabled(enabled) => {
+                let custom_ip = self.shared.read(|s| s.real_ip.clone());
+                self.shared.update(|s| {
+                    s.real_ip_enabled = enabled;
+                    save_settings(s);
+                });
+                enji_kit::set_real_ip(enabled, &custom_ip);
+            }
+            Job::SetRealIp(raw) => match enji_kit::parse_real_ip(&raw) {
+                Ok(normalized) => {
+                    let enabled = self.shared.read(|s| s.real_ip_enabled);
+                    self.shared.update(|s| {
+                        s.real_ip = normalized.clone();
+                        save_settings(s);
+                    });
+                    enji_kit::set_real_ip(enabled, &normalized);
+                    if normalized.is_empty() {
+                        self.shared.tell("已清除自定义国内 IP，将自动随机");
+                    } else {
+                        self.shared.tell(format!("已应用国内 IP：{normalized}"));
+                    }
+                }
+                Err(message) => self.shared.fail(message),
+            },
             Job::SetWebUiEnabled(enabled) => {
                 self.shared.update(|s| {
                     s.web_ui_enabled = enabled;
@@ -5572,7 +5606,7 @@ impl Worker {
             return;
         }
         tokio::spawn(async move {
-            let Ok(r) = client.user_record(&Query::new().param("uid", &param(uid)).param("type", "0")).await else {
+            let Ok(r) = client.user_record(&enji_kit::query().param("uid", &param(uid)).param("type", "0")).await else {
                 return;
             };
             let found: std::collections::HashMap<i64, i64> = r.body["allData"]
@@ -5769,10 +5803,10 @@ impl Worker {
         let (client, http, jobs, id) = (enji_kit::client(), self.http().clone(), self.jobs.clone(), self.uid);
         tokio::spawn(async move {
             let uid = param(id);
-            let by_uid = Query::new().param("uid", &uid);
-            let nothing = Query::new();
-            let all_time = Query::new().param("uid", &uid).param("type", "0");
-            let this_week = Query::new().param("uid", &uid).param("type", "1");
+            let by_uid = enji_kit::query().param("uid", &uid);
+            let nothing = enji_kit::query();
+            let all_time = enji_kit::query().param("uid", &uid).param("type", "0");
+            let this_week = enji_kit::query().param("uid", &uid).param("type", "1");
             let (detail, total, level, counts, vip, years, all, week, medals, reports) = tokio::join!(
                 client.user_detail(&by_uid),
                 client.listen_data_total(&nothing),
@@ -5836,7 +5870,7 @@ impl Worker {
             s.album_loading = true;
         });
         tokio::spawn(async move {
-            let found = client.album(&Query::new().param("id", &param(id))).await;
+            let found = client.album(&enji_kit::query().param("id", &param(id))).await;
             let still_open = |s: &State| s.album.as_ref().is_some_and(|album| album.id == id);
             match found {
                 Ok(r) => shared.update(|s| {
@@ -5878,7 +5912,7 @@ impl Worker {
         });
         tokio::spawn(async move {
             let id_text = param(id);
-            let (about, albums_query) = (Query::new().param("id", &id_text), Query::new().param("id", &id_text).param("limit", "60"));
+            let (about, albums_query) = (enji_kit::query().param("id", &id_text), enji_kit::query().param("id", &id_text).param("limit", "60"));
             let (found, albums) = tokio::join!(client.artists(&about), client.artist_album(&albums_query));
             let still_open = |s: &State| s.artist.as_ref().is_some_and(|artist| artist.id == id);
             match found {
@@ -5931,9 +5965,9 @@ impl Worker {
         });
         tokio::spawn(async move {
             let uid = param(id);
-            let by_uid = Query::new().param("uid", &uid);
-            let playlist_query = Query::new().param("uid", &uid).param("limit", "100");
-            let record_query = Query::new().param("uid", &uid).param("type", "0");
+            let by_uid = enji_kit::query().param("uid", &uid);
+            let playlist_query = enji_kit::query().param("uid", &uid).param("limit", "100");
+            let record_query = enji_kit::query().param("uid", &uid).param("type", "0");
             let (detail, playlists, records) = tokio::join!(
                 client.user_detail(&by_uid),
                 client.user_playlist(&playlist_query),
@@ -6045,7 +6079,7 @@ impl Worker {
         self.shared.update(|s| s.adding = None);
         let (client, shared, jobs) = (enji_kit::client(), self.shared.clone(), self.jobs.clone());
         tokio::spawn(async move {
-            let query = Query::new().param("op", "add").param("pid", &param(id)).param("tracks", &param(song.id));
+            let query = enji_kit::query().param("op", "add").param("pid", &param(id)).param("tracks", &param(song.id));
             match client.playlist_tracks(&query).await {
                 Ok(r) if r.body["code"].as_i64().or(r.body["body"]["code"].as_i64()) == Some(200) => {
                     shared.tell(format!("已加入歌单「{name}」"));
@@ -6067,7 +6101,7 @@ impl Worker {
         self.mark_playlist_dirty(id);
         let (client, shared, kept, uid) = (enji_kit::client(), self.shared.clone(), self.kept.clone(), self.uid);
         tokio::spawn(async move {
-            let query = Query::new().param("op", "del").param("pid", &param(id)).param("tracks", &param(song.id));
+            let query = enji_kit::query().param("op", "del").param("pid", &param(id)).param("tracks", &param(song.id));
             match client.playlist_tracks(&query).await {
                 Ok(r) if r.body["code"].as_i64().or(r.body["body"]["code"].as_i64()) == Some(200) => {
                     if let Some(entry) = kept.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&(uid, id)) {
@@ -6100,7 +6134,7 @@ impl Worker {
         }
         let (client, shared, jobs) = (enji_kit::client(), self.shared.clone(), self.jobs.clone());
         tokio::spawn(async move {
-            match client.playlist_create(&Query::new().param("name", &name)).await {
+            match client.playlist_create(&enji_kit::query().param("name", &name)).await {
                 Ok(r) if r.body["code"].as_i64() == Some(200) => {
                     shared.tell(format!("已新建歌单「{name}」"));
                     let _ = jobs.send(Job::Refresh);
@@ -6121,7 +6155,7 @@ impl Worker {
         }
         let (client, shared, kept, uid) = (enji_kit::client(), self.shared.clone(), self.kept.clone(), self.uid);
         tokio::spawn(async move {
-            match client.playlist_delete(&Query::new().param("id", &param(list.id))).await {
+            match client.playlist_delete(&enji_kit::query().param("id", &param(list.id))).await {
                 Ok(r) if r.body["code"].as_i64() == Some(200) => {
                     kept.lock().unwrap_or_else(|e| e.into_inner()).remove(&(uid, list.id));
                     let list_id = list.id;
@@ -6158,7 +6192,7 @@ impl Worker {
         }
         tokio::spawn(async move {
             let found = enji_kit::client()
-                .user_playlist(&Query::new().param("uid", &param(uid)).param("limit", "100"))
+                .user_playlist(&enji_kit::query().param("uid", &param(uid)).param("limit", "100"))
                 .await;
             match found {
                 Ok(r) => {
@@ -6828,7 +6862,7 @@ impl Worker {
         });
         let (client, jobs) = (enji_kit::client(), self.jobs.clone());
         tokio::spawn(async move {
-            let query = Query::new()
+            let query = enji_kit::query()
                 .param("nickname", &nickname)
                 .param("signature", &signature)
                 .param("gender", &param(gender))
@@ -6863,7 +6897,7 @@ impl Worker {
                     .request(
                         "/api/user/avatar/upload/v1",
                         json!({ "imgid": uploaded.doc_id }),
-                        RequestOption::default(),
+                        enji_kit::default_request_option(),
                     )
                     .await
                     .map_err(|e| format!("更新头像失败：{e}"))?;
@@ -6912,7 +6946,7 @@ impl Worker {
                 let id_str = param(target_id);
                 if name_changed {
                     let res = client
-                        .playlist_name_update(&Query::new().param("id", &id_str).param("name", &name))
+                        .playlist_name_update(&enji_kit::query().param("id", &id_str).param("name", &name))
                         .await
                         .map_err(|e| format!("修改歌单名称失败：{e}"))?;
                     if res.body["code"].as_i64() != Some(200) {
@@ -6921,7 +6955,7 @@ impl Worker {
                 }
                 if desc_changed {
                     let res = client
-                        .playlist_desc_update(&Query::new().param("id", &id_str).param("desc", &description))
+                        .playlist_desc_update(&enji_kit::query().param("id", &id_str).param("desc", &description))
                         .await
                         .map_err(|e| format!("修改歌单简介失败：{e}"))?;
                     if res.body["code"].as_i64() != Some(200) {
@@ -6953,7 +6987,7 @@ impl Worker {
                 let uploaded = accounts::upload_image_direct(&client, &http, bytes).await?;
                 let id_str = param(id);
                 let res = client
-                    .playlist_cover_update(&Query::new().param("id", &id_str).param("coverImgId", &uploaded.doc_id))
+                    .playlist_cover_update(&enji_kit::query().param("id", &id_str).param("coverImgId", &uploaded.doc_id))
                     .await
                     .map_err(|e| format!("更新歌单封面失败：{e}"))?;
                 if res.body["code"].as_i64() != Some(200) {
@@ -6984,12 +7018,12 @@ impl Worker {
             s.scanner_avatar = MediaSource::new("");
         });
         self.signing_in = Some(tokio::spawn(async move {
-            let key = match client.login_qr_key(&Query::new()).await {
+            let key = match client.login_qr_key(&enji_kit::query()).await {
                 Ok(r) => r.body["unikey"].as_str().or(r.body["data"]["unikey"].as_str()).map(str::to_string),
                 Err(_) => None,
             };
             let url = match &key {
-                Some(key) => match client.login_qr_create(&Query::new().param("key", key)).await {
+                Some(key) => match client.login_qr_create(&enji_kit::query().param("key", key)).await {
                     Ok(r) => r.body["data"]["qrurl"].as_str().map(str::to_string),
                     Err(_) => None,
                 },
@@ -7009,7 +7043,7 @@ impl Worker {
             // NetEase lets a code live about two minutes.
             for _ in 0..90 {
                 tokio::time::sleep(Duration::from_secs(2)).await;
-                let Ok(r) = client.login_qr_check(&Query::new().param("key", &key)).await else {
+                let Ok(r) = client.login_qr_check(&enji_kit::query().param("key", &key)).await else {
                     continue;
                 };
                 match r.body["code"].as_i64().unwrap_or(r.status) {
@@ -7061,7 +7095,7 @@ impl Worker {
         let shared = self.shared.clone();
         let jobs = self.jobs.clone();
         tokio::spawn(async move {
-            let status = client.login_status(&Query::new()).await;
+            let status = client.login_status(&enji_kit::query()).await;
             // NetEase sends the profile at the top; the Node server's copy of this
             // call wraps it in `data`.
             let profile = status
@@ -7295,7 +7329,7 @@ impl Worker {
                 });
                 Ok::<_, String>((url, preview, streamed(data), key, fallback_key))
             };
-            let lyric_query = Query::new().param("id", &id);
+            let lyric_query = enji_kit::query().param("id", &id);
             let lyric = client.lyric_new(&lyric_query);
             let (url, lyric) = tokio::join!(url, lyric);
             let lines = lyric.map(|r| lyrics::of_answer(&r.body, by_word)).unwrap_or_default();
@@ -7447,7 +7481,7 @@ impl Worker {
         let (client, jobs, token) = (enji_kit::client(), self.jobs.clone(), self.token);
         let by_word = self.shared.read(|s| s.word_lyrics);
         tokio::spawn(async move {
-            if let Ok(r) = client.lyric_new(&Query::new().param("id", &param(id))).await {
+            if let Ok(r) = client.lyric_new(&enji_kit::query().param("id", &param(id))).await {
                 let lines = lyrics::of_answer(&r.body, by_word);
                 let _ = jobs.send(Job::LocalInfo { token, lines, cover: String::new() });
             }
@@ -7461,7 +7495,7 @@ impl Worker {
         let by_word = self.shared.read(|s| s.word_lyrics);
         tokio::spawn(async move {
             let words = format!("{} {}", song.name, song.artists);
-            let query = Query::new().param("keywords", words.trim()).param("type", "1").param("limit", "8");
+            let query = enji_kit::query().param("keywords", words.trim()).param("type", "1").param("limit", "8");
             let Ok(r) = client.cloudsearch(&query).await else { return };
             let found = r.body["result"]["songs"].as_array().cloned().unwrap_or_default();
             let near = |one: &&Value| {
@@ -7480,7 +7514,7 @@ impl Worker {
             let mut lines = Vec::new();
             if want_lyrics {
                 if let Some(id) = best["id"].as_i64() {
-                    if let Ok(r) = client.lyric_new(&Query::new().param("id", &param(id))).await {
+                    if let Ok(r) = client.lyric_new(&enji_kit::query().param("id", &param(id))).await {
                         lines = lyrics::of_answer(&r.body, by_word);
                     }
                 }
@@ -7594,7 +7628,7 @@ impl Worker {
         self.fm_asking = true;
         let (client, jobs) = (enji_kit::client(), self.jobs.clone());
         tokio::spawn(async move {
-            let picked = client.personal_fm(&Query::new()).await.map(|r| r.body).unwrap_or_default();
+            let picked = client.personal_fm(&enji_kit::query()).await.map(|r| r.body).unwrap_or_default();
             let ids: Vec<i64> = picked["data"].as_array().into_iter().flatten().filter_map(|song| song["id"].as_i64()).collect();
             let _ = jobs.send(Job::FmSongs(songs_of(&client, &ids).await));
         });
@@ -7630,7 +7664,7 @@ impl Worker {
     /// NetEase hears that the playing song is not wanted, and the next plays.
     fn fm_dislike(&mut self) {
         let Some(song) = self.queue.get(self.at).filter(|_| self.in_fm()) else { return };
-        let query = Query::new().param("id", &param(song.id)).param("time", &param(self.position as i64));
+        let query = enji_kit::query().param("id", &param(song.id)).param("time", &param(self.position as i64));
         let client = enji_kit::client();
         tokio::spawn(async move {
             let _ = client.fm_trash(&query).await;
@@ -7716,7 +7750,7 @@ impl Worker {
         self.heart_asking = true;
         let (client, jobs) = (enji_kit::client(), self.jobs.clone());
         tokio::spawn(async move {
-            let query = Query::new().param("id", &param(seed)).param("pid", &param(list)).param("sid", &param(seed)).param("count", "1");
+            let query = enji_kit::query().param("id", &param(seed)).param("pid", &param(list)).param("sid", &param(seed)).param("count", "1");
             let picked = client.playmode_intelligence_list(&query).await.map(|r| r.body).unwrap_or_default();
             let songs: Vec<Song> = picked["data"]
                 .as_array()
@@ -8167,7 +8201,7 @@ impl Worker {
     fn load_likes(&self) {
         let (client, jobs, uid) = (enji_kit::client(), self.jobs.clone(), self.uid);
         tokio::spawn(async move {
-            if let Ok(r) = client.likelist(&Query::new().param("uid", &param(uid))).await {
+            if let Ok(r) = client.likelist(&enji_kit::query().param("uid", &param(uid))).await {
                 let ids = r.body["ids"].as_array().map(|all| all.iter().filter_map(Value::as_i64).collect()).unwrap_or_default();
                 let _ = jobs.send(Job::Liked(ids));
             }
@@ -8206,7 +8240,7 @@ impl Worker {
         self.show_now_playing(None);
         let (client, shared, jobs, uid) = (enji_kit::client(), self.shared.clone(), self.jobs.clone(), self.uid);
         tokio::spawn(async move {
-            let query = Query::new().param("id", &param(song)).param("like", if like { "true" } else { "false" });
+            let query = enji_kit::query().param("id", &param(song)).param("like", if like { "true" } else { "false" });
             let refused = match client.like(&query).await {
                 Ok(r) => r.body["code"].as_i64() != Some(200),
                 Err(_) => true,
@@ -8215,7 +8249,7 @@ impl Worker {
                 shared.fail(if like { "收藏没有成功" } else { "取消收藏没有成功" });
             }
             // What NetEase has, either way.
-            if let Ok(r) = client.likelist(&Query::new().param("uid", &param(uid))).await {
+            if let Ok(r) = client.likelist(&enji_kit::query().param("uid", &param(uid))).await {
                 let ids = r.body["ids"].as_array().map(|all| all.iter().filter_map(Value::as_i64).collect()).unwrap_or_default();
                 let _ = jobs.send(Job::Liked(ids));
             }
@@ -8284,7 +8318,7 @@ impl Worker {
         let (client, jobs) = (enji_kit::client(), self.jobs.clone());
         self.shared.update(|s| s.comments_loading = true);
         tokio::spawn(async move {
-            let query = Query::new()
+            let query = enji_kit::query()
                 .param("type", "0")
                 .param("id", &param(song))
                 .param("sortType", "2")
@@ -8306,8 +8340,8 @@ impl Worker {
         let (id, album, artist) = (song.id, param(song.album_id), param(song.artist_id));
         self.shared.update(|s| s.details_loading = true);
         tokio::spawn(async move {
-            let album_query = Query::new().param("id", &album);
-            let artist_query = Query::new().param("id", &artist);
+            let album_query = enji_kit::query().param("id", &album);
+            let artist_query = enji_kit::query().param("id", &artist);
             let (album, artist) = tokio::join!(client.album(&album_query), client.artists(&artist_query));
             let album = album.map(|r| r.body["album"].clone()).unwrap_or(Value::Null);
             let artist = artist.map(|r| r.body["artist"].clone()).unwrap_or(Value::Null);
@@ -8696,7 +8730,7 @@ fn dress(lines: &mut [LyricLine], sung: i64, browsing: bool) {
 /// search failed.
 async fn search_songs(client: &ApiClient, title: &str, artists: &str, limit: usize) -> Option<Vec<Value>> {
     let words = format!("{title} {artists}");
-    let query = Query::new().param("keywords", words.trim()).param("type", "1").param("limit", &limit.to_string());
+    let query = enji_kit::query().param("keywords", words.trim()).param("type", "1").param("limit", &limit.to_string());
     let r = client.cloudsearch(&query).await.ok()?;
     Some(r.body["result"]["songs"].as_array().cloned().unwrap_or_default())
 }
@@ -8843,7 +8877,11 @@ async fn report_years(http: &reqwest::Client) -> Vec<i64> {
     let this_year = chrono::Datelike::year(&chrono::Local::now());
     let mut years = Vec::new();
     for year in (FIRST_REPORT..=this_year).rev().map(i64::from) {
-        let page = http.get(report_address(year)).send().await;
+        let mut req = http.get(report_address(year));
+        if let Some(ip) = enji_kit::real_ip_header() {
+            req = req.header("X-Real-IP", &ip).header("X-Forwarded-For", &ip);
+        }
+        let page = req.send().await;
         let up = match page {
             Ok(page) => page.text().await.is_ok_and(|text| text.contains("<title>")),
             Err(_) => false,
@@ -8982,12 +9020,16 @@ fn medals_of(medals: &Value) -> Vec<Medal> {
 async fn send_listens(http: &reqwest::Client, cookie: &str, logs: Vec<Value>) -> bool {
     let csrf = cookie.split(';').find_map(|part| part.trim().strip_prefix("__csrf=")).unwrap_or("");
     let form = ncm_api_rs::crypto::weapi(&json!({ "logs": Value::Array(logs).to_string(), "csrf_token": csrf }));
-    let answer = http
+    let mut req = http
         .post(format!("{LOG_URL}?csrf_token={csrf}"))
         .header("Cookie", cookie)
         .header("Referer", format!("{LOG_PAGE}/"))
         .header("Origin", LOG_PAGE)
-        .header("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36")
+        .header("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36");
+    if let Some(ip) = enji_kit::real_ip_header() {
+        req = req.header("X-Real-IP", &ip).header("X-Forwarded-For", &ip);
+    }
+    let answer = req
         .form(&form)
         .send()
         .await;
@@ -9000,7 +9042,7 @@ async fn send_listens(http: &reqwest::Client, cookie: &str, logs: Vec<Value>) ->
 /// and what to tell the person.
 async fn room_call(path: &'static str, body: Value) -> Result<Value, (i64, String)> {
     let crypto = if path == together::STATUS { CryptoType::Weapi } else { CryptoType::Eapi };
-    let option = RequestOption { crypto, ..Default::default() };
+    let option = enji_kit::request_option(crypto);
     match enji_kit::client().request(path, body, option).await {
         Ok(r) if r.body["code"].as_i64() == Some(200) && r.body["data"]["success"].as_bool() != Some(false) => Ok(r.body["data"].clone()),
         Ok(r) => {
@@ -9019,7 +9061,7 @@ async fn songs_of(client: &ApiClient, ids: &[i64]) -> Vec<Song> {
     let mut found = HashMap::new();
     for page in ids.chunks(PAGE) {
         let asked = page.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
-        if let Ok(r) = client.song_detail(&Query::new().param("ids", &asked)).await {
+        if let Ok(r) = client.song_detail(&enji_kit::query().param("ids", &asked)).await {
             for song in convert::songs(&r.body["songs"], &r.body["privileges"]) {
                 found.insert(song.id, song);
             }
@@ -9484,6 +9526,28 @@ mod tests {
         state.web_ui_port = String::new();
         let restored_auto = super::state_from_settings(&super::settings_value(&state));
         assert_eq!(restored_auto.web_ui_port, "");
+    }
+
+    #[test]
+    fn real_ip_settings_default_and_roundtrip() {
+        let defaults = super::state_from_settings(&json!({}));
+        assert!(!defaults.real_ip_enabled);
+        assert!(defaults.real_ip.is_empty());
+
+        let mut state = defaults;
+        state.real_ip_enabled = true;
+        state.real_ip = "116.25.146.177".into();
+        let restored = super::state_from_settings(&super::settings_value(&state));
+        assert!(restored.real_ip_enabled);
+        assert_eq!(restored.real_ip, "116.25.146.177");
+
+        // Invalid persisted IP is ignored cleanly and falls back to empty (random CN IP).
+        let broken = super::state_from_settings(&json!({
+            "real_ip_enabled": true,
+            "real_ip": "not-an-ip",
+        }));
+        assert!(broken.real_ip_enabled);
+        assert!(broken.real_ip.is_empty());
     }
 }
 

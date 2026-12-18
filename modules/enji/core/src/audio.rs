@@ -87,7 +87,6 @@ mod desktop {
             FromSample, SampleFormat, SampleRate, SizedSample, Stream, SupportedStreamConfig,
         },
         dynamic_mixer::{self, DynamicMixer, DynamicMixerController},
-        Sink,
     };
     use std::{
         sync::{
@@ -167,10 +166,8 @@ mod desktop {
             }
         }
 
-        pub(super) fn sink(&self) -> Sink {
-            let (sink, queue) = Sink::new_idle();
-            self.controller.add(queue);
-            sink
+        pub(super) fn add_track(&self, track: super::TrackQueue) {
+            self.controller.add(track);
         }
 
         pub(super) fn is_broken(&self) -> bool {
@@ -458,9 +455,19 @@ impl Output {
         Ok(self.shared.as_ref().expect("opened above"))
     }
 
-    /// A sink for a song of `rate`.
-    fn sink(&mut self, _rate: u32) -> Result<Sink, String> {
-        Ok(self.share()?.sink())
+    /// Attaches a decoded track of `(channels, rate)` to this output after
+    /// `configure` populates the sink, so the mixer never sees an empty queue.
+    fn attach_track(
+        &mut self,
+        channels: u16,
+        rate: u32,
+        configure: impl FnOnce(&Sink, bool),
+    ) -> Result<Sink, String> {
+        let shared = self.share()?;
+        let (sink, queue) = Sink::new_idle();
+        configure(&sink, false);
+        shared.add_track(TrackQueue::new(queue, channels, rate));
+        Ok(sink)
     }
 
     fn moved(&mut self) -> bool {
@@ -650,9 +657,20 @@ impl Output {
         Ok(&self.shared.as_ref().expect("opened above").handle)
     }
 
-    /// A sink for a song of `rate`.
-    fn sink(&mut self, _rate: u32) -> Result<Sink, String> {
-        Sink::try_new(self.share()?).map_err(|e| e.to_string())
+    /// Attaches a decoded track of `(channels, rate)` to the default stream.
+    fn attach_track(
+        &mut self,
+        channels: u16,
+        rate: u32,
+        configure: impl FnOnce(&Sink, bool),
+    ) -> Result<Sink, String> {
+        let handle = self.share()?;
+        let (sink, queue) = Sink::new_idle();
+        configure(&sink, false);
+        handle
+            .play_raw(TrackQueue::new(queue, channels, rate))
+            .map_err(|e| e.to_string())?;
+        Ok(sink)
     }
 }
 
@@ -715,26 +733,42 @@ impl Output {
         Ok(self.shared.as_ref().expect("opened above"))
     }
 
-    /// A sink for a song of `rate`: on the DAC if it can take that rate.
-    fn sink(&mut self, rate: u32) -> Result<Sink, String> {
-        if let Some(sink) = self.exclusive_sink(rate) {
+    /// Attaches a decoded track: on the USB DAC if it can take `rate`,
+    /// otherwise on the shared `AudioTrack`.
+    fn attach_track(
+        &mut self,
+        channels: u16,
+        rate: u32,
+        configure: impl FnOnce(&Sink, bool),
+    ) -> Result<Sink, String> {
+        if self.ensure_exclusive(rate) {
+            let exclusive = self.exclusive.as_ref().expect("opened above");
+            let (sink, queue) = Sink::new_idle();
+            configure(&sink, exclusive.bit_perfect());
+            exclusive.add_track(TrackQueue::new(queue, channels, rate));
             return Ok(sink);
         }
-        Ok(self.share()?.sink())
+        let shared = self.share()?;
+        let (sink, queue) = Sink::new_idle();
+        configure(&sink, false);
+        shared.add_track(TrackQueue::new(queue, channels, rate));
+        Ok(sink)
     }
 
-    fn exclusive_sink(&mut self, rate: u32) -> Option<Sink> {
+    fn ensure_exclusive(&mut self, rate: u32) -> bool {
         if self.exclusive.as_ref().is_some_and(|open| open.lost() || open.rate() != rate) {
             self.exclusive = None;
         }
         if self.exclusive.is_none() {
             self.usb = if self.wanted { Plugged::find() } else { None };
-            let usb = self.usb.as_ref().filter(|usb| usb.takes(rate))?;
+            let Some(usb) = self.usb.as_ref().filter(|usb| usb.takes(rate)) else {
+                return false;
+            };
             // While the shared output plays, the DAC keeps mixing.
             self.shared = None;
             self.exclusive = Exclusive::open(usb, rate);
         }
-        Some(self.exclusive.as_ref()?.sink())
+        self.exclusive.is_some()
     }
 
     /// Whether what plays should move for this.
@@ -1787,19 +1821,73 @@ fn seek_sink(output: &Output, sink: &Sink, at: Duration) {
     let _ = sink.try_seek(at);
 }
 
-/// `stream` playing on `output` from its start. Choose the gain only after
-/// the sink opens: a requested USB route may really have fallen back.
-fn start_with_pause(
-    output: &mut Output,
-    stream: &Stream,
-    volume: f32,
-    gain_db: f32,
-    start_paused: bool,
-) -> Result<Sink, StartError> {
-    let source = Decoded::open(stream)
-        .map_err(|e| StartError::Decode(format!("无法解码这首歌：{e}")))?;
-    let sink = output.sink(source.rate).map_err(StartError::Output)?;
-    let gain_db = routed_gain(gain_db, output.bit_perfect());
+/// Wraps `rodio::queue::SourcesQueueOutput` for a single decoded track so
+/// `DynamicMixer` / `UniformSourceIterator` always sees the track's true
+/// channel count and sample rate from the very first pull, and
+/// `current_frame_len()` stays `None` (preventing `rodio` 0.20's 512-sample
+/// fallback from resetting the resampler every ~5.8 ms).
+pub(crate) struct TrackQueue {
+    queue: rodio::queue::SourcesQueueOutput<f32>,
+    channels: u16,
+    rate: u32,
+}
+
+impl TrackQueue {
+    pub(crate) fn new(
+        queue: rodio::queue::SourcesQueueOutput<f32>,
+        channels: u16,
+        rate: u32,
+    ) -> Self {
+        Self {
+            queue,
+            channels,
+            rate,
+        }
+    }
+}
+
+impl Iterator for TrackQueue {
+    type Item = f32;
+
+    #[inline]
+    fn next(&mut self) -> Option<f32> {
+        self.queue.next()
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.queue.size_hint()
+    }
+}
+
+impl Source for TrackQueue {
+    #[inline]
+    fn current_frame_len(&self) -> Option<usize> {
+        None
+    }
+
+    #[inline]
+    fn channels(&self) -> u16 {
+        self.channels
+    }
+
+    #[inline]
+    fn sample_rate(&self) -> u32 {
+        self.rate
+    }
+
+    #[inline]
+    fn total_duration(&self) -> Option<Duration> {
+        self.queue.total_duration()
+    }
+
+    #[inline]
+    fn try_seek(&mut self, pos: Duration) -> Result<(), rodio::source::SeekError> {
+        self.queue.try_seek(pos)
+    }
+}
+
+fn append_track(sink: &Sink, source: Decoded, volume: f32, gain_db: f32, start_paused: bool) {
     sink.set_volume(volume);
     if start_paused {
         sink.pause();
@@ -1811,7 +1899,29 @@ fn start_with_pause(
     } else {
         sink.append(source.amplify(10.0f32.powf(gain_db / 20.0)));
     }
-    Ok(sink)
+}
+
+/// `stream` playing on `output` from its start. Choose the gain only after
+/// the output route is known: a requested USB route may really have fallen back.
+/// Configure and append the source before registering the queue with the mixer
+/// so the mixer never observes an empty 1ch/48 kHz placeholder queue.
+fn start_with_pause(
+    output: &mut Output,
+    stream: &Stream,
+    volume: f32,
+    gain_db: f32,
+    start_paused: bool,
+) -> Result<Sink, StartError> {
+    let source = Decoded::open(stream)
+        .map_err(|e| StartError::Decode(format!("无法解码这首歌：{e}")))?;
+    let channels = source.channels;
+    let rate = source.rate;
+    output
+        .attach_track(channels, rate, |sink, bit_perfect| {
+            let effective_gain = routed_gain(gain_db, bit_perfect);
+            append_track(sink, source, volume, effective_gain, start_paused);
+        })
+        .map_err(StartError::Output)
 }
 
 /// Starts `stream` at `at` on what `output` gives now, preserving `paused`.
@@ -2251,6 +2361,99 @@ mod tests {
         let clicks = left.windows(3).filter(|w| (w[2] - 2.0 * w[1] + w[0]).abs() > 0.02).count();
         assert!(left.len() > 90_000, "{} frames", left.len());
         assert_eq!((swapped, clicks), (0, 0));
+    }
+
+    #[test]
+    fn sink_track_queue_through_dynamic_mixer_matches_continuous_resampling() {
+        use rodio::{dynamic_mixer, Sink};
+
+        let wav = tone();
+        let stream = Stream::new(Some(wav.len() as u64));
+        stream.push(&wav);
+        stream.finish();
+
+        // Reference: continuous UniformSourceIterator from 44.1 kHz stereo to 48 kHz stereo.
+        let reference: Vec<f32> = UniformSourceIterator::<_, f32>::new(
+            Decoded::open(&stream).expect("reference WAV decodes"),
+            2,
+            48_000,
+        )
+        .collect();
+
+        // Full playback chain: Decoded -> Sink -> TrackQueue -> DynamicMixer(2, 48_000).
+        let source = Decoded::open(&stream).expect("playback WAV decodes");
+        let (channels, rate) = (source.channels, source.rate);
+        let (controller, mut mixer_rx) = dynamic_mixer::mixer::<f32>(2, 48_000);
+        let (sink, queue) = Sink::new_idle();
+        super::append_track(&sink, source, 1.0, 0.0, false);
+        controller.add(super::TrackQueue::new(queue, channels, rate));
+
+        let mut actual = Vec::with_capacity(reference.len());
+        for _ in 0..reference.len() {
+            actual.push(mixer_rx.next().unwrap_or(0.0));
+        }
+
+        // Compare every active stereo frame prior to the final frame (on the
+        // very last frame, a live `Sink` transitions smoothly into trailing
+        // `Zero` silence rather than terminating abruptly).
+        let compared = reference.len() - 2;
+        let (max_idx, max_diff) = actual[..compared]
+            .iter()
+            .zip(&reference[..compared])
+            .enumerate()
+            .map(|(i, (a, b))| (i, (a - b).abs()))
+            .fold((0usize, 0.0f32), |(bi, bd), (i, d)| if d > bd { (i, d) } else { (bi, bd) });
+        assert!(
+            max_diff < 1e-6,
+            "Sink -> TrackQueue -> DynamicMixer diverged at idx={max_idx}/{compared} (actual={}, ref={}): max_diff={max_diff}",
+            actual[max_idx],
+            reference[max_idx],
+        );
+
+        let left: Vec<f32> = actual.chunks_exact(2).map(|frame| frame[0]).collect();
+        let swapped = actual
+            .chunks_exact(2)
+            .filter(|frame| (frame[1] - frame[0] / 2.0).abs() > 0.01)
+            .count();
+        let clicks = left
+            .windows(3)
+            .filter(|w| (w[2] - 2.0 * w[1] + w[0]).abs() > 0.02)
+            .count();
+        assert_eq!((swapped, clicks), (0, 0));
+
+        // Also verify start_paused -> play() keeps exact continuous resampling with no leading click.
+        let paused_source = Decoded::open(&stream).expect("paused WAV decodes");
+        let (p_ch, p_rate) = (paused_source.channels, paused_source.rate);
+        let (p_ctrl, mut p_mixer) = dynamic_mixer::mixer::<f32>(2, 48_000);
+        let (p_sink, p_queue) = Sink::new_idle();
+        super::append_track(&p_sink, paused_source, 1.0, 0.0, true);
+        p_ctrl.add(super::TrackQueue::new(p_queue, p_ch, p_rate));
+
+        // Pull some silence while paused, then unpause and pull the song.
+        for _ in 0..2_048 {
+            assert_eq!(p_mixer.next().unwrap_or(1.0), 0.0);
+        }
+        p_sink.play();
+        let resumed: Vec<f32> = (0..16_000).map(|_| p_mixer.next().unwrap_or(0.0)).collect();
+        // Skip the initial paused frames until `Sink`'s 5 ms periodic_access
+        // unpauses playback (plus 1 onset frame where 0.0 transitions to the
+        // rising 440 Hz slope), then verify zero channel swaps and zero clicks.
+        let onset = resumed
+            .chunks_exact(2)
+            .position(|frame| frame[0].abs() > 1e-4)
+            .expect("resumed sink produces audio");
+        let active_frames: Vec<&[f32]> = resumed.chunks_exact(2).skip(onset + 1).collect();
+        assert!(active_frames.len() > 4_000, "only {} active frames", active_frames.len());
+        let r_left: Vec<f32> = active_frames.iter().map(|frame| frame[0]).collect();
+        let r_swapped = active_frames
+            .iter()
+            .filter(|frame| (frame[1] - frame[0] / 2.0).abs() > 0.01)
+            .count();
+        let r_clicks = r_left
+            .windows(3)
+            .filter(|w| (w[2] - 2.0 * w[1] + w[0]).abs() > 0.02)
+            .count();
+        assert_eq!((r_swapped, r_clicks), (0, 0));
     }
 
     #[test]

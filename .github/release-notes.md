@@ -1,15 +1,15 @@
 ## 本次更新
 
-- 升级底层框架至 Bern 0.7.0，同步升级 Rust 工具链至 1.100。
-- 优化高刷新率屏幕下的交互流畅度、页面切换响应与内存占用：减少冗余状态同步与列表重建，排行榜与热搜改为按需加载，显著降低 Windows 端运行与空闲时的内存占用。
-- 修复暂停状态下拖动播放进度条时，播放时间与歌词高亮不立即同步更新的问题。
-- Windows `.msi` 安装包新增原生安装目录向导，并自动记住自定义安装路径供后续覆盖升级直接复用。
-- 修复 Windows 端 Mini 窗口拖动卡死与松手粘滞跟随、切页转场动画丢失、窗口首次启动时标题栏图标误入失活半透明态以及覆盖页顶栏与顶部控制键错位等问题。
+- 升级底层框架至 **Bern 0.7.1**，全面带入 macOS、Windows、Linux（GTK 4 / Qt 6 / GPUI）、iOS、Android 与 Web 六端的低延迟与低内存优化，进一步压低冷启动内存并延迟初始化音频与网络资源。
+- 修复在 48 kHz 输出设备（如 USB DAC、macOS/Windows/移动端常见音频设备）播放 44.1 kHz 歌曲时出现周期性毛刺感与轻微爆音的问题：全端音频链路新增 `TrackQueue` 保持重采样连续，并调整队列初始化顺序，补充完整 `Sink -> TrackQueue -> DynamicMixer` 回归测试（#62）。
+- 新增「海外 IP 播放（`realIP`）」开关及可选自定义国内 IP 设置，支持自动随机国内 IP 或指定 IP，覆盖所有网易云音乐接口请求（#61）。
+- 接入插件镜像加速客户端，并补齐插件包下载与安装的 SHA-256 完整性校验。
+- 修复设置默认歌单后切换到「我的」标签页会短暂闪现原界面的问题，并在关于页新增外部 AI 提示词一键复制按钮。
 
 ## What's new
 
-- Upgraded the underlying framework to Bern 0.7.0 and aligned the Rust toolchain to 1.100.
-- Improved high-refresh-rate smoothness, page-switch latency, and memory footprint: reduced redundant state sync and list rebuilds, switched Charts and hot search to on-demand loading, and significantly lowered active and idle memory usage on Windows.
-- Fixed dragging the seek bar while paused not immediately updating the displayed playback position and highlighted lyrics.
-- Added a native Windows `.msi` install directory wizard that automatically remembers custom install paths across subsequent in-place upgrades.
-- Fixed Windows Mini window drag freezes and sticky follow-through, missing page-switch transitions, inactive titlebar icon opacity on initial launch, and overlay page header misalignment with window caption controls.
+- Upgraded the underlying framework to **Bern 0.7.1**, bringing six-backend low-latency and low-memory optimizations across macOS, Windows, Linux (GTK 4 / Qt 6 / GPUI), iOS, Android, and Web, along with lazy cold-start audio and resource initialization.
+- Fixed periodic resampling crackles and subtle clicks when playing 44.1 kHz tracks on 48 kHz output devices across all platforms by introducing `TrackQueue` for continuous resampling, populating the sink before attaching it to the mixer, and adding a full `Sink -> TrackQueue -> DynamicMixer` regression test (#62).
+- Added an **Overseas IP Playback (`realIP`)** toggle with optional custom China IP support (automatically using a random Chinese IP when left blank) across all NetEase Cloud Music requests (#61).
+- Integrated the plugin marketplace mirror acceleration client with SHA-256 integrity verification for downloaded plugin packages.
+- Fixed a brief flash of the default Library view when switching to "My" with a default playlist configured, and added a one-click external AI prompt copy button on the About page.

@@ -4,7 +4,7 @@
 
 use crate::{convert, store};
 use enji_protocol::enji::SavedAccount;
-use ncm_api_rs::{ApiClient, CryptoType, RequestOption};
+use ncm_api_rs::{ApiClient, CryptoType};
 use serde_json::{json, Value};
 use std::{fs, path::PathBuf};
 
@@ -446,10 +446,7 @@ pub(super) async fn upload_image_direct(
                 "return_body": "{\"code\":200,\"size\":\"$(ObjectSize)\"}",
                 "type": "image",
             }),
-            RequestOption {
-                crypto: CryptoType::Weapi,
-                ..RequestOption::default()
-            },
+            enji_kit::request_option(CryptoType::Weapi),
         )
         .await
         .map_err(|e| format!("申请图片上传凭证失败：{e}"))?;

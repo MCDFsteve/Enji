@@ -197,10 +197,7 @@ mod android {
         objects::{GlobalRef, JObject, JShortArray, JString, JValue},
         JNIEnv, JavaVM,
     };
-    use rodio::{
-        dynamic_mixer::{mixer, DynamicMixer, DynamicMixerController},
-        Sink,
-    };
+    use rodio::dynamic_mixer::{mixer, DynamicMixer, DynamicMixerController};
     use std::{
         sync::{mpsc, Arc, Condvar, Mutex},
         thread::JoinHandle,
@@ -605,15 +602,13 @@ mod android {
             }
         }
 
-        /// A sink playing through the shared `AudioTrack`.
-        pub fn sink(&self) -> Sink {
-            let (sink, queue) = Sink::new_idle();
-            self.controller.add(queue);
+        /// Registers a populated track queue with the shared `AudioTrack` mixer.
+        pub(crate) fn add_track(&self, track: crate::audio::TrackQueue) {
+            self.controller.add(track);
             let (lock, condvar) = &*self.control;
             let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
             state.flush = true;
             condvar.notify_all();
-            sink
         }
 
         /// Resumes `AudioTrack` playback and opens the system audio effect session.

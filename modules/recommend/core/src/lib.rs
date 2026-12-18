@@ -6,7 +6,6 @@
 use bern::CommandError;
 use enji_kit::{convert, list};
 use enji_protocol::enji::{self, Login, Playlist, Song, Source};
-use ncm_api_rs::Query;
 use recommend_protocol::recommend::{self, DayPart, State};
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
@@ -75,8 +74,8 @@ impl RecommendEngine {
         let (load, inbox, waker, signed_in) = (self.load, self.inbox.clone(), bern::wake::waker(), self.signed_in);
         enji_kit::runtime().spawn(async move {
             let client = enji_kit::client();
-            let picks = client.personalized(&Query::new().param("limit", "18")).await;
-            let daily = if signed_in { client.recommend_songs(&Query::new()).await.ok() } else { None };
+            let picks = client.personalized(&enji_kit::query().param("limit", "18")).await;
+            let daily = if signed_in { client.recommend_songs(&enji_kit::query()).await.ok() } else { None };
             let mut arrived = vec![match picks {
                 Ok(r) => Loaded::Picks(list(&r.body["result"], convert::playlist)),
                 Err(_) => Loaded::Failed,

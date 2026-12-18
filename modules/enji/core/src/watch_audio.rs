@@ -153,10 +153,18 @@ impl Output {
         })
     }
 
-    /// A sink playing through this output.
-    pub fn sink(&mut self, _rate: u32) -> Result<Sink, String> {
+    /// Attaches a decoded track of `(channels, rate)` to this output after
+    /// `configure` populates the sink, so the mixer never sees an empty queue.
+    pub(crate) fn attach_track(
+        &mut self,
+        channels: u16,
+        rate: u32,
+        configure: impl FnOnce(&Sink, bool),
+    ) -> Result<Sink, String> {
         let (sink, queue) = Sink::new_idle();
-        self.controller.add(queue);
+        configure(&sink, false);
+        self.controller
+            .add(crate::audio::TrackQueue::new(queue, channels, rate));
         Ok(sink)
     }
 }

@@ -97,10 +97,7 @@ mod android {
         objects::{GlobalRef, JObject, JObjectArray, JValue},
         JNIEnv, JavaVM,
     };
-    use rodio::{
-        dynamic_mixer::{mixer, DynamicMixer, DynamicMixerController},
-        Sink,
-    };
+    use rodio::dynamic_mixer::{mixer, DynamicMixer, DynamicMixerController};
     use std::{
         ffi::c_void,
         ptr,
@@ -406,11 +403,9 @@ mod android {
             self.format.rate
         }
 
-        /// A sink playing through the stream.
-        pub fn sink(&self) -> Sink {
-            let (sink, queue) = Sink::new_idle();
-            self.controller.add(queue);
-            sink
+        /// Registers a populated track queue with the exclusive USB mixer.
+        pub(crate) fn add_track(&self, track: crate::audio::TrackQueue) {
+            self.controller.add(track);
         }
 
         /// Whether the stream died, as it does with its DAC.

@@ -81,6 +81,8 @@ pub struct MainDraft {
     pub together_link: String,
     /// Port edited for the embedded WebUI.
     pub web_ui_port: String,
+    /// Optional custom Chinese IP edited for overseas playback (`realIP`).
+    pub real_ip: String,
     /// Editing the signed-in account's profile.
     pub edit_nickname: String,
     pub edit_signature: String,
@@ -5700,7 +5702,8 @@ pub fn optional_settings(app: enji::Client) -> impl View {
 #[component]
 pub fn playback_settings(app: enji::Client, #[session] draft: MainDraft) -> impl View {
     ui! {
-        ScrollView(restore_key: "settings:playback") {
+        Stack {
+            ScrollView(restore_key: "settings:playback") {
             Column(gap: 20, padding_x: if window.compact { 16 } else { 32 }, padding_y: if window.compact { 12 } else { 24 }) {
                 Text(content: tr! { "zh-Hans" => "播放与音频", "en" => "Playback & Audio" }, style: large_title)
                 Stack(variant: card) {
@@ -5830,6 +5833,33 @@ pub fn playback_settings(app: enji::Client, #[session] draft: MainDraft) -> impl
                                 Spacer
                                 Switch(id: fm_on_start, label: tr! { "zh-Hans" => "启动时打开私人漫游", "en" => "Start with Roaming" }, label_hidden: true, checked: app.fm_on_start, style: switch) => app.set_fm_on_start(app.fm_on_start)
                             }
+                            Column(padding_x: 16) { Divider }
+                            Row(gap: 12, padding_x: 16, padding_y: 10, align: center) {
+                                Column(width: 22, align: center) {
+                                    Stack(variant: quiet) {
+                                        Label(title: tr! { "zh-Hans" => "海外 IP 播放", "en" => "Overseas IP Playback" }, icon: "globe", display: icon, font_size: 15)
+                                    }
+                                }
+                                Text(content: tr! { "zh-Hans" => "海外 IP 播放", "en" => "Overseas IP Playback" })
+                                Spacer
+                                Switch(id: real_ip_enabled, label: tr! { "zh-Hans" => "海外 IP 播放", "en" => "Overseas IP Playback" }, label_hidden: true, checked: app.real_ip_enabled, style: switch) => app.set_real_ip_enabled(app.real_ip_enabled)
+                            }
+                            if app.real_ip_enabled {
+                                Column(padding_x: 16) { Divider }
+                                Row(gap: 12, padding_x: 16, padding_y: 10, align: center) {
+                                    Column(width: 22, align: center) {
+                                        Stack(variant: quiet) {
+                                            Label(title: tr! { "zh-Hans" => "国内 IP", "en" => "China IP" }, icon: "network", display: icon, font_size: 15)
+                                        }
+                                    }
+                                    Text(content: tr! { "zh-Hans" => "国内 IP", "en" => "China IP" })
+                                    Spacer
+                                    Column(width: 160) {
+                                        TextInput(id: real_ip, label: tr! { "zh-Hans" => "国内 IP", "en" => "China IP" }, label_hidden: true, value: draft.real_ip, prompt: tr! { "zh-Hans" => "留空自动随机", "en" => "Blank for random" }) => app.set_real_ip(draft.real_ip)
+                                    }
+                                    Button(id: apply_real_ip, label: tr! { "zh-Hans" => "应用", "en" => "Apply" }, shape: capsule) => app.set_real_ip(draft.real_ip)
+                                }
+                            }
                         }
                     }
                 }
@@ -5848,6 +5878,8 @@ pub fn playback_settings(app: enji::Client, #[session] draft: MainDraft) -> impl
                     }
                 }
             }
+            }
+            Watch(value: app.real_ip) => draft.real_ip.set(app.real_ip)
         }
     }
 }
@@ -6338,6 +6370,7 @@ pub fn watch_settings_list(app: enji::Client) -> impl View {
             Switch(id: play_counts, label: tr! { "zh-Hans" => "播放次数", "en" => "Play Counts" }, checked: app.show_plays, style: switch) => app.set_show_plays(app.show_plays)
             if app.netease {
                 Switch(id: report_listening, label: tr! { "zh-Hans" => "同步听歌记录", "en" => "Sync Listening" }, checked: app.report_listening, style: switch) => app.set_report_listening(app.report_listening)
+                Switch(id: real_ip_enabled, label: tr! { "zh-Hans" => "海外 IP 播放", "en" => "Overseas IP Playback" }, checked: app.real_ip_enabled, style: switch) => app.set_real_ip_enabled(app.real_ip_enabled)
             }
             Button(id: open_plugins, label: tr! { "zh-Hans" => "插件", "en" => "Plugins" }, icon: "puzzlepiece.extension", width: fill) => app.open_plugins()
             Picker(id: appearance, label: tr! { "zh-Hans" => "外观", "en" => "Appearance" }, selected: app.appearance, style: menu) => app.set_appearance(app.appearance)
