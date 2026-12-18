@@ -5338,6 +5338,23 @@ pub fn settings_identity(app: enji::Client) -> impl View {
                     }
                 } => app.open_github_repo()
             }
+            if app.external_ai_available && !window.watch {
+                Column(padding_x: 16) { Divider }
+                Button(id: copy_external_ai_prompt, label: tr! { "zh-Hans" => "对接外部 AI", "en" => "External AI" }, variant: row, width: fill) {
+                    Row(gap: 12, padding_x: 16, padding_y: 12, align: center) {
+                        Column(width: 22, align: center) {
+                            Stack(variant: quiet) {
+                                Label(title: tr! { "zh-Hans" => "对接外部 AI", "en" => "External AI" }, icon: "sparkles", display: icon, font_size: 15)
+                            }
+                        }
+                        Text(content: tr! { "zh-Hans" => "对接外部 AI", "en" => "External AI" })
+                        Spacer
+                        Stack(variant: quiet) {
+                            Label(title: tr! { "zh-Hans" => "复制", "en" => "Copy" }, icon: "square.on.square", display: icon, font_size: 13)
+                        }
+                    }
+                } => app.copy_external_ai_prompt()
+            }
         }
     }
 }

@@ -376,6 +376,7 @@ fn sync_fields(src: &State, dst: &mut State, check_vecs: bool, dirty: &mut Vec<u
         bern_credit,
         bern_link_supported,
         github_link_supported,
+        external_ai_available,
         update_checking,
         update_modal_open,
         update_version,
@@ -663,6 +664,12 @@ fn sync_fields(src: &State, dst: &mut State, check_vecs: bool, dirty: &mut Vec<u
     sync_copy(bern_credit, src.bern_credit, F::BERN_CREDIT, dirty);
     sync_copy(bern_link_supported, src.bern_link_supported, F::BERN_LINK_SUPPORTED, dirty);
     sync_copy(github_link_supported, src.github_link_supported, F::GITHUB_LINK_SUPPORTED, dirty);
+    sync_copy(
+        external_ai_available,
+        src.external_ai_available,
+        F::EXTERNAL_AI_AVAILABLE,
+        dirty,
+    );
     sync_copy(update_checking, src.update_checking, F::UPDATE_CHECKING, dirty);
     sync_copy(update_modal_open, src.update_modal_open, F::UPDATE_MODAL_OPEN, dirty);
     sync_eq(update_version, &src.update_version, F::UPDATE_VERSION, dirty);

@@ -167,6 +167,7 @@ pub enum Job {
     DismissUpdateModal,
     OpenUpdateRelease,
     OpenGithubRepo,
+    CopyExternalAiPrompt,
     SetSpeakerLyrics(bool),
     Download(Source, usize),
     DownloadCurrent,
@@ -592,6 +593,7 @@ fn state_from_settings(saved: &Value) -> State {
         bern_credit: saved["bern_credit"].as_bool().unwrap_or(true),
         bern_link_supported: false,
         github_link_supported: false,
+        external_ai_available: bern::external_ai::available(),
         update_checking: false,
         update_modal_open: false,
         update_version: String::new(),
@@ -1670,6 +1672,7 @@ pub async fn run(
     let shared = Shared { state, waker, changed };
     let opens_links = bern::platform::can_open_https(BERN_HOMEPAGE);
     let github_links = bern::platform::can_open_https(update::GITHUB_REPO_URL);
+    let external_ai_available = bern::external_ai::available();
     let web_ui_available = bern::web_ui::available();
     let saved_custom_fonts = shared.read(|s| s.custom_fonts.clone());
     let init_fonts = fonts::initialize(&saved_custom_fonts);
@@ -1677,6 +1680,7 @@ pub async fn run(
     shared.update(|s| {
         s.bern_link_supported = opens_links;
         s.github_link_supported = github_links;
+        s.external_ai_available = external_ai_available;
         s.desktop_style_supported = bern::overlay::supported();
         s.desktop_lyrics_supported = bern::overlay::supported();
         s.web_ui_available = web_ui_available;
@@ -2835,6 +2839,31 @@ impl Worker {
                     let supported = bern::platform::can_open_https(update::GITHUB_REPO_URL);
                     self.shared.update(|s| s.github_link_supported = supported);
                     self.shared.fail(error.message);
+                }
+            }
+            Job::CopyExternalAiPrompt => {
+                let is_english = bern::platform::ui_language()
+                    .trim()
+                    .to_ascii_lowercase()
+                    .starts_with("en");
+                match bern::external_ai::copy_prompt() {
+                    Ok(_) => self.shared.tell(if is_english {
+                        "External AI prompt copied"
+                    } else {
+                        "已复制外部 AI 提示词"
+                    }),
+                    Err(error) => {
+                        if error.code == "skill_unavailable" {
+                            self.shared.update_scalars(|s| s.external_ai_available = false);
+                            self.shared.fail(if is_english {
+                                "External AI skill file is not available in this build"
+                            } else {
+                                "当前构建未包含外部 AI 技能文件"
+                            });
+                        } else {
+                            self.shared.fail(error.message);
+                        }
+                    }
                 }
             }
             Job::SetWebUiEnabled(enabled) => {

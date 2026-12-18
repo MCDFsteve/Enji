@@ -697,6 +697,9 @@ impl enji::Commands for EnjiEngine {
     fn open_github_repo(&mut self) -> Result<(), CommandError> {
         self.submit(Job::OpenGithubRepo)
     }
+    fn copy_external_ai_prompt(&mut self) -> Result<(), CommandError> {
+        self.submit(Job::CopyExternalAiPrompt)
+    }
     fn set_speaker_lyrics(&mut self, shown: bool) -> Result<(), CommandError> {
         self.submit(Job::SetSpeakerLyrics(shown))
     }

@@ -1099,6 +1099,8 @@ pub mod enji {
         pub bern_link_supported: bool,
         /// Whether this platform can open GitHub links in an external browser.
         pub github_link_supported: bool,
+        /// Whether this build exposes a local `SKILL.md` for external AI assistants.
+        pub external_ai_available: bool,
         /// Checking GitHub releases for a newer version of Enji.
         pub update_checking: bool,
         /// A newer version was found and its modal is open.
@@ -1429,6 +1431,8 @@ pub mod enji {
         fn dismiss_update_modal(&mut self) -> Result<(), CommandError>;
         fn open_update_release(&mut self) -> Result<(), CommandError>;
         fn open_github_repo(&mut self) -> Result<(), CommandError>;
+        /// Copy a localized prompt pointing external AI assistants to this build's `SKILL.md`.
+        fn copy_external_ai_prompt(&mut self) -> Result<(), CommandError>;
         fn set_speaker_lyrics(&mut self, shown: bool) -> Result<(), CommandError>;
         fn set_appearance(&mut self, appearance: Appearance) -> Result<(), CommandError>;
         fn set_web_ui_enabled(&mut self, enabled: bool) -> Result<(), CommandError>;
