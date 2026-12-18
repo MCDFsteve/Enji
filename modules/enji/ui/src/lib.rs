@@ -281,6 +281,7 @@ pub fn library_page(app: enji::Client) -> impl View {
     ui! {
         ScrollView(restore_key: "library") {
             Column(gap: 20, padding: if window.compact { 18 } else { 32 }) {
+                Watch(value: true) => app.ensure_playlists()
                 Row(gap: 12, align: center) {
                     Text(content: tr! { "zh-Hans" => "我的歌单", "en" => "My Playlists" }, style: large_title)
                     Spacer
@@ -352,6 +353,8 @@ pub fn mine_page(app: enji::Client, #[session] draft: MainDraft) -> impl View {
                 } else {
                     ScrollView(restore_key: "mine") {
                         Column(gap: 22, padding: 18) {
+                            Watch(value: true) => app.ensure_local(false)
+                            Watch(value: true) => app.ensure_playlists()
                             Text(content: tr! { "zh-Hans" => "我的", "en" => "Mine" }, style: large_title)
                             if app.netease && app.login == Login::In {
                                 Stack(variant: card) {
@@ -457,6 +460,8 @@ pub fn watch_mine_page(app: enji::Client, #[session] draft: MainDraft) -> impl V
     ui! {
         ScrollView(restore_key: "watch_mine") {
             Column(gap: 6, variant: watch_page) {
+                Watch(value: true) => app.ensure_local(false)
+                Watch(value: true) => app.ensure_playlists()
                 Row(align: center) {
                     Spacer
                     Text(content: tr! { "zh-Hans" => "我的", "en" => "Mine" }, style: headline, bold: true)
@@ -694,6 +699,7 @@ pub fn local_page(app: enji::Client, #[session] draft: MainDraft) -> impl View {
         } else {
             ScrollView(restore_key: "local") {
                 Column(gap: 0, padding_x: if window.compact { 8 } else { 24 }, padding_y: if window.compact { 4 } else { 20 }) {
+                    Watch(value: true) => app.ensure_local(true)
                     shelf_room()
                     Row(gap: 12, padding_x: 8, padding_y: 12, align: center) {
                         Column(gap: 6, align: leading) {
@@ -785,6 +791,7 @@ pub fn watch_local_page(app: enji::Client) -> impl View {
     ui! {
         ScrollView(restore_key: "watch_local") {
             Column(gap: 6, variant: watch_page) {
+                Watch(value: true) => app.ensure_local(true)
                 Row(gap: 6, padding_x: 2, align: center) {
                     shelf_room()
                     Text(content: tr! { "zh-Hans" => "本地音乐", "en" => "Local Music" }, style: headline, bold: true, lines: 1)
@@ -822,6 +829,7 @@ pub fn history_page(app: enji::Client) -> impl View {
         } else {
             ScrollView(restore_key: "history") {
                 Column(gap: 0, padding_x: if window.compact { 8 } else { 24 }, padding_y: if window.compact { 4 } else { 20 }) {
+                    Watch(value: true) => app.ensure_history()
                     shelf_room()
                     Row(gap: 12, padding_x: 8, padding_y: 12, align: center) {
                         Text(content: tr! { "zh-Hans" => "播放记录", "en" => "History" }, style: large_title)
@@ -864,6 +872,7 @@ pub fn watch_history_page(app: enji::Client) -> impl View {
     ui! {
         ScrollView(restore_key: "watch_history") {
             Column(gap: 6, variant: watch_page) {
+                Watch(value: true) => app.ensure_history()
                 Row(gap: 6, padding_x: 2, align: center) {
                     shelf_room()
                     Text(content: tr! { "zh-Hans" => "播放记录", "en" => "History" }, style: headline, bold: true, lines: 1)
@@ -2948,6 +2957,7 @@ pub fn side_now_playing(
                         phone_controls(app: app, song: song)
                     }
                 }
+                Watch(value: true) => app.ensure_lyrics()
                 Watch(value: app.scroll_tick) => draft.line.set(app.scroll_to)
                 Watch(value: app.current_id) => draft.browsing.set(false)
             }
@@ -3168,6 +3178,7 @@ pub fn phone_now_playing(
                     }
                     phone_controls(app: app, song: song)
                 }
+                Watch(value: true) => app.ensure_lyrics()
                 Watch(value: app.scroll_tick) => draft.line.set(app.scroll_to)
                 Watch(value: app.current_id) => draft.browsing.set(false)
             }
@@ -3310,6 +3321,7 @@ pub fn now_playing(
                     }
                     Spacer
                 }
+                Watch(value: true) => app.ensure_lyrics()
                 Watch(value: app.scroll_tick) => draft.line.set(app.scroll_to)
                 Watch(value: app.current_id) => draft.browsing.set(false)
                 Shortcut(key: "escape") => draft.now.set(false)
@@ -4001,6 +4013,7 @@ pub fn tv_now_playing(
     ui! {
         if let Some(song) = app.current {
             Row(gap: if window.short { 48 } else { 112 }, padding_x: if window.short { 32 } else { 120 }, padding_y: 12, align: center) {
+                Watch(value: true) => app.ensure_lyrics()
                 Column(gap: if window.short { 8 } else { 18 }, width: if window.short { 330 } else { 620 }, align: leading) {
                     tv_now_cover(app: app, song: song)
                     Row(gap: 8, align: center) {
@@ -4102,6 +4115,7 @@ pub fn watch_now_playing(
                         }
                     }
                 }
+                Watch(value: true) => app.ensure_lyrics()
                 Watch(value: app.scroll_tick) => draft.line.set(app.scroll_to)
                 Watch(value: app.current_id) => draft.browsing.set(false)
             } else {
@@ -5843,6 +5857,7 @@ pub fn local_music_settings(app: enji::Client, #[session] draft: MainDraft) -> i
     ui! {
         ScrollView(restore_key: "settings:local_music") {
             Column(gap: 20, padding_x: if window.compact { 16 } else { 32 }, padding_y: if window.compact { 12 } else { 24 }) {
+                Watch(value: true) => app.ensure_local(true)
                 Text(content: tr! { "zh-Hans" => "本地音乐", "en" => "Local Music" }, style: large_title)
                 if app.phone_folder == "" && !window.tv && !window.watch {
                     Flow(gap: 10) {
@@ -6092,6 +6107,7 @@ pub fn fonts_settings(app: enji::Client, #[session] draft: MainDraft) -> impl Vi
     ui! {
         ScrollView(restore_key: "settings:fonts") {
             Column(gap: 20, padding_x: if window.compact { 16 } else { 32 }, padding_y: if window.compact { 12 } else { 24 }) {
+                Watch(value: true) => app.ensure_fonts()
                 Text(content: tr! { "zh-Hans" => "字体", "en" => "Fonts" }, style: large_title)
                 Stack(variant: card) {
                     Column(gap: 0) {

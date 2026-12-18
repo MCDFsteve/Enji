@@ -72,6 +72,7 @@ pub fn home_page(app: enji::Client, recommend: recommend::Client) -> impl View {
         } else {
             ScrollView(restore_key: "recommend") {
                 Column(gap: 20, padding: if window.compact { 18 } else { 32 }) {
+                    Watch(value: true) => app.ensure_online()
                     greeting(app: app, recommend: recommend)
                     if app.login == Login::In {
                         Row {
@@ -107,6 +108,7 @@ pub fn watch_home_page(app: enji::Client, recommend: recommend::Client) -> impl 
     ui! {
         ScrollView(restore_key: "watch_recommend") {
             Column(gap: 8, variant: watch_page) {
+                Watch(value: true) => app.ensure_online()
                 Row(align: center) {
                     Spacer
                     watch_greeting(app: app, recommend: recommend)

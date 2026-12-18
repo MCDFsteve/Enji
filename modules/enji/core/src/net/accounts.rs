@@ -122,19 +122,23 @@ impl AccountVault {
         avatar: String,
         cookie: String,
         activate: bool,
-    ) {
+    ) -> bool {
         if uid <= 0 {
-            return;
+            return false;
         }
+        let mut changed = false;
         if let Some(existing) = self.accounts.iter_mut().find(|a| a.uid == uid) {
-            if !nickname.is_empty() {
+            if !nickname.is_empty() && existing.nickname != nickname {
                 existing.nickname = nickname;
+                changed = true;
             }
-            if !avatar.is_empty() {
+            if !avatar.is_empty() && existing.avatar != avatar {
                 existing.avatar = avatar;
+                changed = true;
             }
-            if !cookie.is_empty() {
+            if !cookie.is_empty() && existing.cookie != cookie {
                 existing.cookie = cookie;
+                changed = true;
             }
         } else if !cookie.is_empty() {
             self.accounts.push(StoredAccount {
@@ -143,12 +147,15 @@ impl AccountVault {
                 avatar,
                 cookie,
             });
+            changed = true;
         } else {
-            return;
+            return false;
         }
-        if activate || self.active_uid == 0 {
+        if (activate || self.active_uid == 0) && self.active_uid != uid {
             self.active_uid = uid;
+            changed = true;
         }
+        changed
     }
 
     pub(super) fn update_profile_meta(

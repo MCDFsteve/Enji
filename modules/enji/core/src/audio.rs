@@ -433,16 +433,14 @@ impl Output {
             let _ = wake_cb.send(Command::RouteChanged);
         });
         let seen_generation = bern::audio_output::generation();
-        let shared = desktop::Shared::open(wake.clone(), false).ok();
-        let missing = shared.is_none();
         Self {
-            shared,
+            shared: None,
             wake,
             events,
             _subscription: subscription,
             seen_generation,
             pending_generation: None,
-            missing,
+            missing: false,
             recover_next: false,
         }
     }
@@ -1483,18 +1481,50 @@ pub struct Status {
     pub usb_format: String,
 }
 
+struct AudioInner {
+    commands: Option<mpsc::Sender<Command>>,
+    volume: f32,
+    exclusive: bool,
+}
+
 pub struct Audio {
-    commands: mpsc::Sender<Command>,
+    inner: Mutex<AudioInner>,
     status: Arc<Mutex<Status>>,
 }
 
 impl Audio {
+    /// Prepare audio playback state without opening an OS output stream or
+    /// spawning audio/route-watcher threads on cold start. The audio thread
+    /// and platform output stream are created lazily on first `play()` (or
+    /// immediately on Android when USB DAC exclusive mode is already enabled
+    /// so the settings UI can report DAC attachment status).
     pub fn start(volume: f32, exclusive: bool) -> Self {
+        let audio = Self {
+            inner: Mutex::new(AudioInner {
+                commands: None,
+                volume,
+                exclusive,
+            }),
+            status: Arc::new(Mutex::new(Status::default())),
+        };
+        #[cfg(target_os = "android")]
+        if exclusive {
+            let mut inner = audio.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = audio.ensure_started(&mut inner);
+        }
+        audio
+    }
+
+    fn ensure_started(&self, inner: &mut AudioInner) -> mpsc::Sender<Command> {
+        if let Some(existing) = &inner.commands {
+            return existing.clone();
+        }
         let (commands, receive) = mpsc::channel();
-        let status = Arc::new(Mutex::new(Status::default()));
-        let shared = status.clone();
+        let shared = self.status.clone();
         #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         let wake = commands.clone();
+        let volume = inner.volume;
+        let exclusive = inner.exclusive;
         let _ = std::thread::Builder::new()
             .name("enji-audio".into())
             .spawn(move || {
@@ -1507,40 +1537,79 @@ impl Audio {
                     exclusive,
                 )
             });
-        Self { commands, status }
+        inner.commands = Some(commands.clone());
+        commands
+    }
+
+    fn current_sender(&self) -> Option<mpsc::Sender<Command>> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).commands.clone()
     }
 
     /// Make one normalization decision for this play. Seeks and route changes
     /// keep it; a bit-perfect route bypasses it only while that route is used.
     pub fn play(&self, token: u64, stream: Stream, gain_db: f32) {
-        let _ = self.commands.send(Command::Play(token, stream, gain_db));
+        let sender = {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            self.ensure_started(&mut inner)
+        };
+        let _ = sender.send(Command::Play(token, stream, gain_db));
     }
     pub fn pause(&self) {
-        let _ = self.commands.send(Command::Pause);
+        if let Some(sender) = self.current_sender() {
+            let _ = sender.send(Command::Pause);
+        }
     }
     pub fn resume(&self) {
-        let _ = self.commands.send(Command::Resume);
+        if let Some(sender) = self.current_sender() {
+            let _ = sender.send(Command::Resume);
+        }
     }
     pub fn seek(&self, seconds: f64) {
-        let _ = self.commands.send(Command::Seek(seconds));
+        if let Some(sender) = self.current_sender() {
+            let _ = sender.send(Command::Seek(seconds));
+        }
     }
     pub fn volume(&self, volume: f32) {
-        let _ = self.commands.send(Command::Volume(volume));
+        let sender = {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            inner.volume = volume;
+            inner.commands.clone()
+        };
+        if let Some(sender) = sender {
+            let _ = sender.send(Command::Volume(volume));
+        }
     }
     pub fn stop(&self) {
-        let _ = self.commands.send(Command::Stop);
+        if let Some(sender) = self.current_sender() {
+            let _ = sender.send(Command::Stop);
+        }
     }
     /// Stop playback and wait until the audio thread has dropped the active
     /// decoder and closed any local file handle (required on Windows before deleting).
     pub fn stop_sync(&self) {
+        let Some(sender) = self.current_sender() else {
+            return;
+        };
         let (tx, rx) = mpsc::channel();
-        if self.commands.send(Command::StopSync(tx)).is_ok() {
+        if sender.send(Command::StopSync(tx)).is_ok() {
             let _ = rx.recv_timeout(Duration::from_secs(2));
         }
     }
     /// Whether a USB DAC is to be used alone, the song playing moving at once.
     pub fn exclusive(&self, on: bool) {
-        let _ = self.commands.send(Command::Exclusive(on));
+        let sender = {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            inner.exclusive = on;
+            #[cfg(target_os = "android")]
+            if on && inner.commands.is_none() {
+                let _ = self.ensure_started(&mut inner);
+                return;
+            }
+            inner.commands.clone()
+        };
+        if let Some(sender) = sender {
+            let _ = sender.send(Command::Exclusive(on));
+        }
     }
 
     /// Seconds into the song, as often as words change.
@@ -1566,7 +1635,17 @@ impl Audio {
     pub(crate) fn stub() -> (Self, AudioProbe) {
         let (commands, receive) = mpsc::channel();
         let status = Arc::new(Mutex::new(Status::default()));
-        (Self { commands, status: status.clone() }, AudioProbe { receive, status })
+        (
+            Self {
+                inner: Mutex::new(AudioInner {
+                    commands: Some(commands),
+                    volume: 1.0,
+                    exclusive: false,
+                }),
+                status: status.clone(),
+            },
+            AudioProbe { receive, status },
+        )
     }
 }
 
@@ -2298,5 +2377,26 @@ mod tests {
         drop(reader);
         drop(stream);
         assert!(!temp_path.exists());
+    }
+
+    #[test]
+    fn lazy_audio_defers_thread_until_play_and_preserves_settings() {
+        let audio = super::Audio::start(0.6, false);
+        assert!(audio.inner.lock().unwrap().commands.is_none());
+
+        audio.volume(0.35);
+        audio.exclusive(false);
+        audio.pause();
+        audio.resume();
+        audio.seek(12.5);
+        audio.stop();
+        audio.stop_sync();
+
+        let inner = audio.inner.lock().unwrap();
+        assert!(inner.commands.is_none(), "idle audio must not spawn OS output thread before play()");
+        assert!((inner.volume - 0.35).abs() < 1e-6);
+        assert!(!inner.exclusive);
+        assert!(!audio.playing());
+        assert_eq!(audio.position(), 0.0);
     }
 }

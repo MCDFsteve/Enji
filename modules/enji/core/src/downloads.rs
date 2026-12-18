@@ -44,9 +44,9 @@ pub fn dir() -> PathBuf {
 /// Whether the file at `url` is one Enji downloaded: it is in the
 /// downloads folder.
 pub fn holds(url: &str) -> bool {
-    let folder = local::file_url(&dir());
-    let folder = folder.trim_end_matches('/');
-    url.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/'))
+    static FOLDER_PREFIX: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let folder = FOLDER_PREFIX.get_or_init(|| local::file_url(&dir()).trim_end_matches('/').to_string());
+    url.strip_prefix(folder.as_str()).is_some_and(|rest| rest.starts_with('/'))
 }
 
 /// The NetEase song of a downloaded file: its id, album and first singer.

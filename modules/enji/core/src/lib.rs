@@ -763,6 +763,27 @@ impl enji::Commands for EnjiEngine {
     fn clear_sleep_timer(&mut self) -> Result<(), CommandError> {
         self.submit(Job::ClearSleepTimer)
     }
+    fn ensure_fonts(&mut self) -> Result<(), CommandError> {
+        self.submit(Job::EnsureFonts)
+    }
+    fn ensure_local(&mut self, scan: bool) -> Result<(), CommandError> {
+        self.submit(Job::EnsureLocal(scan))
+    }
+    fn ensure_history(&mut self) -> Result<(), CommandError> {
+        self.submit(Job::EnsureHistory)
+    }
+    fn ensure_lyrics(&mut self) -> Result<(), CommandError> {
+        self.submit(Job::EnsureLyrics)
+    }
+    fn ensure_queue_covers(&mut self) -> Result<(), CommandError> {
+        self.submit(Job::EnsureQueueCovers)
+    }
+    fn ensure_online(&mut self) -> Result<(), CommandError> {
+        self.submit(Job::EnsureOnline)
+    }
+    fn ensure_playlists(&mut self) -> Result<(), CommandError> {
+        self.submit(Job::EnsurePlaylists)
+    }
 }
 
 /// A place in a list, which starts at 0.

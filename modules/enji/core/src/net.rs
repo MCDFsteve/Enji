@@ -50,7 +50,7 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Condvar, Mutex,
+        Arc, Condvar, Mutex, OnceLock,
     },
     time::{Duration, Instant},
 };
@@ -267,6 +267,14 @@ pub enum Job {
     SetSleepTimerCustom(String),
     SetSleepTimerEndOfTrack,
     ClearSleepTimer,
+    EnsureFonts,
+    SystemFontsLoaded { available: bool, fonts: Vec<String> },
+    EnsureLocal(bool),
+    EnsureHistory,
+    EnsureLyrics,
+    EnsureQueueCovers,
+    EnsureOnline,
+    EnsurePlaylists,
     // Results of the worker's own tasks.
     /// Files a scan has read so far, and how many of how many.
     ScanRead { tracks: Vec<local::Track>, done: usize, total: usize },
@@ -313,9 +321,93 @@ pub enum Job {
     Failed { token: u64, message: String },
 }
 
+/// Preloaded startup caches populated synchronously in `initial_state()` when
+/// the app lands directly on `local_page`, then handed off to `net::run()` so
+/// disk files are read once and frame 0 already renders the full library
+/// without a `0 -> N` post-mount diff spike.
+static PRELOADED_LIBRARY: Mutex<Option<local::Library>> = Mutex::new(None);
+static PRELOADED_ACCOUNTS: Mutex<Option<accounts::AccountVault>> = Mutex::new(None);
+
+/// Whether the desktop shell initially opens on the local music page (NetEase
+/// disabled, or `modules.json` does not include `recommend`).
+fn starts_on_local_page(netease: bool) -> bool {
+    if !netease {
+        return true;
+    }
+    let modules = enji_kit::store::read("modules.json");
+    let Some(running) = modules["running"].as_array() else {
+        return false;
+    };
+    !running.iter().any(|id| matches!(id.as_str(), Some("recommend")))
+}
+
+fn build_library_folders(library: &local::Library) -> Vec<Folder> {
+    let mut folders: Vec<Folder> = library
+        .folders
+        .iter()
+        .enumerate()
+        .map(|(i, folder)| Folder {
+            key: i as i64,
+            path: folder.place(),
+            name: folder.name.clone(),
+            count: library.tracks.iter().filter(|track| track.folder == folder.url).count() as i64,
+        })
+        .collect();
+    folders.shrink_to_fit();
+    folders
+}
+
+#[cfg(not(test))]
+fn apply_library_to_state(library: &local::Library, state: &mut State) {
+    let mut songs = local::library_songs(&library.tracks);
+    enji_kit::copies::set_copies(&songs);
+    let seconds: f64 = songs.iter().map(|song| song.seconds).sum();
+    let minutes = (seconds / 60.0).round() as i64;
+    let folders = build_library_folders(library);
+    state.has_local = !songs.is_empty();
+    state.local_count = songs.len() as i64;
+    state.local_hours = minutes / 60;
+    state.local_minutes = minutes % 60;
+    arrange(&mut songs, &state.order, state.order_reversed);
+    songs.shrink_to_fit();
+    state.local = songs;
+    state.has_folders = !folders.is_empty();
+    state.folders = folders;
+}
+
 /// The state at launch, with the settings saved last.
 pub fn initial_state() -> State {
-    state_from_settings(&store::settings())
+    #[cfg_attr(test, allow(unused_mut))]
+    let mut state = state_from_settings(&store::settings());
+    #[cfg(not(test))]
+    {
+        let accounts_vault = accounts::AccountVault::load();
+        let active_uid = accounts_vault.active().map_or(0, |a| a.uid);
+        let account_list = accounts_vault.to_protocol(active_uid);
+        state.accounts_count = account_list.len() as i64;
+        state.accounts = account_list;
+        if state.netease
+            && let Some(active) = accounts_vault.active()
+        {
+            state.login = Login::In;
+            state.nickname = active.nickname.clone();
+            state.avatar = convert::cover(&active.avatar, 160);
+            state.account_scroll_key = scroll_key("account", active.uid);
+        }
+        *PRELOADED_ACCOUNTS.lock().unwrap_or_else(|e| e.into_inner()) = Some(accounts_vault);
+
+        if starts_on_local_page(state.netease) {
+            let mut library = local::Library::load();
+            if let Some(folder) = store::phone_music_dir() {
+                let _ = std::fs::create_dir_all(&folder);
+                library.folders = vec![local::Folder::new(local::file_url(&folder))];
+                state.phone_folder = folder.to_string_lossy().to_string();
+            }
+            apply_library_to_state(&library, &mut state);
+            *PRELOADED_LIBRARY.lock().unwrap_or_else(|e| e.into_inner()) = Some(library);
+        }
+    }
+    state
 }
 
 fn state_from_settings(saved: &Value) -> State {
@@ -1238,7 +1330,7 @@ fn format_sleep_countdown(remaining_secs: u64) -> String {
 }
 
 struct Worker {
-    http: reqwest::Client,
+    http: OnceLock<reqwest::Client>,
     jobs: mpsc::UnboundedSender<Job>,
     shared: Shared,
     audio: Audio,
@@ -1412,12 +1504,34 @@ struct Worker {
     /// `tick()` does not flip `mini_window` back to false before the UI thread
     /// registers the newly opened window.
     mini_opening_until: Option<Instant>,
-    /// System-installed font family names enumerated at startup.
+    /// System-installed font family names enumerated lazily when font settings open.
     system_fonts: Vec<String>,
+    system_fonts_loaded: bool,
+    system_fonts_loading: bool,
     /// Last observed host UI language tag so the "Follow System" font option stays localized.
     ui_lang_observed: String,
     /// Active sleep timer (countdown or pause at end of the current track).
     sleep_timer: SleepTimer,
+    /// Lazy-loading gates for cold-start memory reduction.
+    library_loaded: bool,
+    initial_rescan_done: bool,
+    downloaded_loaded: bool,
+    history_loaded: bool,
+    listens_loaded: bool,
+    /// Becomes true on first actual playback so SMTC / MediaPlayer is not
+    /// initialized while idle on cold start.
+    now_playing_active: bool,
+    /// Deferred lyrics / panel load for a paused track restored by `open_left()`.
+    left_lyrics_pending: bool,
+    left_panel_pending: bool,
+    /// Deferred queue cover prefetch while still in cold-start restored state.
+    queue_covers_pending: bool,
+    /// Deferred online account verification when launching on an offline/local page.
+    account_sync_pending: bool,
+    /// Deferred fetch of the account's playlist list (`limit=100`).
+    playlists_pending: bool,
+    /// User or feature has requested playlists in this session.
+    playlists_requested: bool,
 }
 
 pub struct PlaylistBatch {
@@ -1675,7 +1789,7 @@ pub async fn run(
     let external_ai_available = bern::external_ai::available();
     let web_ui_available = bern::web_ui::available();
     let saved_custom_fonts = shared.read(|s| s.custom_fonts.clone());
-    let init_fonts = fonts::initialize(&saved_custom_fonts);
+    let init_fonts = fonts::initialize_custom(&saved_custom_fonts);
     let ui_lang_observed = bern::platform::ui_language();
     shared.update(|s| {
         s.bern_link_supported = opens_links;
@@ -1689,7 +1803,7 @@ pub async fn run(
         s.has_custom_fonts = !s.custom_fonts.is_empty();
         s.font_options = fonts::build_options(
             &s.custom_fonts,
-            &init_fonts.system_fonts,
+            &[],
             &[&s.ui_font, &s.lyric_font, &s.track_font],
         );
         if init_fonts.cleaned {
@@ -1701,7 +1815,15 @@ pub async fn run(
     }
     let web_ui_observed = (bern::web_ui::available(), bern::web_ui::status());
     let (volume, exclusive) = shared.read(|s| (s.volume, s.usb_exclusive));
-    let accounts_vault = accounts::AccountVault::load();
+    let accounts_vault = PRELOADED_ACCOUNTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+        .unwrap_or_else(accounts::AccountVault::load);
+    let preloaded_library = PRELOADED_LIBRARY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
     let cookie = if let Some(active) = accounts_vault.active() {
         if store::cookie().as_deref() != Some(active.cookie.as_str()) {
             let _ = store::save_cookie(&active.cookie);
@@ -1711,13 +1833,15 @@ pub async fn run(
     } else {
         store::cookie()
     };
+    let initial_uid = if shared.read(|s| s.netease) {
+        accounts_vault.active().map_or(0, |a| a.uid)
+    } else {
+        0
+    };
+    let library_loaded = preloaded_library.is_some();
+    let initial_library = preloaded_library.unwrap_or_default();
     let mut worker = Worker {
-        http: reqwest::Client::builder()
-            .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)")
-            .pool_max_idle_per_host(2)
-            .pool_idle_timeout(Duration::from_secs(15))
-            .build()
-            .unwrap_or_default(),
+        http: OnceLock::new(),
         jobs,
         shared,
         audio: Audio::start((volume / 100.0) as f32, exclusive),
@@ -1725,7 +1849,7 @@ pub async fn run(
         queue_revision: 0,
         lyrics_revision: 0,
         menu_playback: None,
-        uid: 0,
+        uid: initial_uid,
         accounts: accounts_vault,
         adding_account: false,
         profile_gender: 0,
@@ -1755,8 +1879,8 @@ pub async fn run(
         details_generation: 0,
         liked: Default::default(),
         unmuted: if volume >= 1.0 { volume } else { 80.0 },
-        library: local::Library::load(),
-        downloaded: downloads::Index::load(),
+        library: initial_library,
+        downloaded: downloads::Index::default(),
         now_artwork: None,
         speaker_shown: None,
         plugins: plugins::Plugins::default(),
@@ -1775,7 +1899,7 @@ pub async fn run(
         taskbar_light: bern::overlay::taskbar_light(),
         taskbar_theme_checked: Instant::now(),
         history: Vec::new(),
-        listens: listens::Listens::load(),
+        listens: listens::Listens::default(),
         top_all: Vec::new(),
         top_week: Vec::new(),
         resume: resume::Resume::default(),
@@ -1818,38 +1942,59 @@ pub async fn run(
         dirty_playlists: Default::default(),
         web_ui_observed,
         mini_opening_until: None,
-        system_fonts: init_fonts.system_fonts,
+        system_fonts: Vec::new(),
+        system_fonts_loaded: false,
+        system_fonts_loading: false,
         ui_lang_observed,
         sleep_timer: SleepTimer::Off,
+        library_loaded,
+        initial_rescan_done: false,
+        downloaded_loaded: false,
+        history_loaded: false,
+        listens_loaded: false,
+        now_playing_active: false,
+        left_lyrics_pending: false,
+        left_panel_pending: false,
+        queue_covers_pending: false,
+        account_sync_pending: false,
+        playlists_pending: false,
+        playlists_requested: false,
     };
-    worker.load_history();
-    if let Some(folder) = store::phone_music_dir() {
-        let _ = std::fs::create_dir_all(&folder);
-        worker.library.folders = vec![local::Folder::new(local::file_url(&folder))];
-        worker.shared.update(|s| s.phone_folder = folder.to_string_lossy().to_string());
+    if worker.shared.read(|s| s.accounts.is_empty() && !worker.accounts.accounts.is_empty()) {
+        worker.publish_accounts();
     }
-    #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "tvos", target_os = "watchos")))]
-    if !worker.library.default_music_seeded {
-        worker.library.default_music_seeded = true;
-        if let Some(music) = dirs::audio_dir().filter(|dir| dir.is_dir()) {
-            let url = local::file_url(&music);
-            if !worker.library.folders.iter().any(|folder| folder.url == url) {
-                worker.library.folders.push(local::Folder::new(url));
-            }
-        }
-        worker.library.save();
+    if worker.uid > 0 && worker.shared.read(|s| s.netease && s.login != Login::In)
+        && let Some(active) = worker.accounts.active().cloned()
+    {
+        worker.shared.update(|s| {
+            s.login = Login::In;
+            s.nickname = active.nickname;
+            s.avatar = convert::cover(&active.avatar, 160);
+            s.account_scroll_key = scroll_key("account", active.uid);
+        });
     }
-    worker.publish_accounts();
-    worker.publish_library();
     worker.open_left();
+    let netease_on = worker.shared.read(|s| s.netease);
+    let start_local = starts_on_local_page(netease_on);
+    let needs_local_now = start_local
+        || worker.queue.get(worker.at).is_some_and(|song| !song.file.is_empty());
+    if needs_local_now {
+        worker.ensure_library(false);
+    }
     worker.start_plugins();
-    worker.rescan();
-    if cookie.is_some() && worker.shared.read(|s| s.netease) {
-        worker.fetch_account(false);
+    if cookie.is_some() && netease_on {
+        let defer_online = start_local
+            && !worker.shared.read(|s| s.fm_on_start)
+            && worker.accounts.active().is_some();
+        if defer_online {
+            worker.account_sync_pending = true;
+            worker.playlists_pending = true;
+        } else {
+            worker.fetch_account(false);
+        }
     } else if worker.in_heart_mode() {
         worker.set_mode(PlayMode::RepeatAll);
     }
-    worker.refresh();
     let mut tick = tokio::time::interval(Duration::from_millis(200));
     // Plugins hear the music's loudness and answer more often than that:
     // often enough for a pulse to land on the beat.
@@ -1901,7 +2046,14 @@ fn param(value: impl ToString) -> String {
 impl Worker {
     fn handle(&mut self, job: Job) {
         match job {
-            Job::Refresh => self.refresh(),
+            Job::Refresh => {
+                self.playlists_requested = true;
+                self.ensure_online();
+                if !self.account_sync_pending {
+                    self.playlists_pending = false;
+                    self.refresh();
+                }
+            }
             Job::SignIn => {
                 if self.shared.read(|s| s.login != Login::In) {
                     self.show_code();
@@ -1976,16 +2128,23 @@ impl Worker {
             }
             Job::Account { uid, nickname, avatar, cookie } => {
                 self.uid = uid;
+                self.account_sync_pending = false;
                 let active_cookie = cookie.or_else(store::cookie).unwrap_or_default();
-                self.accounts.upsert(uid, nickname, avatar, active_cookie, true);
-                let _ = self.accounts.save();
+                if self.accounts.upsert(uid, nickname, avatar, active_cookie, true) {
+                    let _ = self.accounts.save();
+                }
                 self.publish_accounts();
                 self.shared.update(|s| s.account_scroll_key = scroll_key("account", uid));
                 if std::mem::take(&mut self.fm_on_start_due) && self.shared.read(|s| s.fm_on_start && s.netease) {
                     self.shared.update(|s| s.fm_opened += 1);
                     self.start_fm();
                 }
-                self.refresh();
+                if self.on_library_page || self.playlists_requested || self.in_heart_mode() || self.heart_pending.is_some() {
+                    self.playlists_pending = false;
+                    self.refresh();
+                } else {
+                    self.playlists_pending = true;
+                }
                 self.load_likes();
                 self.load_plays();
                 self.report_listens();
@@ -2154,7 +2313,8 @@ impl Worker {
                 });
                 if on {
                     self.report_listens();
-                } else {
+                } else if self.listens_loaded || enji_kit::store::dir().join("listens.json").is_file() {
+                    self.listens_loaded = true;
                     self.listens.forget();
                 }
             }
@@ -2173,6 +2333,7 @@ impl Worker {
             }
             Job::ToggleLike => self.toggle_like(),
             Job::Shuffle(source) => {
+                self.ensure_source(&source);
                 let list = self.list_of(&source);
                 if !list.is_empty() {
                     self.failures = 0;
@@ -2190,19 +2351,23 @@ impl Worker {
                 }
             }
             Job::Open(id) => {
+                self.ensure_online();
                 self.push(Detail::Playlist, id);
                 self.open(id, None);
             }
             Job::Show(list) => {
+                self.ensure_online();
                 self.push(Detail::Playlist, list.id);
                 self.open(list.id, Some(list));
             }
             Job::OpenAlbum(id) => {
+                self.ensure_online();
                 self.cancel_open_for_leave();
                 self.push(Detail::Album, id);
                 self.load_album(id);
             }
             Job::OpenArtist(id) => {
+                self.ensure_online();
                 self.cancel_open_for_leave();
                 self.push(Detail::Artist, id);
                 self.load_artist(id);
@@ -2211,6 +2376,7 @@ impl Worker {
                 if id <= 0 {
                     return;
                 }
+                self.ensure_online();
                 self.cancel_open_for_leave();
                 self.push(Detail::User, id);
                 self.load_user(id);
@@ -2258,6 +2424,7 @@ impl Worker {
             }
             Job::LocateCurrentInPlaylist => self.locate_current_in_playlist(true),
             Job::Play(source, index) => {
+                self.ensure_source(&source);
                 let list = self.list_of(&source);
                 if index < list.len() {
                     self.failures = 0;
@@ -2294,12 +2461,17 @@ impl Worker {
                     s.heart_mode = on;
                     save_settings(s);
                 });
-                if !on && self.in_heart_mode() {
+                if on {
+                    self.ensure_playlists();
+                } else if self.in_heart_mode() {
                     self.set_mode(PlayMode::RepeatAll);
                 }
             }
             Job::HeartSongs(songs) => self.heart_songs(songs),
-            Job::PlayFm => self.start_fm(),
+            Job::PlayFm => {
+                self.ensure_online();
+                self.start_fm();
+            }
             Job::FmSongs(songs) => self.fm_songs(songs),
             Job::FmDislike => self.fm_dislike(),
             Job::SetFmOnStart(on) => self.shared.update(|s| {
@@ -2348,12 +2520,23 @@ impl Worker {
                     self.leave_room();
                 }
             }
-            Job::SetTogetherOpen(open) => self.shared.update(|s| s.together_open = open),
-            Job::CreateTogether => self.enter_room(None),
-            Job::JoinTogether(link) => match together::invitation(&link) {
-                Ok(invitation) => self.enter_room(Some(invitation)),
-                Err(message) => self.shared.fail(message),
-            },
+            Job::SetTogetherOpen(open) => {
+                if open {
+                    self.ensure_online();
+                }
+                self.shared.update(|s| s.together_open = open);
+            }
+            Job::CreateTogether => {
+                self.ensure_online();
+                self.enter_room(None);
+            }
+            Job::JoinTogether(link) => {
+                self.ensure_online();
+                match together::invitation(&link) {
+                    Ok(invitation) => self.enter_room(Some(invitation)),
+                    Err(message) => self.shared.fail(message),
+                }
+            }
             Job::LeaveTogether => self.leave_room(),
             Job::CopyTogetherLink => {
                 let link = self.shared.read(|s| s.together_link.clone());
@@ -2419,6 +2602,7 @@ impl Worker {
                     return;
                 }
                 self.shared.update(|s| s.panel = if s.panel == panel { Panel::Lyrics } else { panel });
+                self.ensure_left_lyrics();
                 self.load_panel();
             }
             Job::TogglePanel(panel) => {
@@ -2433,6 +2617,7 @@ impl Worker {
                         s.panel_open = true;
                     }
                 });
+                self.ensure_left_lyrics();
                 self.load_panel();
             }
             Job::SetCommentsEnabled(on) => self.set_panel_feature(Panel::Comments, on),
@@ -2512,6 +2697,9 @@ impl Worker {
             }),
             Job::PageChanged(library) => {
                 self.on_library_page = library;
+                if library {
+                    self.ensure_playlists();
+                }
                 let (open, signed_in, keep_default_library) = self.shared.read(|s| {
                     let is_default_only = self.details.overlay.is_empty()
                         && self.details.base.len() == 1
@@ -2610,6 +2798,9 @@ impl Worker {
                     s.desktop_lyrics = shown;
                     save_settings(s);
                 });
+                if shown {
+                    self.ensure_left_lyrics();
+                }
                 self.desktop_lyrics();
             }
             Job::SetDesktopLyricsLocked(locked) => {
@@ -2632,12 +2823,19 @@ impl Worker {
             Job::ToggleMiniVolume => self.shared.update(|s| {
                 s.mini_volume_open = !s.mini_volume_open;
             }),
-            Job::ToggleMiniPlaylist => self.shared.update(|s| {
-                s.mini_playlist_open = !s.mini_playlist_open;
-                if s.mini_playlist_open {
-                    s.mini_playlist_scroll_tick += 1;
+            Job::ToggleMiniPlaylist => {
+                let mut opened = false;
+                self.shared.update(|s| {
+                    s.mini_playlist_open = !s.mini_playlist_open;
+                    opened = s.mini_playlist_open;
+                    if s.mini_playlist_open {
+                        s.mini_playlist_scroll_tick += 1;
+                    }
+                });
+                if opened {
+                    self.prefetch_queue_covers();
                 }
-            }),
+            }
             Job::SetMiniWindowBlur(on) => self.shared.update(|s| {
                 s.mini_window_blur = on;
                 save_settings(s);
@@ -2651,6 +2849,7 @@ impl Worker {
                 save_settings(s);
             }),
             Job::SetUiFont(family) => {
+                self.ensure_system_fonts();
                 let family = family.trim().to_string();
                 let system_fonts = self.system_fonts.clone();
                 self.shared.update(|s| {
@@ -2665,6 +2864,7 @@ impl Worker {
                 self.show_desktop_lyrics();
             }
             Job::SetLyricFont(family) => {
+                self.ensure_system_fonts();
                 let family = family.trim().to_string();
                 let system_fonts = self.system_fonts.clone();
                 self.shared.update(|s| {
@@ -2679,6 +2879,7 @@ impl Worker {
                 self.show_desktop_lyrics();
             }
             Job::SetTrackFont(family) => {
+                self.ensure_system_fonts();
                 let family = family.trim().to_string();
                 let system_fonts = self.system_fonts.clone();
                 self.shared.update(|s| {
@@ -2692,6 +2893,7 @@ impl Worker {
                 });
             }
             Job::ImportFont(url) => {
+                self.ensure_system_fonts();
                 let jobs = self.jobs.clone();
                 let existing_custom = self.shared.read(|s| s.custom_fonts.clone());
                 tokio::task::spawn_blocking(move || {
@@ -2731,6 +2933,7 @@ impl Worker {
                 Err(message) => self.shared.fail(message),
             },
             Job::RemoveCustomFont(file) => {
+                self.ensure_system_fonts_sync();
                 let system_fonts = self.system_fonts.clone();
                 let mut overlay_changed = false;
                 let mut removed_file: Option<String> = None;
@@ -2786,7 +2989,7 @@ impl Worker {
                     return;
                 }
                 self.shared.update(|s| s.update_checking = true);
-                let (http, jobs) = (self.http.clone(), self.jobs.clone());
+                let (http, jobs) = (self.http().clone(), self.jobs.clone());
                 tokio::spawn(async move {
                     let result = update::fetch_latest(&http, env!("CARGO_PKG_VERSION")).await;
                     let _ = jobs.send(Job::UpdateChecked(result));
@@ -2944,9 +3147,13 @@ impl Worker {
                     s.speaker_lyrics = shown;
                     save_settings(s);
                 });
+                if shown {
+                    self.ensure_left_lyrics();
+                }
                 self.speaker_lyrics();
             }
             Job::Download(source, index) => {
+                self.ensure_source(&source);
                 if let Some(song) = self.song_at(&source, index) {
                     self.download(song);
                 }
@@ -2963,6 +3170,8 @@ impl Worker {
                 downloads_changed(s);
             }),
             Job::Downloaded { song, path } => {
+                self.ensure_downloaded();
+                self.ensure_library(false);
                 let url = local::file_url(&path);
                 self.downloaded.insert(url.clone(), downloads::Origin { id: song.id, album: song.album_id, artist: song.artist_id });
                 // The library reads the downloads folder without auto-scan filtering.
@@ -3067,6 +3276,7 @@ impl Worker {
             }
             Job::DismissError => self.shared.update(|s| s.has_error = false),
             Job::AddFolder(url) => {
+                self.ensure_library(false);
                 if !self.library.folders.iter().any(|folder| folder.url == url) {
                     self.library.folders.push(local::Folder::new(url));
                     self.library.save();
@@ -3075,6 +3285,7 @@ impl Worker {
                 }
             }
             Job::RemoveFolder(index) => {
+                self.ensure_library(false);
                 if index < self.library.folders.len() {
                     let folder = self.library.folders.remove(index);
                     self.library.tracks.retain(|track| track.folder != folder.url);
@@ -3082,14 +3293,27 @@ impl Worker {
                     self.publish_library();
                 }
             }
-            Job::AutoScanLocal => self.auto_scan_local(),
-            Job::Rescan => self.rescan(),
+            Job::AutoScanLocal => {
+                self.ensure_library(false);
+                self.auto_scan_local();
+            }
+            Job::Rescan => {
+                self.ensure_library(false);
+                self.initial_rescan_done = true;
+                self.rescan();
+            }
             Job::RefuseFolder => self.shared.update(|s| {
                 s.folder_refused = true;
                 s.folder_refused_key += 1;
             }),
-            Job::Naming(naming) => self.shared.update(|s| s.naming = naming),
+            Job::Naming(naming) => {
+                if naming {
+                    self.ensure_playlists();
+                }
+                self.shared.update(|s| s.naming = naming);
+            }
             Job::ScanRead { tracks, done, total } => {
+                self.ensure_downloaded();
                 // Songs come in as they are read and can be played at once.
                 let places: HashMap<String, usize> =
                     self.library.tracks.iter().enumerate().map(|(i, track)| (track.url.clone(), i)).collect();
@@ -3112,6 +3336,7 @@ impl Worker {
                 }
             }
             Job::Scanned(mut library) => {
+                self.ensure_downloaded();
                 self.downloaded_origins(&mut library.tracks);
                 // Folders added or removed while it read stay as they are now.
                 let folders = self.library.folders.clone();
@@ -3198,6 +3423,7 @@ impl Worker {
                 self.shared.update(|s| save_settings(s));
             }
             Job::OpenAccount => {
+                self.ensure_online();
                 if self.uid <= 0 {
                     return self.shared.fail("登录后才能看账号");
                 }
@@ -3397,6 +3623,7 @@ impl Worker {
                 self.publish_library();
             }
             Job::PlayNext(source, index) => {
+                self.ensure_source(&source);
                 if let Some(song) = self.song_at(&source, index) {
                     let was_empty = self.queue.is_empty();
                     let at = if was_empty { 0 } else { self.at + 1 };
@@ -3417,6 +3644,7 @@ impl Worker {
                 }
             }
             Job::AddToQueue(source, index) => {
+                self.ensure_source(&source);
                 if let Some(song) = self.song_at(&source, index) {
                     let was_empty = self.queue.is_empty();
                     self.queue.push(song);
@@ -3456,6 +3684,7 @@ impl Worker {
                 }
             }
             Job::RemoveHistory(index) => {
+                self.ensure_history();
                 let id = self.shared.read(|s| s.history.get(index).map(|played| played.song.id));
                 if let Some(id) = id {
                     self.history.retain(|entry| entry.song.id != id);
@@ -3463,12 +3692,15 @@ impl Worker {
                 }
             }
             Job::ClearHistory => {
+                self.ensure_history();
                 let netease = self.shared.read(|s| s.netease);
                 // With NetEase off only the local songs show, and only they go.
                 self.history.retain(|entry| !netease && entry.song.file.is_empty());
                 self.save_history();
             }
             Job::ChoosePlaylist(source, index) => {
+                self.ensure_source(&source);
+                self.ensure_playlists();
                 let Some(song) = self.song_at(&source, index) else { return };
                 if song.id <= 0 {
                     return self.shared.fail("本地歌曲还不能加入网易云歌单");
@@ -3511,6 +3743,27 @@ impl Worker {
             Job::SetSleepTimerCustom(text) => self.set_sleep_timer_custom(text),
             Job::SetSleepTimerEndOfTrack => self.set_sleep_timer_end_of_track(),
             Job::ClearSleepTimer => self.clear_sleep_timer(),
+            Job::EnsureFonts => self.ensure_system_fonts(),
+            Job::SystemFontsLoaded { available, fonts } => {
+                self.system_fonts_loading = false;
+                self.system_fonts_loaded = true;
+                self.system_fonts = fonts;
+                let system_fonts = self.system_fonts.clone();
+                self.shared.update(|s| {
+                    s.fonts_available = available;
+                    s.font_options = fonts::build_options(
+                        &s.custom_fonts,
+                        &system_fonts,
+                        &[&s.ui_font, &s.lyric_font, &s.track_font],
+                    );
+                });
+            }
+            Job::EnsureLocal(scan) => self.ensure_library(scan),
+            Job::EnsureHistory => self.ensure_history(),
+            Job::EnsureLyrics => self.ensure_left_lyrics(),
+            Job::EnsureQueueCovers => self.prefetch_queue_covers(),
+            Job::EnsureOnline => self.ensure_online(),
+            Job::EnsurePlaylists => self.ensure_playlists(),
             Job::SetSongs(source, songs) => match source {
                 Source::Daily => self.daily = songs,
                 Source::Search => self.results = songs,
@@ -3521,7 +3774,7 @@ impl Worker {
             Job::Opened(id) => {
                 // A list just opened is likely played from its top.
                 let top = self.shared.read(|s| s.opened_songs.first().cloned());
-                crate::covers::prefetch(&self.http, &top.into_iter().collect::<Vec<_>>());
+                crate::covers::prefetch(self.http(), &top.into_iter().collect::<Vec<_>>());
                 if self.play_opened == Some(id) {
                     self.play_opened = None;
                     let _ = self.jobs.send(Job::Play(Source::Playlist, 0));
@@ -3652,14 +3905,22 @@ impl Worker {
                     }
                     self.invalidate_panel(Panel::Comments);
                     self.invalidate_panel(Panel::Details);
+                    self.ensure_library(false);
                 }
-                self.publish_history();
+                if self.history_loaded {
+                    self.publish_history();
+                }
                 if on {
-                    if store::cookie().is_some() && self.uid == 0 {
+                    if store::cookie().is_some() && (self.uid == 0 || self.account_sync_pending) {
+                        self.account_sync_pending = false;
                         self.fetch_account(false);
+                    } else if self.playlists_requested || self.on_library_page {
+                        self.playlists_pending = false;
+                        self.refresh();
                     }
-                    self.refresh();
-                    self.match_library();
+                    if self.library_loaded {
+                        self.match_library();
+                    }
                 }
             }
             Job::SetOnlineInfo(on) => {
@@ -3667,7 +3928,9 @@ impl Worker {
                     s.online_info = on;
                     save_settings(s);
                 });
-                self.match_library();
+                if self.library_loaded {
+                    self.match_library();
+                }
             }
             Job::LocalInfo { token, lines, cover } => {
                 if token != self.token {
@@ -3704,6 +3967,7 @@ impl Worker {
                 }
                 if !cover.is_empty() {
                     if let Some(song) = self.queue.get(self.at).cloned() {
+                        self.ensure_library(false);
                         if let Some(track) = self.library.tracks.iter_mut().find(|track| track.url == song.file) {
                             track.online_cover = cover.clone();
                             self.library.save();
@@ -3850,6 +4114,171 @@ impl Worker {
 
     // MARK: Local music, history and the queue
 
+    fn http(&self) -> &reqwest::Client {
+        self.http.get_or_init(|| {
+            reqwest::Client::builder()
+                .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)")
+                .pool_max_idle_per_host(2)
+                .pool_idle_timeout(Duration::from_secs(15))
+                .build()
+                .unwrap_or_default()
+        })
+    }
+
+    fn ensure_system_fonts(&mut self) {
+        if self.system_fonts_loaded || self.system_fonts_loading {
+            return;
+        }
+        self.system_fonts_loading = true;
+        let jobs = self.jobs.clone();
+        tokio::task::spawn_blocking(move || {
+            let (available, fonts) = fonts::load_system_fonts();
+            let _ = jobs.send(Job::SystemFontsLoaded { available, fonts });
+        });
+    }
+
+    fn ensure_system_fonts_sync(&mut self) {
+        if self.system_fonts_loaded {
+            return;
+        }
+        let (available, fonts) = fonts::load_system_fonts();
+        self.system_fonts_loading = false;
+        self.system_fonts_loaded = true;
+        self.system_fonts = fonts;
+        let system_fonts = self.system_fonts.clone();
+        self.shared.update(|s| {
+            s.fonts_available = available;
+            s.font_options = fonts::build_options(
+                &s.custom_fonts,
+                &system_fonts,
+                &[&s.ui_font, &s.lyric_font, &s.track_font],
+            );
+        });
+    }
+
+    fn ensure_downloaded(&mut self) {
+        if !self.downloaded_loaded {
+            self.downloaded_loaded = true;
+            self.downloaded = downloads::Index::load();
+        }
+    }
+
+    fn ensure_library(&mut self, scan: bool) {
+        if !self.library_loaded {
+            self.library_loaded = true;
+            self.library = local::Library::load();
+            if let Some(folder) = store::phone_music_dir() {
+                let _ = std::fs::create_dir_all(&folder);
+                self.library.folders = vec![local::Folder::new(local::file_url(&folder))];
+                self.shared.update(|s| s.phone_folder = folder.to_string_lossy().to_string());
+            }
+            #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "tvos", target_os = "watchos")))]
+            if !self.library.default_music_seeded {
+                self.library.default_music_seeded = true;
+                if let Some(music) = dirs::audio_dir().filter(|dir| dir.is_dir()) {
+                    let url = local::file_url(&music);
+                    if !self.library.folders.iter().any(|folder| folder.url == url) {
+                        self.library.folders.push(local::Folder::new(url));
+                    }
+                }
+                self.library.save();
+            }
+            self.publish_library();
+        }
+        if scan && !self.initial_rescan_done {
+            self.initial_rescan_done = true;
+            if self.library.tracks.is_empty() {
+                self.rescan();
+            }
+        }
+    }
+
+    fn ensure_online(&mut self) {
+        if self.account_sync_pending {
+            self.account_sync_pending = false;
+            if self.shared.read(|s| s.netease) && store::cookie().is_some() {
+                self.fetch_account(false);
+            }
+        }
+    }
+
+    fn ensure_playlists(&mut self) {
+        self.playlists_requested = true;
+        self.ensure_online();
+        if !self.account_sync_pending && self.playlists_pending && self.uid > 0 {
+            self.playlists_pending = false;
+            self.refresh();
+        }
+    }
+
+    fn ensure_history(&mut self) {
+        if !self.history_loaded {
+            self.history_loaded = true;
+            self.load_history();
+        }
+    }
+
+    fn ensure_listens(&mut self) {
+        if !self.listens_loaded {
+            self.listens_loaded = true;
+            self.listens = listens::Listens::load();
+        }
+    }
+
+    fn ensure_source(&mut self, source: &Source) {
+        match source {
+            Source::Local => self.ensure_library(false),
+            Source::History => self.ensure_history(),
+            _ => {}
+        }
+    }
+
+    fn ensure_left_lyrics(&mut self) {
+        if self.left_lyrics_pending && self.left_at.is_some() && self.lines.is_empty() {
+            self.left_lyrics_pending = false;
+            if let Some(song) = self.queue.get(self.at).cloned() {
+                self.left_lyrics(&song);
+            }
+        }
+        if self.left_panel_pending {
+            self.left_panel_pending = false;
+            self.load_panel();
+        }
+    }
+
+    fn queue_places(&mut self) -> Vec<usize> {
+        let (mut places, playing) = if self.shuffling() && self.queue.len() > 1 {
+            self.shuffle.sync(self.queue.len(), self.at);
+            (self.shuffle.order.clone(), self.shuffle.position)
+        } else {
+            ((0..self.queue.len()).collect::<Vec<_>>(), self.at)
+        };
+        let first = playing.min(places.len());
+        places.rotate_left(first);
+        if self.shuffling() {
+            up_next::show(&mut places, up_next::range(self.at, self.play_next_count));
+        }
+        places
+    }
+
+    fn prefetch_queue_covers(&mut self) {
+        if !self.queue_covers_pending || self.queue.is_empty() {
+            return;
+        }
+        self.queue_covers_pending = false;
+        let places = self.queue_places();
+        let soon: Vec<Song> = places
+            .iter()
+            .skip(1)
+            .take(2)
+            .map(|&i| &self.queue[i])
+            .chain(places.last().filter(|_| places.len() > 3).map(|&i| &self.queue[i]))
+            .chain(places.first().map(|&i| &self.queue[i]))
+            .cloned()
+            .collect();
+        crate::covers::prefetch(self.http(), &soon);
+    }
+
     fn from_list<T>(&self, source: &Source, select: impl FnOnce(&mut dyn Iterator<Item = &Song>) -> T) -> T {
         self.shared.read(|s| {
             let songs = match source {
@@ -3904,28 +4333,23 @@ impl Worker {
     /// place in the queue as `index`.
     fn publish_queue(&mut self) {
         self.queue = renumbered(std::mem::take(&mut self.queue));
-        let (mut places, playing) = if self.shuffling() && self.queue.len() > 1 {
-            self.shuffle.sync(self.queue.len(), self.at);
-            (self.shuffle.order.clone(), self.shuffle.position)
+        let places = self.queue_places();
+        if self.left_at.is_none() {
+            // Prefetch the first two upcoming covers, the preceding cover and the current one.
+            let soon: Vec<Song> = places
+                .iter()
+                .skip(1)
+                .take(2)
+                .map(|&i| &self.queue[i])
+                .chain(places.last().filter(|_| places.len() > 3).map(|&i| &self.queue[i]))
+                .chain(places.first().map(|&i| &self.queue[i]))
+                .cloned()
+                .collect();
+            crate::covers::prefetch(self.http(), &soon);
+            self.queue_covers_pending = false;
         } else {
-            ((0..self.queue.len()).collect::<Vec<_>>(), self.at)
-        };
-        let first = playing.min(places.len());
-        places.rotate_left(first);
-        if self.shuffling() {
-            up_next::show(&mut places, up_next::range(self.at, self.play_next_count));
+            self.queue_covers_pending = !places.is_empty();
         }
-        // Prefetch the first two upcoming covers, the preceding cover and the current one.
-        let soon: Vec<Song> = places
-            .iter()
-            .skip(1)
-            .take(2)
-            .map(|&i| &self.queue[i])
-            .chain(places.last().filter(|_| places.len() > 3).map(|&i| &self.queue[i]))
-            .chain(places.first().map(|&i| &self.queue[i]))
-            .cloned()
-            .collect();
-        crate::covers::prefetch(&self.http, &soon);
         let shown = places.iter().map(|&i| self.queue[i].clone()).collect();
         let at = self.at as i64;
         let play_next_count = self.play_next_count as i64;
@@ -4010,6 +4434,9 @@ impl Worker {
         self.shuffle.clear();
         self.position = 0.0;
         self.left_at = None;
+        self.left_lyrics_pending = false;
+        self.left_panel_pending = false;
+        self.queue_covers_pending = false;
         self.start_at = None;
         self.paused = false;
         self.lines.clear();
@@ -4087,7 +4514,11 @@ impl Worker {
             self.seeking = None;
             self.normalization.reset_track();
         }
-        if let Err(message) = downloads::remove_download(&mut self.downloaded, &url) {
+        if let Err(message) = {
+            self.ensure_downloaded();
+            self.ensure_library(false);
+            downloads::remove_download(&mut self.downloaded, &url)
+        } {
             if was_current {
                 self.shared.update(|s| {
                     s.playing = false;
@@ -4199,6 +4630,9 @@ impl Worker {
     /// The playing song as the system shows it, at `position` seconds or
     /// where it plays now; nothing when no song is on.
     fn show_now_playing(&self, position: Option<f64>) {
+        if !self.now_playing_active {
+            return;
+        }
         let current = self.shared.read(|s| {
             s.current.clone().map(|song| {
                 let liked = (s.login == Login::In && song.id > 0).then_some(s.current_liked);
@@ -4310,6 +4744,7 @@ impl Worker {
         if !self.shared.read(|s| s.mini_window_supported) {
             return;
         }
+        self.ensure_left_lyrics();
         self.mini_opening_until = Some(Instant::now() + MINI_OPEN_GRACE);
         self.shared.update(|s| {
             s.mini_window = true;
@@ -4323,6 +4758,7 @@ impl Worker {
             return;
         }
         if shown {
+            self.ensure_left_lyrics();
             self.mini_opening_until = Some(Instant::now() + MINI_OPEN_GRACE);
             self.shared.update(|s| {
                 s.mini_window = true;
@@ -4665,7 +5101,7 @@ impl Worker {
     /// Read or download `song`'s cover for the system's now playing.
     fn fetch_now_artwork(&mut self, song: &Song) {
         self.now_artwork = None;
-        let (url, http, jobs, token) = (song.artwork.url.clone(), self.http.clone(), self.jobs.clone(), self.token);
+        let (url, jobs, token) = (song.artwork.url.clone(), self.jobs.clone(), self.token);
         if url.starts_with("file:") {
             if let Some(path) = bern::files::file_path(&url) {
                 tokio::task::spawn_blocking(move || {
@@ -4675,6 +5111,7 @@ impl Worker {
                 });
             }
         } else if url.starts_with("http") {
+            let http = self.http().clone();
             tokio::spawn(async move {
                 if let Ok(response) = http.get(&url).send().await.and_then(|r| r.error_for_status())
                     && let Ok(bytes) = response.bytes().await
@@ -4720,7 +5157,7 @@ impl Worker {
             downloads_changed(s);
         });
         self.shared.tell(format!("开始下载《{}》", song.name));
-        let (client, http, jobs) = (enji_kit::client(), self.http.clone(), self.jobs.clone());
+        let (client, http, jobs) = (enji_kit::client(), self.http().clone(), self.jobs.clone());
         tokio::spawn(async move {
             let id = song.id;
             // Reported each percent, not each chunk.
@@ -4741,30 +5178,19 @@ impl Worker {
 
     /// The library as the interface shows it: the newest songs first.
     fn publish_library(&mut self) {
-        let songs = local::library_songs(&self.library.tracks);
+        let mut songs = local::library_songs(&self.library.tracks);
         enji_kit::copies::set_copies(&songs);
         self.redress();
         let seconds: f64 = songs.iter().map(|song| song.seconds).sum();
         let minutes = (seconds / 60.0).round() as i64;
-        let folders: Vec<Folder> = self
-            .library
-            .folders
-            .iter()
-            .enumerate()
-            .map(|(i, folder)| Folder {
-                key: i as i64,
-                path: folder.place(),
-                name: folder.name.clone(),
-                count: self.library.tracks.iter().filter(|track| track.folder == folder.url).count() as i64,
-            })
-            .collect();
+        let folders = build_library_folders(&self.library);
         self.shared.update(|s| {
             s.has_local = !songs.is_empty();
             s.local_count = songs.len() as i64;
             s.local_hours = minutes / 60;
             s.local_minutes = minutes % 60;
-            let mut songs = songs;
             arrange(&mut songs, &s.order, s.order_reversed);
+            songs.shrink_to_fit();
             s.local = songs;
             s.has_folders = !folders.is_empty();
             s.folders = folders;
@@ -4784,16 +5210,18 @@ impl Worker {
             enji_kit::dress_all(before);
         }
         self.local_results.retain(|song| !song.file.is_empty() && enji_kit::copies::has_file(&song.file));
-        let mut history_changed = false;
-        for entry in &mut self.history {
-            let before = (entry.song.file.clone(), entry.song.downloaded);
-            enji_kit::copies::dress(&mut entry.song);
-            if entry.song.file != before.0 || entry.song.downloaded != before.1 {
-                history_changed = true;
+        if self.history_loaded {
+            let mut history_changed = false;
+            for entry in &mut self.history {
+                let before = (entry.song.file.clone(), entry.song.downloaded);
+                enji_kit::copies::dress(&mut entry.song);
+                if entry.song.file != before.0 || entry.song.downloaded != before.1 {
+                    history_changed = true;
+                }
             }
-        }
-        if history_changed {
-            self.save_history();
+            if history_changed {
+                self.save_history();
+            }
         }
         self.shared.update(|s| {
             for list in [&mut s.opened_songs, &mut s.album_songs, &mut s.artist_songs, &mut s.queue, &mut s.top_songs] {
@@ -4858,6 +5286,8 @@ impl Worker {
     /// Search NetEase for the local song at `index` of a list, to choose
     /// its NetEase song by hand.
     fn begin_matching(&mut self, source: Source, index: usize) {
+        self.ensure_source(&source);
+        self.ensure_library(false);
         let Some(song) = self.song_at(&source, index).filter(|song| !song.file.is_empty()) else { return };
         let (title, artists) = self
             .library
@@ -4891,6 +5321,7 @@ impl Worker {
 
     /// The song being matched by hand is `found`, or no NetEase song.
     fn set_match(&mut self, found: Option<Found>, how: &str) {
+        self.ensure_library(false);
         let Some(song) = self.shared.read(|s| s.matching.clone()) else { return };
         if let Some(track) = self.library.tracks.iter_mut().find(|track| track.url == song.file) {
             apply_match(track, found, how);
@@ -4952,6 +5383,7 @@ impl Worker {
 
     /// `song` played now: first in the history, once more.
     fn record(&mut self, song: Song) {
+        self.ensure_history();
         let plays = match self.history.iter().position(|entry| entry.song.id == song.id) {
             Some(place) => self.history.remove(place).plays + 1,
             None => 1,
@@ -5130,7 +5562,7 @@ impl Worker {
     /// What NetEase says of the account, and which years have a report:
     /// asked each time, so a new report shows the day it is up.
     fn load_profile(&self) {
-        let (client, http, jobs, id) = (enji_kit::client(), self.http.clone(), self.jobs.clone(), self.uid);
+        let (client, http, jobs, id) = (enji_kit::client(), self.http().clone(), self.jobs.clone(), self.uid);
         tokio::spawn(async move {
             let uid = param(id);
             let by_uid = Query::new().param("uid", &uid);
@@ -6069,7 +6501,12 @@ impl Worker {
         self.open_incomplete = None;
         self.leave_room();
         self.uid = 0;
-        self.listens.forget();
+        self.account_sync_pending = false;
+        self.playlists_pending = false;
+        if self.listens_loaded || enji_kit::store::dir().join("listens.json").is_file() {
+            self.listens_loaded = true;
+            self.listens.forget();
+        }
         if self.in_heart_mode() {
             self.set_mode(PlayMode::RepeatAll);
         }
@@ -6180,7 +6617,7 @@ impl Worker {
             s.account_busy = true;
             s.account_notice = "正在上传头像…".into();
         });
-        let (client, http, jobs) = (enji_kit::client(), self.http.clone(), self.jobs.clone());
+        let (client, http, jobs) = (enji_kit::client(), self.http().clone(), self.jobs.clone());
         tokio::spawn(async move {
             let result: Result<bool, String> = async {
                 let bytes = tokio::task::spawn_blocking(move || accounts::read_image_bytes(&url))
@@ -6272,7 +6709,7 @@ impl Worker {
             s.playlist_edit_busy = true;
             s.playlist_edit_notice = "正在上传封面…".into();
         });
-        let (client, http, jobs) = (enji_kit::client(), self.http.clone(), self.jobs.clone());
+        let (client, http, jobs) = (enji_kit::client(), self.http().clone(), self.jobs.clone());
         tokio::spawn(async move {
             let result: Result<bool, String> = async {
                 let bytes = tokio::task::spawn_blocking(move || accounts::read_image_bytes(&url))
@@ -6459,8 +6896,15 @@ impl Worker {
         self.sync_opened_current();
         self.show_left(left.position, false);
         self.publish_queue();
-        self.load_panel();
-        self.left_lyrics(&song);
+        let lyrics_visible = self.shared.read(|s| s.desktop_lyrics)
+            || !self.enabled_plugins.is_empty();
+        if lyrics_visible {
+            self.left_lyrics_pending = false;
+            self.left_lyrics(&song);
+        } else {
+            self.left_lyrics_pending = true;
+        }
+        self.left_panel_pending = true;
     }
 
     /// The song left last time stands at `position`, for when it plays.
@@ -6495,8 +6939,16 @@ impl Worker {
         } else {
             up_next::select(&mut self.queue, &mut self.shuffle.order, self.at, index, &mut self.play_next_count)
         };
+        // Ensure local library copies are indexed before resolving playback so
+        // downloaded tracks play from their local files even after a lazy start.
+        self.ensure_library(false);
         // Its covers from this device when they were fetched ahead.
-        let song = crate::covers::localized(self.queue[index].clone());
+        let mut song = crate::covers::localized(self.queue[index].clone());
+        enji_kit::copies::dress(&mut song);
+        self.queue[index] = song.clone();
+        if song.id > 0 {
+            self.ensure_online();
+        }
         self.finish_listening();
         self.begin_listening(&song);
         self.room_song_ended = None;
@@ -6505,7 +6957,10 @@ impl Worker {
         self.seeking = None;
         self.paused = false;
         self.left_at = None;
+        self.left_lyrics_pending = false;
+        self.left_panel_pending = false;
         self.start_at = None;
+        self.now_playing_active = true;
         self.resume.update(&self.queue, index, 0.0, self.play_next_count);
         // More to come before the heart mode runs out.
         if song.id > 0 && index + 3 >= self.queue.len() && self.in_heart_mode() {
@@ -6576,7 +7031,7 @@ impl Worker {
         self.greet_plugins();
         self.fetch_now_artwork(&song);
         self.load_panel();
-        let (client, http, jobs, token) = (enji_kit::client(), self.http.clone(), self.jobs.clone(), self.token);
+        let (client, http, jobs, token) = (enji_kit::client(), self.http().clone(), self.jobs.clone(), self.token);
         if !song.file.is_empty() {
             return self.start_local(song);
         }
@@ -6998,6 +7453,7 @@ impl Worker {
     /// Go on from the playing song with what NetEase picks after it, or
     /// from the first song of the queue that is on NetEase.
     fn enter_heart(&mut self) {
+        self.ensure_playlists();
         let seed = self.queue.get(self.at).into_iter().chain(&self.queue).find(|song| song.id > 0).map(|song| song.id);
         let Some(seed) = seed else {
             self.shared.fail("先播放一首网易云音乐的歌");
@@ -7443,13 +7899,14 @@ impl Worker {
     fn begin_listening(&mut self, song: &Song) {
         // Local songs, below 0, are not on NetEase.
         if song.id > 0 && self.uid > 0 && self.shared.read(|s| s.netease && s.report_listening) {
+            self.ensure_listens();
             self.listens.begin(song.id);
             self.report_listens();
         }
     }
 
     fn finish_listening(&mut self) {
-        if self.listens.finish() {
+        if self.listens_loaded && self.listens.finish() {
             self.report_listens();
         }
     }
@@ -7457,12 +7914,13 @@ impl Worker {
     /// Send NetEase what waits, one request at a time.
     fn report_listens(&mut self) {
         self.reported_at = Instant::now();
-        if self.uid <= 0 || !self.shared.read(|s| s.netease && s.report_listening) {
+        if self.account_sync_pending || self.uid <= 0 || !self.shared.read(|s| s.netease && s.report_listening) {
             return;
         }
         let Some(cookie) = store::cookie() else { return };
+        self.ensure_listens();
         let Some(logs) = self.listens.next_batch() else { return };
-        let (http, jobs) = (self.http.clone(), self.jobs.clone());
+        let (http, jobs) = (self.http().clone(), self.jobs.clone());
         tokio::spawn(async move {
             let taken = send_listens(&http, &cookie, logs).await;
             let _ = jobs.send(Job::Reported(taken));
@@ -7488,6 +7946,7 @@ impl Worker {
     }
 
     fn set_like(&mut self, want: Option<bool>) {
+        self.ensure_online();
         let (song, signed_in) = self.shared.read(|s| (s.current_id, s.login == Login::In));
         // Local songs, below 0, are not on NetEase.
         if song <= 0 {
@@ -9346,7 +9805,7 @@ mod seek_sync_tests {
         };
 
         let worker = Worker {
-            http: reqwest::Client::new(),
+            http: OnceLock::new(),
             jobs,
             shared,
             audio,
@@ -9445,8 +9904,22 @@ mod seek_sync_tests {
             web_ui_observed: (bern::web_ui::available(), bern::web_ui::status()),
             mini_opening_until: None,
             system_fonts: Vec::new(),
+            system_fonts_loaded: true,
+            system_fonts_loading: false,
             ui_lang_observed: bern::platform::ui_language(),
             sleep_timer: SleepTimer::Off,
+            library_loaded: true,
+            initial_rescan_done: true,
+            downloaded_loaded: true,
+            history_loaded: true,
+            listens_loaded: true,
+            now_playing_active: false,
+            left_lyrics_pending: false,
+            left_panel_pending: false,
+            queue_covers_pending: false,
+            account_sync_pending: false,
+            playlists_pending: false,
+            playlists_requested: false,
         };
         enji_kit::live::update(|live| {
             live.progress = progress_at(position, seconds);

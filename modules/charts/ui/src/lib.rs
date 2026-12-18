@@ -43,6 +43,7 @@ pub fn charts_page(app: enji::Client, charts: charts::Client) -> impl View {
                 }
             }
             Watch(value: true) => charts.ensure_loaded()
+            Watch(value: true) => app.ensure_online()
         }
     }
 }

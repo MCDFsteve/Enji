@@ -44,6 +44,8 @@ pub fn search_page(
                 }
                 search_body(app: app, search: search)
                 Watch(value: true) => search.ensure_hot()
+                Watch(value: true) => app.ensure_local(false)
+                Watch(value: true) => app.ensure_online()
                 Watch(value: search.search_tick) => draft.query.set(search.searched)
             }
         }
@@ -86,6 +88,8 @@ pub fn watch_search_page(
                     }
                 }
                 Watch(value: true) => search.ensure_hot()
+                Watch(value: true) => app.ensure_local(false)
+                Watch(value: true) => app.ensure_online()
                 Watch(value: search.search_tick) => draft.query.set(search.searched)
             }
         }
@@ -132,6 +136,8 @@ pub fn phone_search(
                     }
                 }
                 Watch(value: true) => search.ensure_hot()
+                Watch(value: true) => app.ensure_local(false)
+                Watch(value: true) => app.ensure_online()
                 Watch(value: search.search_tick) => draft.query.set(search.searched)
                 Shortcut(key: "escape", enabled: app.overlay_detail == Detail::Page) => draft.finding.set(false)
             }

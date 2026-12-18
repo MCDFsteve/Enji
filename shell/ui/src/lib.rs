@@ -482,6 +482,9 @@ pub fn main_window(
             // A page chosen in the sidebar shows instead of an open playlist;
             // the account's page opens its own playlist, if it has one.
             Watch(value: nav.page) => app.page_changed(nav.page == Page::Library)
+            if draft.bar_queue_open || draft.now_queue_open {
+                Watch(value: true) => app.ensure_queue_covers()
+            }
         }
     }
 }

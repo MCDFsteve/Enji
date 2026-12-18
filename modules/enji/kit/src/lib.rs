@@ -77,20 +77,54 @@ pub fn core_flags() -> Option<CoreFlags> {
     })
 }
 
-fn current() -> &'static RwLock<ApiClient> {
-    static CLIENT: OnceLock<RwLock<ApiClient>> = OnceLock::new();
-    CLIENT.get_or_init(|| RwLock::new(create_client(store::cookie())))
+#[derive(Default)]
+struct ClientSlot {
+    client: Option<ApiClient>,
+    cookie: Option<String>,
+    cookie_set: bool,
+}
+
+fn current() -> &'static RwLock<ClientSlot> {
+    static CLIENT: OnceLock<RwLock<ClientSlot>> = OnceLock::new();
+    CLIENT.get_or_init(|| RwLock::new(ClientSlot::default()))
 }
 
 /// The NetEase client: the account's while one is signed in, anonymous
-/// otherwise.
+/// otherwise. Created lazily on first use and reused across cookie updates
+/// so TLS roots and connection pools are not duplicated.
 pub fn client() -> ApiClient {
-    current().read().unwrap_or_else(|e| e.into_inner()).clone()
+    if let Some(existing) = current().read().unwrap_or_else(|e| e.into_inner()).client.clone() {
+        return existing;
+    }
+    let mut slot = current().write().unwrap_or_else(|e| e.into_inner());
+    if let Some(existing) = slot.client.clone() {
+        return existing;
+    }
+    let cookie = if slot.cookie_set {
+        slot.cookie.clone()
+    } else {
+        let saved = store::cookie();
+        slot.cookie = saved.clone();
+        slot.cookie_set = true;
+        saved
+    };
+    let created = create_client(cookie);
+    slot.client = Some(created.clone());
+    created
 }
 
 /// Sign the client in with an account's cookie, or out with `None`.
+/// Reuses the existing HTTP client when updating to a new cookie instead of
+/// allocating a second `reqwest::Client` and TLS root store.
 pub fn set_cookie(cookie: Option<String>) {
-    *current().write().unwrap_or_else(|e| e.into_inner()) = create_client(cookie);
+    let mut slot = current().write().unwrap_or_else(|e| e.into_inner());
+    slot.cookie = cookie.clone();
+    slot.cookie_set = true;
+    match (slot.client.as_mut(), cookie) {
+        (Some(existing), Some(cookie)) => existing.set_cookie(cookie),
+        (Some(_), None) => slot.client = None,
+        (None, _) => {}
+    }
 }
 
 /// Whether NetEase is on, as the settings were saved: what a module starts

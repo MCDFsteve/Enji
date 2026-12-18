@@ -91,9 +91,14 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     write_res
 }
 
+static WRITER: OnceLock<AsyncWriter> = OnceLock::new();
+
 impl AsyncWriter {
+    fn try_global() -> Option<&'static Self> {
+        WRITER.get()
+    }
+
     fn global() -> &'static Self {
-        static WRITER: OnceLock<AsyncWriter> = OnceLock::new();
         WRITER.get_or_init(|| {
             let state = std::sync::Arc::new((Mutex::new(PendingWrites::default()), Condvar::new()));
             let bg = state.clone();
@@ -175,10 +180,21 @@ pub fn cookie() -> Option<String> {
     text.contains("MUSIC_U=").then(|| text.to_string())
 }
 
+/// Return a queued-but-not-yet-flushed JSON value for `name` (waiting if the
+/// file is mid-write), or `None` when the on-disk file is already up to date.
+/// Allows callers with typed `Deserialize` structs to stream directly from
+/// disk without building an intermediate `serde_json::Value` DOM tree.
+pub fn pending(name: &str) -> Option<serde_json::Value> {
+    let path = dir().join(name);
+    AsyncWriter::try_global()?.pending_or_wait(&path)
+}
+
 /// The JSON kept in `name`; `Null` when there is none.
 pub fn read(name: &str) -> serde_json::Value {
     let path = dir().join(name);
-    if let Some(pending) = AsyncWriter::global().pending_or_wait(&path) {
+    if let Some(writer) = AsyncWriter::try_global()
+        && let Some(pending) = writer.pending_or_wait(&path)
+    {
         return pending;
     }
     fs::read_to_string(&path)
@@ -199,7 +215,9 @@ pub fn write_bytes(name: &str, bytes: Vec<u8>) {
 
 /// Wait until all queued background persistence writes have landed on disk.
 pub fn flush() {
-    AsyncWriter::global().flush();
+    if let Some(writer) = AsyncWriter::try_global() {
+        writer.flush();
+    }
 }
 
 fn plays_path() -> PathBuf {
@@ -209,7 +227,9 @@ fn plays_path() -> PathBuf {
 /// How many times each song was played here, by song id.
 pub fn plays() -> std::collections::HashMap<i64, i64> {
     let path = plays_path();
-    let value = if let Some(pending) = AsyncWriter::global().pending_or_wait(&path) {
+    let value = if let Some(writer) = AsyncWriter::try_global()
+        && let Some(pending) = writer.pending_or_wait(&path)
+    {
         pending
     } else {
         fs::read_to_string(&path)

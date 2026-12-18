@@ -1491,6 +1491,20 @@ pub mod enji {
         fn set_sleep_timer_end_of_track(&mut self) -> Result<(), CommandError>;
         /// Cancel any active sleep timer.
         fn clear_sleep_timer(&mut self) -> Result<(), CommandError>;
+        /// Lazily enumerate system-installed fonts when font settings are opened.
+        fn ensure_fonts(&mut self) -> Result<(), CommandError>;
+        /// Lazily load (and optionally scan) the local music library when needed.
+        fn ensure_local(&mut self, scan: bool) -> Result<(), CommandError>;
+        /// Lazily load play history when the history page is opened.
+        fn ensure_history(&mut self) -> Result<(), CommandError>;
+        /// Lazily load deferred lyrics and panel data for a restored track.
+        fn ensure_lyrics(&mut self) -> Result<(), CommandError>;
+        /// Lazily prefetch upcoming queue covers when a queue popover opens.
+        fn ensure_queue_covers(&mut self) -> Result<(), CommandError>;
+        /// Lazily verify and synchronize the saved NetEase account session.
+        fn ensure_online(&mut self) -> Result<(), CommandError>;
+        /// Lazily fetch the signed-in account's playlists when the library page opens.
+        fn ensure_playlists(&mut self) -> Result<(), CommandError>;
     }
 
     #[events]

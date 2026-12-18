@@ -16,6 +16,7 @@ use enji_kit::{
 use bern::{files::Entry, media::MediaSource};
 use enji_protocol::enji::Song;
 use lofty::{file::AudioFile as _, prelude::*};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
 use std::{
@@ -307,13 +308,175 @@ fn full_dir() -> PathBuf {
     covers_dir().join("full")
 }
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SavedFolder {
+    Path(String),
+    Obj {
+        #[serde(default)]
+        url: String,
+        #[serde(default)]
+        name: String,
+        #[serde(default)]
+        auto_scan: bool,
+    },
+}
+
+#[derive(Deserialize)]
+struct SavedLoudness {
+    #[serde(default)]
+    key: Option<String>,
+    #[serde(default)]
+    tag: Option<Value>,
+}
+
+#[derive(Deserialize)]
+struct SavedTrack {
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    path: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    folder: String,
+    #[serde(default)]
+    lyrics: String,
+    #[serde(default)]
+    hash: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    artists: String,
+    #[serde(default)]
+    album: String,
+    #[serde(default)]
+    seconds: f64,
+    #[serde(default)]
+    cover: String,
+    #[serde(default)]
+    online_cover: String,
+    #[serde(default)]
+    netease_id: i64,
+    #[serde(default)]
+    netease_album: i64,
+    #[serde(default)]
+    netease_artist: i64,
+    #[serde(default)]
+    matched: String,
+    #[serde(default)]
+    size: u64,
+    #[serde(default)]
+    modified: i64,
+    #[serde(default)]
+    added: i64,
+    #[serde(default)]
+    loudness: Option<SavedLoudness>,
+}
+
+#[derive(Deserialize)]
+struct SavedLibrary {
+    #[serde(default = "default_library_version")]
+    version: u64,
+    #[serde(default)]
+    default_music_seeded: bool,
+    #[serde(default)]
+    folders: Vec<SavedFolder>,
+    #[serde(default)]
+    tracks: Vec<SavedTrack>,
+}
+
+fn default_library_version() -> u64 {
+    1
+}
+
 impl Library {
     pub fn load() -> Self {
-        let saved = enji_kit::store::read("library.json");
-        if saved.is_null() {
-            Self::default()
-        } else {
-            Self::from_json(&saved)
+        if let Some(pending) = enji_kit::store::pending("library.json") {
+            return if pending.is_null() { Self::default() } else { Self::from_json(&pending) };
+        }
+        let path = enji_kit::store::dir().join("library.json");
+        let Ok(file) = fs::File::open(path) else {
+            return Self::default();
+        };
+        let Ok(saved) = serde_json::from_reader::<_, SavedLibrary>(BufReader::new(file)) else {
+            return Self::default();
+        };
+        Self::from_saved(saved)
+    }
+
+    fn from_saved(saved: SavedLibrary) -> Self {
+        let version = saved.version;
+        let mut folders: Vec<Folder> = saved
+            .folders
+            .into_iter()
+            .map(|one| match one {
+                SavedFolder::Path(path) => Folder::new(file_url(Path::new(&path))),
+                SavedFolder::Obj { url, name, auto_scan } => Folder { url, name, auto_scan },
+            })
+            .filter(|folder| !folder.url.is_empty())
+            .collect();
+        folders.shrink_to_fit();
+
+        let by_path = |path: &str| {
+            let path = Path::new(path);
+            let folder = folders
+                .iter()
+                .find(|folder| bern::files::file_path(&folder.url).is_some_and(|dir| path.starts_with(dir)))
+                .map(|folder| folder.url.clone())
+                .unwrap_or_default();
+            let name = path.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default();
+            (file_url(path), name, folder)
+        };
+
+        let mut tracks = Vec::with_capacity(saved.tracks.len());
+        for one in saved.tracks {
+            let (url, name, folder) = match one.url {
+                Some(url) => (url, one.name, one.folder),
+                None => by_path(&one.path),
+            };
+            let reread = version < TEXT_REPAIR_VERSION
+                && [&one.title, &one.artists, &one.album].iter().any(|s| has_latin1_supplement(s));
+            let loudness = one.loudness.map(|snapshot| ScannedLoudness {
+                key: snapshot.key.filter(|k| {
+                    k.strip_prefix("local-v1:")
+                        .is_some_and(|hex| hex.len() == 40 && hex.bytes().all(|c| c.is_ascii_hexdigit()))
+                }),
+                tag: snapshot
+                    .tag
+                    .as_ref()
+                    .and_then(Info::from_json)
+                    .filter(|info| info.source() == "replaygain"),
+            });
+            tracks.push(Track {
+                url,
+                name,
+                folder,
+                lyrics: (!one.lyrics.is_empty()).then_some(one.lyrics),
+                hash: one.hash,
+                title: one.title,
+                artists: one.artists,
+                album: one.album,
+                seconds: one.seconds,
+                cover: (!one.cover.is_empty()).then(|| PathBuf::from(one.cover)),
+                online_cover: one.online_cover,
+                netease_id: one.netease_id,
+                netease_album: one.netease_album,
+                netease_artist: one.netease_artist,
+                matched: one.matched,
+                size: one.size,
+                modified: one.modified,
+                added: one.added,
+                reread,
+                loudness,
+            });
+        }
+        tracks.shrink_to_fit();
+
+        Self {
+            tracks,
+            folders,
+            default_music_seeded: saved.default_music_seeded,
         }
     }
 
@@ -1291,15 +1454,16 @@ pub fn id(hash: &str) -> i64 {
 
 /// A track as a song of the library at `index`.
 pub fn song(track: &Track, index: usize) -> Song {
-    let cover = match (&track.cover, track.online_cover.is_empty()) {
-        (Some(cover), _) => MediaSource::new(file_url(cover)),
-        (None, false) => convert::cover(&track.online_cover, 200),
-        (None, true) => MediaSource::new(""),
-    };
-    let artwork = match (&track.cover, track.online_cover.is_empty()) {
-        (Some(cover), _) => MediaSource::new(file_url(cover)),
-        (None, false) => convert::cover(&track.online_cover, 800),
-        (None, true) => MediaSource::new(""),
+    let (cover, artwork) = match (&track.cover, track.online_cover.is_empty()) {
+        (Some(cover), _) => {
+            let source = MediaSource::new(file_url(cover));
+            (source.clone(), source)
+        }
+        (None, false) => (
+            convert::cover(&track.online_cover, 200),
+            convert::cover(&track.online_cover, 800),
+        ),
+        (None, true) => (MediaSource::new(""), MediaSource::new("")),
     };
     Song {
         id: if track.netease_id > 0 { track.netease_id } else { id(&track.hash) },
@@ -1379,7 +1543,9 @@ pub fn library_songs(tracks: &[Track]) -> Vec<Song> {
             }
         }
     }
-    kept.iter().enumerate().map(|(i, track)| song(track, i)).collect()
+    let mut out: Vec<Song> = kept.iter().enumerate().map(|(i, track)| song(track, i)).collect();
+    out.shrink_to_fit();
+    out
 }
 
 #[cfg(test)]
@@ -1409,6 +1575,54 @@ mod tests {
             reread: false,
             loudness: None,
         }
+    }
+
+    #[test]
+    fn streaming_saved_library_matches_value_from_json() {
+        let raw = json!({
+            "version": LIBRARY_VERSION,
+            "default_music_seeded": true,
+            "folders": [
+                { "url": "file:///Music", "name": "Music", "auto_scan": false },
+                "/LegacyMusic"
+            ],
+            "tracks": [
+                {
+                    "url": "file:///Music/a.flac",
+                    "name": "a.flac",
+                    "folder": "file:///Music",
+                    "lyrics": "file:///Music/a.lrc",
+                    "hash": "0123456789abcdef",
+                    "title": "Song A",
+                    "artists": "Artist A",
+                    "album": "Album A",
+                    "seconds": 210.5,
+                    "cover": "/tmp/thumb.jpg",
+                    "online_cover": "",
+                    "netease_id": 12345,
+                    "netease_album": 67,
+                    "netease_artist": 89,
+                    "matched": "manual",
+                    "size": 12345678,
+                    "modified": 1700000000,
+                    "added": 1700000001
+                }
+            ]
+        });
+        let by_value = Library::from_json(&raw);
+        let saved: SavedLibrary = serde_json::from_str(&raw.to_string()).unwrap();
+        let by_stream = Library::from_saved(saved);
+
+        assert_eq!(by_stream.default_music_seeded, by_value.default_music_seeded);
+        assert_eq!(by_stream.folders.len(), by_value.folders.len());
+        assert_eq!(by_stream.folders[0].url, by_value.folders[0].url);
+        assert_eq!(by_stream.folders[1].url, by_value.folders[1].url);
+        assert_eq!(by_stream.tracks.len(), 1);
+        assert_eq!(by_stream.tracks[0].url, by_value.tracks[0].url);
+        assert_eq!(by_stream.tracks[0].title, by_value.tracks[0].title);
+        assert_eq!(by_stream.tracks[0].netease_id, by_value.tracks[0].netease_id);
+        assert_eq!(by_stream.tracks[0].cover, by_value.tracks[0].cover);
+        assert_eq!(by_stream.tracks[0].lyrics, by_value.tracks[0].lyrics);
     }
 
     #[test]

@@ -184,20 +184,19 @@ pub(super) fn build_options(
     out
 }
 
-/// Startup result of registering saved custom fonts and enumerating system fonts.
-pub(super) struct InitializedFonts {
+/// Startup result of registering saved custom fonts without enumerating system fonts.
+pub(super) struct InitializedCustomFonts {
     pub fonts_available: bool,
-    pub system_fonts: Vec<String>,
     pub custom_fonts: Vec<CustomFont>,
     pub cleaned: bool,
 }
 
-/// Re-register persisted custom fonts from `<data_dir>/fonts/` and query system fonts.
-pub(super) fn initialize(saved_custom: &[CustomFont]) -> InitializedFonts {
+/// Re-register persisted custom fonts from `<data_dir>/fonts/` on startup without
+/// invoking expensive OS-wide font enumeration (such as DirectWrite on Windows).
+pub(super) fn initialize_custom(saved_custom: &[CustomFont]) -> InitializedCustomFonts {
     if cfg!(any(target_os = "watchos", target_os = "tvos", target_arch = "wasm32")) {
-        return InitializedFonts {
+        return InitializedCustomFonts {
             fonts_available: false,
-            system_fonts: Vec::new(),
             custom_fonts: Vec::new(),
             cleaned: !saved_custom.is_empty(),
         };
@@ -206,6 +205,7 @@ pub(super) fn initialize(saved_custom: &[CustomFont]) -> InitializedFonts {
     let dir = store::fonts_dir();
     let mut kept = Vec::new();
     let mut cleaned = false;
+    let mut platform_unavailable = false;
 
     for saved in saved_custom {
         if !is_safe_file_name(&saved.file) {
@@ -242,6 +242,7 @@ pub(super) fn initialize(saved_custom: &[CustomFont]) -> InitializedFonts {
             }
             Err(err) if err.code == "platform_unavailable" => {
                 // Host has no font registration service; keep metadata intact without dropping files.
+                platform_unavailable = true;
                 kept.push(saved.clone());
             }
             Err(_) => {
@@ -251,20 +252,25 @@ pub(super) fn initialize(saved_custom: &[CustomFont]) -> InitializedFonts {
         }
     }
 
-    let (fonts_available, system_fonts) = match bern::platform::system_fonts() {
+    InitializedCustomFonts {
+        fonts_available: !platform_unavailable,
+        custom_fonts: kept,
+        cleaned,
+    }
+}
+
+/// Enumerate system-installed font families lazily when the user opens font settings.
+pub(super) fn load_system_fonts() -> (bool, Vec<String>) {
+    if cfg!(any(target_os = "watchos", target_os = "tvos", target_arch = "wasm32")) {
+        return (false, Vec::new());
+    }
+    match bern::platform::system_fonts() {
         Ok(list) => (
             true,
             clean_families(list.into_iter().map(|font| font.family)),
         ),
         Err(err) if err.code == "platform_unavailable" => (false, Vec::new()),
         Err(_) => (true, Vec::new()),
-    };
-
-    InitializedFonts {
-        fonts_available,
-        system_fonts,
-        custom_fonts: kept,
-        cleaned,
     }
 }
 
@@ -602,5 +608,25 @@ mod tests {
         assert!(b.starts_with("test-font-"));
         assert_eq!(a.len(), "test-font-".len() + 8);
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn startup_font_options_preserve_selected_system_fonts_before_enumeration() {
+        let custom = vec![CustomFont {
+            file: "wenkai.ttf".into(),
+            family: "LXGW WenKai".into(),
+            families: vec!["LXGW WenKai".into()],
+        }];
+        let before = build_options(&custom, &[], &["Segoe UI", "LXGW WenKai", "PingFang SC"]);
+        let before_families: Vec<&str> = before.iter().map(|o| o.family.as_str()).collect();
+        assert_eq!(before_families, vec!["", "LXGW WenKai", "Segoe UI", "PingFang SC"]);
+
+        let after = build_options(
+            &custom,
+            &["Arial".into(), "PingFang SC".into(), "Segoe UI".into()],
+            &["Segoe UI", "LXGW WenKai", "PingFang SC"],
+        );
+        let after_families: Vec<&str> = after.iter().map(|o| o.family.as_str()).collect();
+        assert_eq!(after_families, vec!["", "LXGW WenKai", "Arial", "PingFang SC", "Segoe UI"]);
     }
 }
