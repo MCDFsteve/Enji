@@ -29,7 +29,7 @@ pub fn search_page(
     #[session] draft: SearchDraft,
 ) -> impl View {
     ui! {
-        if app.detail != Detail::Page && !app.detail_default_library {
+        if app.detail != Detail::Page && !app.detail_default_library && !app.library_page_active {
             detail_view(app: app)
         } else if window.watch {
             watch_search_page(app: app, search: search)

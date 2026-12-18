@@ -497,6 +497,7 @@ fn state_from_settings(saved: &Value) -> State {
         opened_meta: String::new(),
         opened_is_default: false,
         detail_default_library: false,
+        library_page_active: false,
         opened_has_current: false,
         opened_locate_index: 0,
         opened_locate_tick: 0,
@@ -1475,6 +1476,10 @@ struct Worker {
     details: DetailStacks,
     /// Whether the shell is currently showing the Library page.
     on_library_page: bool,
+    /// Whether `details.base` currently holds the default playlist pinned to the Library page.
+    base_is_default_library: bool,
+    /// Default playlist whose background preload failed off-Library (retried on entering Library).
+    default_library_bg_failed: Option<i64>,
     /// Local files are being matched with NetEase in the background.
     auto_matching: bool,
     /// A scan is reading the folders; another was asked for meanwhile.
@@ -1928,6 +1933,8 @@ pub async fn run(
         local_results: Vec::new(),
         details: DetailStacks::default(),
         on_library_page: false,
+        base_is_default_library: false,
+        default_library_bg_failed: None,
         auto_matching: false,
         scanning: false,
         scan_again: false,
@@ -1991,6 +1998,9 @@ pub async fn run(
             worker.playlists_pending = true;
         } else {
             worker.fetch_account(false);
+            if worker.uid > 0 {
+                worker.ensure_background_default_library();
+            }
         }
     } else if worker.in_heart_mode() {
         worker.set_mode(PlayMode::RepeatAll);
@@ -2152,6 +2162,12 @@ impl Worker {
                 if matches!(self.details.active_top(), Some((Detail::Account, _))) {
                     self.load_profile();
                 }
+                if self.details.base.is_empty()
+                    && !self.details.overlay_active
+                    && let Some(id) = self.configured_default_playlist()
+                {
+                    self.open_default_library(id);
+                }
                 self.show_now_playing(None);
             }
             Job::BeginEditProfile => {
@@ -2294,6 +2310,12 @@ impl Worker {
                 if self.in_heart_mode() {
                     self.set_mode(PlayMode::RepeatAll);
                 }
+                if self.base_is_default_library {
+                    self.base_is_default_library = false;
+                    self.default_library_bg_failed = None;
+                    self.details.base.clear();
+                    self.sync_details();
+                }
                 self.publish_accounts();
             }
             Job::PlaylistsRefreshed => {
@@ -2383,17 +2405,35 @@ impl Worker {
             }
             Job::Back => {
                 if self.details.pop() {
-                    self.sync_details();
+                    if !self.details.overlay_active
+                        && !self.on_library_page
+                        && self.details.base.is_empty()
+                        && let Some(id) = self.configured_default_playlist()
+                    {
+                        self.open_default_library(id);
+                    } else {
+                        self.sync_details();
+                    }
                 }
             }
             Job::SetDetailOverlay(active) => {
                 if self.details.set_overlay(active) {
-                    self.sync_details();
+                    if !active
+                        && !self.on_library_page
+                        && self.details.base.is_empty()
+                        && let Some(id) = self.configured_default_playlist()
+                    {
+                        self.open_default_library(id);
+                    } else {
+                        self.sync_details();
+                    }
                 }
             }
             Job::Close => {
                 self.cancel_open();
                 self.open_incomplete = None;
+                self.default_library_bg_failed = None;
+                self.base_is_default_library = false;
                 self.clear_opened_locate_state();
                 self.details.clear();
                 let overlay_active = self.details.overlay_active;
@@ -2687,30 +2727,106 @@ impl Worker {
                 s.show_plays = shown;
                 save_settings(s);
             }),
-            Job::SetDefaultPlaylist(id) => self.shared.update(|s| {
-                s.default_playlist = id;
-                s.opened_is_default = id != 0 && s.opened.as_ref().is_some_and(|list| list.id == id);
-                if !s.opened_is_default {
-                    s.detail_default_library = false;
+            Job::SetDefaultPlaylist(id) => {
+                let on_library = self.on_library_page;
+                let single_matching_base = !self.details.overlay_active
+                    && self.details.base.len() == 1
+                    && self.details.base.first() == Some(&(Detail::Playlist, id));
+                let was_bg_default =
+                    self.base_is_default_library && !on_library && !self.details.overlay_active;
+                self.default_library_bg_failed = None;
+                self.shared.update(|s| {
+                    s.default_playlist = id;
+                    s.opened_is_default =
+                        id != 0 && s.opened.as_ref().is_some_and(|list| list.id == id);
+                    if id != 0
+                        && s.netease
+                        && s.login == Login::In
+                        && on_library
+                        && single_matching_base
+                    {
+                        s.detail_default_library = true;
+                    } else if !s.opened_is_default || id == 0 {
+                        s.detail_default_library = false;
+                    }
+                    save_settings(s);
+                });
+                let configured = self.configured_default_playlist();
+                if id != 0 && on_library && single_matching_base && configured == Some(id) {
+                    self.base_is_default_library = true;
+                } else if id == 0 || !single_matching_base {
+                    self.base_is_default_library = false;
+                    if was_bg_default {
+                        if let Some(next_id) = configured {
+                            self.open_default_library(next_id);
+                        } else {
+                            self.handle(Job::Close);
+                        }
+                    } else if configured.is_some()
+                        && !on_library
+                        && !self.details.overlay_active
+                        && self.details.base.is_empty()
+                    {
+                        self.ensure_background_default_library();
+                    }
                 }
-                save_settings(s);
-            }),
+            }
             Job::PageChanged(library) => {
                 self.on_library_page = library;
                 if library {
                     self.ensure_playlists();
                 }
-                let (open, signed_in, keep_default_library) = self.shared.read(|s| {
-                    let is_default_only = self.details.overlay.is_empty()
-                        && self.details.base.len() == 1
-                        && self.open_incomplete.is_none()
-                        && s.detail_default_library
-                        && s.detail == Detail::Playlist
-                        && s.default_playlist != 0
-                        && s.opened.as_ref().is_some_and(|list| list.id == s.default_playlist);
-                    (s.default_playlist, s.login == Login::In, is_default_only)
+                let default_id = self.configured_default_playlist();
+                let keep_default_library = default_id.is_some_and(|id| {
+                    self.base_matches_default_library(id)
+                        && self.shared.read(|s| {
+                            s.detail_default_library
+                                && s.detail == Detail::Playlist
+                                && s.opened.as_ref().is_some_and(|list| list.id == id)
+                        })
                 });
                 if keep_default_library {
+                    if !self.details.overlay.is_empty() {
+                        self.details.overlay.clear();
+                        self.sync_details();
+                    }
+                    self.shared.update(|s| {
+                        s.library_page_active = library;
+                    });
+                    if library
+                        && let Some(id) = default_id
+                        && self.default_library_bg_failed == Some(id)
+                        && self.open_task.is_none()
+                    {
+                        self.open_default_library(id);
+                    }
+                    return;
+                }
+                if let Some(id) = default_id {
+                    let promote_in_place = self.details.overlay.is_empty()
+                        && self.details.base.len() == 1
+                        && self.details.base.first() == Some(&(Detail::Playlist, id))
+                        && self.shared.read(|s| {
+                            s.detail == Detail::Playlist
+                                && s.opened.as_ref().is_some_and(|list| list.id == id)
+                        });
+                    if promote_in_place {
+                        self.base_is_default_library = true;
+                        self.default_library_bg_failed = None;
+                        self.shared.update(|s| {
+                            s.detail_default_library = true;
+                            s.opened_is_default = true;
+                            s.library_page_active = library;
+                        });
+                        if self.open_incomplete == Some(id) && self.open_task.is_none() {
+                            self.open_playlist(id, None, true);
+                        }
+                        return;
+                    }
+                    if !self.details.overlay.is_empty() {
+                        self.details.overlay.clear();
+                    }
+                    self.open_default_library(id);
                     return;
                 }
                 let has_detail = self.open_task.is_some()
@@ -2729,12 +2845,9 @@ impl Worker {
                 if has_detail {
                     self.handle(Job::Close);
                 }
-                if library && open != 0 && signed_in {
-                    self.handle(Job::Open(open));
-                    self.shared.update(|s| {
-                        s.detail_default_library = true;
-                    });
-                }
+                self.shared.update(|s| {
+                    s.library_page_active = library;
+                });
             }
             Job::SetQuality(quality) => self.shared.update(|s| {
                 s.quality = quality;
@@ -3735,6 +3848,19 @@ impl Worker {
             }),
             Job::ConfirmDeleteDownload => self.delete_download(),
             Job::PlayPlaylist(id) => {
+                if self.base_is_default_library
+                    && self.details.base.first() != Some(&(Detail::Playlist, id))
+                {
+                    self.base_is_default_library = false;
+                    self.default_library_bg_failed = None;
+                    self.details.base.clear();
+                    let overlay_detail = self.details.overlay_detail();
+                    self.shared.update(|s| {
+                        s.detail = Detail::Page;
+                        s.overlay_detail = overlay_detail;
+                        s.detail_default_library = false;
+                    });
+                }
                 self.play_opened = Some(id);
                 self.open(id, None);
             }
@@ -3877,17 +4003,32 @@ impl Worker {
                     }
                 });
                 self.fulfill_pending_playlist_locate();
-                self.shared.fail(format!("歌单加载失败：{message}"));
+                let silent_bg_default = self.base_is_default_library
+                    && !self.on_library_page
+                    && self.details.base.first() == Some(&(Detail::Playlist, id));
+                if silent_bg_default {
+                    self.default_library_bg_failed = Some(id);
+                } else {
+                    self.shared.fail(format!("歌单加载失败：{message}"));
+                }
             }
             Job::SetNetease(on) => {
                 if !on {
                     self.cancel_open();
                     self.open_incomplete = None;
                     self.clear_opened_locate_state();
+                    if self.base_is_default_library {
+                        self.base_is_default_library = false;
+                        self.default_library_bg_failed = None;
+                        self.details.base.clear();
+                    }
                 }
+                let base_detail = self.details.base_detail();
                 self.shared.update(|s| {
                     s.netease = on;
                     if !on {
+                        s.detail = base_detail;
+                        s.detail_default_library = false;
                         s.opened = None;
                         s.opened_scroll_key.clear();
                         s.opened_loading = false;
@@ -3917,6 +4058,13 @@ impl Worker {
                     } else if self.playlists_requested || self.on_library_page {
                         self.playlists_pending = false;
                         self.refresh();
+                    }
+                    if self.uid > 0
+                        && self.details.base.is_empty()
+                        && !self.details.overlay_active
+                        && let Some(id) = self.configured_default_playlist()
+                    {
+                        self.open_default_library(id);
                     }
                     if self.library_loaded {
                         self.match_library();
@@ -5437,18 +5585,61 @@ impl Worker {
 
     // MARK: Albums and singers
 
+    fn configured_default_playlist(&self) -> Option<i64> {
+        self.shared.read(|s| {
+            (s.netease && s.login == Login::In && s.default_playlist != 0)
+                .then_some(s.default_playlist)
+        })
+    }
+
+    fn base_matches_default_library(&self, id: i64) -> bool {
+        self.base_is_default_library
+            && self.details.base.len() == 1
+            && self.details.base.first() == Some(&(Detail::Playlist, id))
+    }
+
+    fn ensure_background_default_library(&mut self) {
+        if !self.on_library_page
+            && !self.details.overlay_active
+            && self.details.base.is_empty()
+            && let Some(id) = self.configured_default_playlist()
+        {
+            self.open_default_library(id);
+        }
+    }
+
+    /// Atomically replace the base detail with the Library page's default
+    /// playlist so the UI never flashes `Detail::Page` or another tab's detail.
+    fn open_default_library(&mut self, id: i64) {
+        self.default_library_bg_failed = None;
+        self.clear_opened_locate_state();
+        self.details.base.clear();
+        self.details.base.push((Detail::Playlist, id));
+        self.base_is_default_library = true;
+        self.open_playlist(id, None, true);
+    }
+
     /// `kind` `id` opened over what is open; opened already on top, nothing
     /// more.
     fn push(&mut self, kind: Detail, id: i64) {
-        if !self.details.overlay_active
-            && !self.on_library_page
-            && self.shared.read(|s| s.detail_default_library)
-        {
+        if !self.details.overlay_active && !self.on_library_page && self.base_is_default_library {
             self.details.base.clear();
+            self.base_is_default_library = false;
+            self.default_library_bg_failed = None;
         }
         self.details.push(kind.clone(), id);
+        if !self.details.overlay_active {
+            self.base_is_default_library = self.on_library_page
+                && self.details.base.len() == 1
+                && kind == Detail::Playlist
+                && self.configured_default_playlist() == Some(id);
+            if !self.base_is_default_library {
+                self.default_library_bg_failed = None;
+            }
+        }
         let base = self.details.base_detail();
         let overlay = self.details.overlay_detail();
+        let detail_default_library = self.base_is_default_library;
         self.shared.update(|s| {
             match kind {
                 Detail::Playlist if s.opened.as_ref().map(|list| list.id) != Some(id) => {
@@ -5470,7 +5661,7 @@ impl Worker {
             }
             s.detail = base;
             s.overlay_detail = overlay;
-            s.detail_default_library = false;
+            s.detail_default_library = detail_default_library;
         });
     }
 
@@ -5483,6 +5674,8 @@ impl Worker {
         let Some((kind, id)) = self.details.active_top() else {
             self.cancel_open();
             self.open_incomplete = None;
+            self.base_is_default_library = false;
+            self.default_library_bg_failed = None;
             self.clear_opened_locate_state();
             return self.shared.update(|s| {
                 s.detail = Detail::Page;
@@ -5518,6 +5711,17 @@ impl Worker {
             Detail::Account => Some(id),
             Detail::Page => None,
         });
+        if !overlay_active {
+            let default_id = self.configured_default_playlist();
+            self.base_is_default_library = self.details.base.len() == 1
+                && kind == Detail::Playlist
+                && default_id == Some(id)
+                && (self.on_library_page || self.base_is_default_library);
+            if !self.base_is_default_library {
+                self.default_library_bg_failed = None;
+            }
+        }
+        let detail_default_library = self.base_is_default_library;
         self.shared.update(|s| {
             if shown != Some(id) {
                 match kind {
@@ -5531,12 +5735,7 @@ impl Worker {
             s.detail = base;
             s.overlay_detail = overlay;
             s.detail_overlay = overlay_active;
-            s.detail_default_library = self.on_library_page
-                && !overlay_active
-                && self.details.base.len() == 1
-                && kind == Detail::Playlist
-                && s.default_playlist != 0
-                && s.default_playlist == id;
+            s.detail_default_library = detail_default_library;
         });
         let reload_playlist = kind == Detail::Playlist && self.open_incomplete == Some(id);
         if shown != Some(id) || reload_playlist {
@@ -6099,6 +6298,10 @@ impl Worker {
     /// available, otherwise showing metadata + the first screen first and
     /// streaming the remaining tracks concurrently in the background.
     fn open(&mut self, id: i64, known: Option<Playlist>) {
+        self.open_playlist(id, known, false);
+    }
+
+    fn open_playlist(&mut self, id: i64, known: Option<Playlist>, as_default_library: bool) {
         self.cancel_open();
         self.last_playlist_locate = None;
         let generation = self.open_generation;
@@ -6108,8 +6311,29 @@ impl Worker {
         let before_mem = self.kept.lock().unwrap_or_else(|e| e.into_inner()).get(&(uid, id)).cloned();
         let is_dirty = self.dirty_playlists.remove(&(uid, id));
         let (start_order, start_reversed) = self.shared.read(|s| (s.order.clone(), s.order_reversed));
+        let base_detail = self.details.base_detail();
+        let overlay_detail = self.details.overlay_detail();
+        let overlay_active = self.details.overlay_active;
+        let library_page_active = self.on_library_page;
 
         self.shared.update(|s| {
+            if as_default_library {
+                s.detail = base_detail;
+                s.overlay_detail = overlay_detail;
+                s.detail_overlay = overlay_active;
+                s.detail_default_library = true;
+                s.library_page_active = library_page_active;
+                if !overlay_active {
+                    s.album = None;
+                    s.album_scroll_key.clear();
+                    s.artist = None;
+                    s.artist_scroll_key.clear();
+                    s.user = None;
+                    s.user_scroll_key.clear();
+                    s.user_loading = false;
+                    s.user_error.clear();
+                }
+            }
             let known = known.or_else(|| s.mine.iter().find(|p| p.id == id).cloned());
             s.opened = Some(known.unwrap_or(Playlist {
                 id,
@@ -6121,6 +6345,7 @@ impl Worker {
             }));
             s.opened_scroll_key = scroll_key("playlist", id);
             s.opened_owned = false;
+            s.opened_is_default = s.default_playlist == id;
             s.opened_songs.clear();
             s.opened_description.clear();
             s.opened_owner_id = 0;
@@ -6546,12 +6771,17 @@ impl Worker {
         store::forget_cookie();
         enji_kit::set_cookie(None);
         self.details.remove_kind(&Detail::Account);
-        self.sync_details();
+        if self.base_is_default_library {
+            self.base_is_default_library = false;
+            self.default_library_bg_failed = None;
+            self.details.base.clear();
+        }
         self.shared.update(|s| {
             s.login = Login::Out;
             s.nickname.clear();
             s.avatar = MediaSource::new("");
         });
+        self.sync_details();
         self.publish_accounts();
     }
 
@@ -9889,6 +10119,8 @@ mod seek_sync_tests {
             local_results: Vec::new(),
             details: DetailStacks::default(),
             on_library_page: false,
+            base_is_default_library: false,
+            default_library_bg_failed: None,
             auto_matching: false,
             scanning: false,
             scan_again: false,
@@ -10097,5 +10329,104 @@ mod seek_sync_tests {
         assert_eq!(enji_kit::live::read(|l| l.progress), progress_at(120.0, 200.0));
         assert_eq!(enji_kit::live::read(|l| l.elapsed.clone()), "2:00");
         assert_eq!(left_worker.shared.read(|s| s.line), 2);
+    }
+
+    #[test]
+    fn default_library_playlist_stays_ready_across_tab_switches_and_overlays() {
+        let _live = LiveResetGuard::lock();
+        let _rt = enji_kit::runtime().enter();
+        let (mut worker, _probe, _rx) = make_worker(0, 200.0, Vec::new(), true, 0.0, None);
+        worker.uid = 7;
+        worker.shared.update(|s| {
+            s.netease = true;
+            s.login = Login::In;
+            s.default_playlist = 101;
+        });
+
+        // Off-Library launch preloads the default playlist in the background.
+        worker.ensure_background_default_library();
+        assert!(worker.base_is_default_library);
+        assert_eq!(worker.open_incomplete, Some(101));
+        assert_eq!(
+            worker.shared.read(|s| (
+                s.detail.clone(),
+                s.detail_default_library,
+                s.library_page_active,
+                s.opened.as_ref().map(|p| p.id),
+            )),
+            (Detail::Playlist, true, false, Some(101)),
+        );
+
+        // Switching to Library keeps the in-flight default playlist without closing it.
+        let gen_before = worker.open_generation;
+        worker.handle(Job::PageChanged(true));
+        assert_eq!(worker.open_generation, gen_before);
+        assert!(worker.shared.read(|s| s.detail_default_library && s.library_page_active));
+
+        // Backing out inside Library shows the Library overview instead of forcing reopen.
+        worker.handle(Job::Back);
+        assert!(!worker.base_is_default_library);
+        assert_eq!(
+            worker.shared.read(|s| (s.detail.clone(), s.detail_default_library, s.library_page_active)),
+            (Detail::Page, false, true),
+        );
+
+        // Leaving Library re-arms the background default playlist for the next visit.
+        worker.handle(Job::PageChanged(false));
+        assert!(worker.base_is_default_library);
+        assert_eq!(
+            worker.shared.read(|s| (
+                s.detail.clone(),
+                s.detail_default_library,
+                s.library_page_active,
+                s.opened.as_ref().map(|p| p.id),
+            )),
+            (Detail::Playlist, true, false, Some(101)),
+        );
+
+        // Opening and closing the search overlay off-Library must keep detail_default_library intact.
+        worker.handle(Job::SetDetailOverlay(true));
+        worker.push(Detail::Album, 88);
+        assert!(worker.base_is_default_library);
+        assert!(worker.shared.read(|s| s.detail_default_library));
+        worker.handle(Job::SetDetailOverlay(false));
+        assert!(worker.base_is_default_library);
+        assert_eq!(
+            worker.shared.read(|s| (s.detail.clone(), s.detail_default_library, s.overlay_detail.clone())),
+            (Detail::Playlist, true, Detail::Page),
+        );
+
+        // Opening a detail on another tab replaces the background default; backing out restores it.
+        worker.push(Detail::Album, 99);
+        assert!(!worker.base_is_default_library);
+        assert_eq!(
+            worker.shared.read(|s| (s.detail.clone(), s.detail_default_library)),
+            (Detail::Album, false),
+        );
+        worker.handle(Job::Back);
+        assert!(worker.base_is_default_library);
+        assert_eq!(
+            worker.shared.read(|s| (
+                s.detail.clone(),
+                s.detail_default_library,
+                s.opened.as_ref().map(|p| p.id),
+            )),
+            (Detail::Playlist, true, Some(101)),
+        );
+
+        // Background preload failure off-Library stays silent and retries on entering Library.
+        let failed_gen = worker.open_generation;
+        worker.handle(Job::PlaylistFailed {
+            id: 101,
+            generation: failed_gen,
+            message: "offline".into(),
+        });
+        assert_eq!(worker.default_library_bg_failed, Some(101));
+        assert!(!worker.shared.read(|s| s.has_error));
+        worker.handle(Job::PageChanged(true));
+        assert_eq!(worker.default_library_bg_failed, None);
+        assert!(worker.open_generation > failed_gen);
+
+        worker.cancel_open();
     }
 }

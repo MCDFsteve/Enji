@@ -13,7 +13,7 @@ use enji_ui::{
 pub fn charts_page(app: enji::Client, charts: charts::Client) -> impl View {
     ui! {
         Stack {
-            if app.detail != Detail::Page && !app.detail_default_library {
+            if app.detail != Detail::Page && !app.detail_default_library && !app.library_page_active {
                 detail_view(app: app)
             } else if window.watch {
                 ScrollView(restore_key: "watch_charts") {

@@ -217,6 +217,7 @@ fn sync_fields(src: &State, dst: &mut State, check_vecs: bool, dirty: &mut Vec<u
         opened_owned,
         opened_is_default,
         detail_default_library,
+        library_page_active,
         opened_has_current,
         opened_locate_index,
         opened_locate_tick,
@@ -513,6 +514,7 @@ fn sync_fields(src: &State, dst: &mut State, check_vecs: bool, dirty: &mut Vec<u
     sync_copy(opened_owned, src.opened_owned, F::OPENED_OWNED, dirty);
     sync_copy(opened_is_default, src.opened_is_default, F::OPENED_IS_DEFAULT, dirty);
     sync_copy(detail_default_library, src.detail_default_library, F::DETAIL_DEFAULT_LIBRARY, dirty);
+    sync_copy(library_page_active, src.library_page_active, F::LIBRARY_PAGE_ACTIVE, dirty);
     sync_copy(opened_has_current, src.opened_has_current, F::OPENED_HAS_CURRENT, dirty);
     sync_copy(opened_locate_index, src.opened_locate_index, F::OPENED_LOCATE_INDEX, dirty);
     sync_copy(opened_locate_tick, src.opened_locate_tick, F::OPENED_LOCATE_TICK, dirty);

@@ -638,17 +638,21 @@ pub fn watch_shell(
 #[component]
 pub fn page_view(app: enji::Client, page: Page, active: bool) -> impl View {
     ui! {
-        if (page == Page::Library && app.detail_default_library && app.detail != Detail::Page) || (active && !app.detail_default_library && app.detail != Detail::Page) {
-            detail_view(app: app)
+        if (page == Page::Library && app.detail_default_library && app.detail != Detail::Page)
+            || (active && !app.detail_default_library && app.detail != Detail::Page && ((page == Page::Library && app.library_page_active) || (page != Page::Library && !app.library_page_active)))
+        {
+            detail_layer(app: app, detail: app.detail, active: active && !app.detail_overlay)
         } else {
             match page {
                 Page::Library => {
-                    if window.watch || window.compact || window.short && !window.tv {
-                        mine_page(app: app)
-                    } else if app.netease || window.tv {
-                        library_page(app: app)
-                    } else {
-                        local_page(app: app)
+                    if app.library_page_active || !app.netease || app.login != Login::In || app.default_playlist == 0 {
+                        if window.watch || window.compact || window.short && !window.tv {
+                            mine_page(app: app)
+                        } else if app.netease || window.tv {
+                            library_page(app: app)
+                        } else {
+                            local_page(app: app)
+                        }
                     }
                 }
                 // A TV or watch has no folders to choose music from.
