@@ -3649,7 +3649,12 @@ impl Worker {
                 let jobs = self.jobs.clone();
                 tokio::spawn(async move {
                     let package = if listing.package.starts_with("http://") || listing.package.starts_with("https://") {
-                        plugins::download::read_package(&listing.package, &listing.pack).await
+                        plugins::download::read_package(
+                            &listing.package,
+                            &listing.pack,
+                            listing.sha256.as_deref(),
+                        )
+                        .await
                     } else {
                         std::fs::read(&listing.package).map_err(|e| e.to_string())
                     };

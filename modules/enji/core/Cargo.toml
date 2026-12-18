@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 bern.workspace = true
+aimes-plugin-mirror-client.workspace = true
 enji-protocol.workspace = true
 ncm-api-rs.workspace = true
 tokio.workspace = true

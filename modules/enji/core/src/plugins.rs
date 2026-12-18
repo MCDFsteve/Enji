@@ -71,6 +71,7 @@ pub fn dir() -> PathBuf {
 pub struct Listing {
     pub pack: Pack,
     pub package: String,
+    pub sha256: Option<String>,
 }
 
 /// The indexes to read.
@@ -104,7 +105,8 @@ pub fn listings(index: &str, text: &str) -> Vec<Listing> {
         .filter_map(|entry| {
             let pack = Pack::from_json(entry).ok()?;
             let package = Some(manifest::text(entry, "package")).filter(|package| !package.is_empty())?;
-            Some(Listing { pack, package: beside(index, &package) })
+            let sha256 = Some(manifest::text(entry, "sha256")).filter(|hash| !hash.is_empty());
+            Some(Listing { pack, package: beside(index, &package), sha256 })
         })
         .collect()
 }
@@ -452,12 +454,18 @@ mod tests {
 
     #[test]
     fn index_entries_find_their_packages_beside_the_index() {
+        let hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         let found = listings(
             "https://host/repo/plugins.json",
-            r#"{"plugins":[{"id":"a.b","name":"A","version":"1","package":"dist/a.b-1.enj"},{"id":"c","name":"C","version":"1"}]}"#,
+            &format!(
+                r#"{{"plugins":[{{"id":"a.b","name":"A","version":"1","package":"dist/a.b-1.enj","sha256":"{hash}"}},{{"id":"d.e","name":"D","version":"1","package":"dist/d.e-1.enj"}},{{"id":"c","name":"C","version":"1"}}]}}"#
+            ),
         );
-        assert_eq!(found.len(), 1);
+        assert_eq!(found.len(), 2);
         assert_eq!(found[0].package, "https://host/repo/dist/a.b-1.enj");
+        assert_eq!(found[0].sha256.as_deref(), Some(hash));
+        assert_eq!(found[1].package, "https://host/repo/dist/d.e-1.enj");
+        assert_eq!(found[1].sha256, None);
     }
 
     #[test]
