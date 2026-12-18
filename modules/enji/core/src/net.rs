@@ -754,6 +754,8 @@ fn state_from_settings(saved: &Value) -> State {
         mini_lyric_size: 12.79,
         mini_lyric_opacity: 1.0,
         mini_lyric_text: "Enji Music".into(),
+        mini_lyric_duration: 8.0,
+        mini_lyric_key: String::new(),
         mini_queue: Vec::new(),
         mini_has_queue: false,
         ui_font,
@@ -771,7 +773,8 @@ fn state_from_settings(saved: &Value) -> State {
 
 fn sync_mini_lyric_text(s: &mut State) {
     let lyric = s.lyric_now.trim();
-    let next_text = if !lyric.is_empty() {
+    let has_lyric = !lyric.is_empty();
+    let next_text = if has_lyric {
         lyric
     } else if let Some(title) = s.current.as_ref().map(|c| c.name.trim()).filter(|t| !t.is_empty()) {
         title
@@ -781,6 +784,35 @@ fn sync_mini_lyric_text(s: &mut State) {
     if s.mini_lyric_text != next_text {
         s.mini_lyric_text.clear();
         s.mini_lyric_text.push_str(next_text);
+    }
+
+    s.mini_lyric_duration = if has_lyric && s.line >= 0 {
+        let idx = s.line as usize;
+        match (s.lyrics.get(idx), s.lyrics.get(idx + 1)) {
+            (Some(cur), Some(next)) if next.time > cur.time => {
+                (next.time - cur.time).clamp(2.5, 16.0)
+            }
+            _ => 8.0,
+        }
+    } else {
+        8.0
+    };
+
+    let line_tag = if has_lyric { s.line } else { -1 };
+    let key_matches = {
+        let mut parts = s.mini_lyric_key.splitn(3, ':');
+        parts.next().and_then(|v| v.parse::<i64>().ok()) == Some(s.current_id)
+            && parts.next().and_then(|v| v.parse::<i64>().ok()) == Some(line_tag)
+            && parts.next() == Some(next_text)
+    };
+    if !key_matches {
+        use std::fmt::Write;
+        s.mini_lyric_key.clear();
+        let _ = write!(
+            &mut s.mini_lyric_key,
+            "{}:{}:{}",
+            s.current_id, line_tag, next_text
+        );
     }
 }
 
@@ -9737,6 +9769,8 @@ mod mini_window_tests {
         assert_eq!(defaults.mini_appearance, "system");
         assert_eq!(defaults.mini_lyric_effect_name, "shadow");
         assert_eq!(defaults.mini_lyric_text, "Enji Music");
+        assert!((defaults.mini_lyric_duration - 8.0).abs() < 1e-6);
+        assert_eq!(defaults.mini_lyric_key, "0:-1:Enji Music");
 
         let mut custom = state_from_settings(&json!({
             "appearance": "Dark",
@@ -9822,9 +9856,37 @@ mod mini_window_tests {
         assert!(s.mini_queue[1].alt);
         assert!(s.mini_queue[1].current);
 
+        s.current_id = 2;
+        s.lyrics = vec![
+            enji_protocol::enji::LyricLine {
+                key: 0,
+                time: 10.0,
+                text: "Active lyric line".into(),
+                translation: String::new(),
+                translated: false,
+                current: true,
+                word_path: String::new(),
+                ruby: String::new(),
+                blur: 0.0,
+            },
+            enji_protocol::enji::LyricLine {
+                key: 1,
+                time: 14.5,
+                text: "Next lyric line".into(),
+                translation: String::new(),
+                translated: false,
+                current: false,
+                word_path: String::new(),
+                ruby: String::new(),
+                blur: 0.0,
+            },
+        ];
+        s.line = 0;
         s.lyric_now = "  Active lyric line  ".into();
         sync_mini_derived(&mut s);
         assert_eq!(s.mini_lyric_text, "Active lyric line");
+        assert!((s.mini_lyric_duration - 4.5).abs() < 1e-6);
+        assert_eq!(s.mini_lyric_key, "2:0:Active lyric line");
     }
 }
 

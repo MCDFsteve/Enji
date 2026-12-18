@@ -6459,8 +6459,8 @@ pub fn mini_window(app: enji::Client, #[session] draft: MiniDraft) -> impl View 
                 Row(gap: 0, height: 48, padding_x: 5, align: center) {
                     mini_cover(app: app)
                     Row(gap: 0, padding_x: 8, height: 48, align: center) {
-                        Spacer
                         if window.hovered {
+                            Spacer
                             Row(gap: 10, align: center) {
                                 IconButton(id: mini_win_prev, icon: "backward.end.fill", font_size: 13, height: 26, prominence: plain, variant: mini_ctrl, enabled: app.current_id != 0, label: tr! { "zh-Hans" => "上一首", "en" => "Previous" }) => app.previous_song()
                                 if app.playing {
@@ -6470,10 +6470,12 @@ pub fn mini_window(app: enji::Client, #[session] draft: MiniDraft) -> impl View 
                                 }
                                 IconButton(id: mini_win_next, icon: "forward.end.fill", font_size: 13, height: 26, prominence: plain, variant: mini_ctrl, enabled: app.current_id != 0, label: tr! { "zh-Hans" => "下一首", "en" => "Next" }) => app.next_song()
                             }
+                            Spacer
                         } else {
-                            Text(content: app.mini_lyric_text, font_size: app.mini_lyric_size, opacity: app.mini_lyric_opacity, bold: true, lines: 1, effect: app.mini_lyric_effect_name, font_family: app.lyric_font)
+                            Marquee(duration: app.mini_lyric_duration, paused: !app.playing, mode: overflow, align: center, reset_key: app.mini_lyric_key) {
+                                Text(content: app.mini_lyric_text, font_size: app.mini_lyric_size, opacity: app.mini_lyric_opacity, bold: true, lines: 1, effect: app.mini_lyric_effect_name, font_family: app.lyric_font)
+                            }
                         }
-                        Spacer
                     }
                     Row(gap: 4, align: center) {
                         Stack(width: 26, height: 26, align: center, opacity: if app.login == Login::In && app.current_id > 0 { 1.0 } else { 0.38 }) {
@@ -6655,9 +6657,9 @@ pub fn mini_lyric_strip(app: enji::Client) -> impl View {
                 }
             }
             Row(padding_x: 12, align: center) {
-                Spacer
-                Text(content: app.mini_lyric_text, font_size: app.mini_lyric_size, opacity: app.mini_lyric_opacity, bold: true, lines: 1, effect: app.mini_lyric_effect_name, font_family: app.lyric_font)
-                Spacer
+                Marquee(duration: app.mini_lyric_duration, paused: !app.playing, mode: overflow, align: center, reset_key: app.mini_lyric_key) {
+                    Text(content: app.mini_lyric_text, font_size: app.mini_lyric_size, opacity: app.mini_lyric_opacity, bold: true, lines: 1, effect: app.mini_lyric_effect_name, font_family: app.lyric_font)
+                }
             }
         }
     }

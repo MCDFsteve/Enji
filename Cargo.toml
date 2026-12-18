@@ -41,8 +41,8 @@ codegen-units = 1
 
 [workspace.dependencies]
 # Framework and build tool use the same immutable source commit.
-bern = { git = "https://github.com/AimesSoft/Bern.git", rev = "1d8bc3be01a4f42b119ca698cb090092236dd44e" }
-bern-script = { git = "https://github.com/AimesSoft/Bern.git", rev = "1d8bc3be01a4f42b119ca698cb090092236dd44e" }
+bern = { git = "https://github.com/AimesSoft/Bern.git", rev = "d937fd9a9bb782d9aaca4f6a6b64f846c49df813" }
+bern-script = { git = "https://github.com/AimesSoft/Bern.git", rev = "d937fd9a9bb782d9aaca4f6a6b64f846c49df813" }
 aimes-plugin-mirror-client = { git = "https://github.com/AimesSoft/plugin-mirror.git", rev = "cf426735c8641c9a2baa5f5e07642fe189754782", features = ["reqwest"] }
 enji-protocol = { path = "modules/enji/protocol" }
 enji-kit = { path = "modules/enji/kit" }

@@ -1190,6 +1190,13 @@ pub mod enji {
         /// Current lyric line with fallback `lyric_now -> title -> "Enji Music"`.
         #[content]
         pub mini_lyric_text: String,
+        /// Target scroll duration (seconds) for an overflowing Mini lyric line,
+        /// derived from the active lyric line span (`2.5..=16.0`, fallback `8.0`).
+        pub mini_lyric_duration: f64,
+        /// Change key resetting the Mini lyric overflow marquee when the active
+        /// song, lyric line index, or fallback text changes.
+        #[content]
+        pub mini_lyric_key: String,
         /// Compact rows backing the Mini window's 10-row queue drawer.
         #[keyed(index)]
         pub mini_queue: Vec<MiniQueueRow>,

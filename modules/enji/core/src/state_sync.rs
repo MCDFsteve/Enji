@@ -116,6 +116,13 @@ fn sync_lyrics_line(src: &State, dst: &mut State, dirty: &mut Vec<usize>) {
     sync_eq(&mut dst.lyric_next, &src.lyric_next, F::LYRIC_NEXT, dirty);
     sync_eq(&mut dst.lyric_next_ruby, &src.lyric_next_ruby, F::LYRIC_NEXT_RUBY, dirty);
     sync_eq(&mut dst.mini_lyric_text, &src.mini_lyric_text, F::MINI_LYRIC_TEXT, dirty);
+    sync_f64(
+        &mut dst.mini_lyric_duration,
+        src.mini_lyric_duration,
+        F::MINI_LYRIC_DURATION,
+        dirty,
+    );
+    sync_eq(&mut dst.mini_lyric_key, &src.mini_lyric_key, F::MINI_LYRIC_KEY, dirty);
     sync_eq(&mut dst.lyrics_near, &src.lyrics_near, F::LYRICS_NEAR, dirty);
 
     if dst.lyrics.len() == src.lyrics.len()
@@ -420,6 +427,8 @@ fn sync_fields(src: &State, dst: &mut State, check_vecs: bool, dirty: &mut Vec<u
         mini_lyric_size,
         mini_lyric_opacity,
         mini_lyric_text,
+        mini_lyric_duration,
+        mini_lyric_key,
         mini_queue,
         mini_has_queue,
         ui_font,
@@ -726,6 +735,13 @@ fn sync_fields(src: &State, dst: &mut State, check_vecs: bool, dirty: &mut Vec<u
     sync_f64(mini_lyric_size, src.mini_lyric_size, F::MINI_LYRIC_SIZE, dirty);
     sync_f64(mini_lyric_opacity, src.mini_lyric_opacity, F::MINI_LYRIC_OPACITY, dirty);
     sync_eq(mini_lyric_text, &src.mini_lyric_text, F::MINI_LYRIC_TEXT, dirty);
+    sync_f64(
+        mini_lyric_duration,
+        src.mini_lyric_duration,
+        F::MINI_LYRIC_DURATION,
+        dirty,
+    );
+    sync_eq(mini_lyric_key, &src.mini_lyric_key, F::MINI_LYRIC_KEY, dirty);
     sync_copy(mini_has_queue, src.mini_has_queue, F::MINI_HAS_QUEUE, dirty);
     sync_eq(ui_font, &src.ui_font, F::UI_FONT, dirty);
     sync_eq(lyric_font, &src.lyric_font, F::LYRIC_FONT, dirty);
