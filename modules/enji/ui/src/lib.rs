@@ -5849,7 +5849,7 @@ pub fn playback_settings(app: enji::Client, #[session] draft: MainDraft) -> impl
                                 Row(gap: 12, padding_x: 16, padding_y: 10, align: center) {
                                     Column(width: 22, align: center) {
                                         Stack(variant: quiet) {
-                                            Label(title: tr! { "zh-Hans" => "国内 IP", "en" => "China IP" }, icon: "network", display: icon, font_size: 15)
+                                            Label(title: tr! { "zh-Hans" => "国内 IP", "en" => "China IP" }, icon: "server.rack", display: icon, font_size: 15)
                                         }
                                     }
                                     Text(content: tr! { "zh-Hans" => "国内 IP", "en" => "China IP" })
