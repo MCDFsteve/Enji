@@ -7,7 +7,7 @@
 use bern::prelude::*;
 use enji_protocol::enji::{
     self, CopyKind, DesktopLyricValue, Detail, Login, LowPowerMode, LyricAlign, LyricLine,
-    LyricSize, Panel, PlayMode, Source,
+    LyricSize, Panel, PlayMode, RuntimeLogEntry, RuntimeLogLevel, Source,
 };
 
 /// What a phone's own tab shows: its overview, or one of the lists it
@@ -34,6 +34,7 @@ pub enum SettingsRoute {
     Features,
     Plugins,
     WebUi,
+    RuntimeLogs,
 }
 
 #[bern::session]
@@ -92,6 +93,13 @@ pub struct MainDraft {
     pub edit_playlist_name: String,
     pub edit_playlist_desc: String,
     pub cover_file: MediaSource,
+    /// Runtime log viewer filters and export target.
+    pub log_keyword: String,
+    #[initial(true)]
+    pub log_auto_scroll: bool,
+    pub log_export_path: String,
+    /// Shows the compact runtime log view inside Watch settings.
+    pub watch_logs_open: bool,
 }
 
 // MARK: - Sidebar
@@ -5263,6 +5271,17 @@ pub fn settings_page(app: enji::Client, #[session] draft: MainDraft) -> impl Vie
                                         }
                                     }
                                 }
+                                Column(padding_x: 16) { Divider }
+                                NavLink(id: settings_runtime_logs, route: SettingsRoute::RuntimeLogs) {
+                                    Row(gap: 12, align: center) {
+                                        Column(width: 22, align: center) {
+                                            Stack(variant: quiet) {
+                                                Label(title: tr! { "zh-Hans" => "运行日志", "en" => "Runtime Logs" }, icon: "list.bullet.rectangle", display: icon, font_size: 15)
+                                            }
+                                        }
+                                        Text(content: tr! { "zh-Hans" => "运行日志", "en" => "Runtime Logs" })
+                                    }
+                                }
                             }
                         }
                         Stack(variant: card) {
@@ -5290,6 +5309,7 @@ pub fn settings_page(app: enji::Client, #[session] draft: MainDraft) -> impl Vie
                         SettingsRoute::Features => { optional_settings(app: app) }
                         SettingsRoute::Plugins => { plugins_settings(app: app) }
                         SettingsRoute::WebUi => { web_ui_settings(app: app) }
+                        SettingsRoute::RuntimeLogs => { runtime_logs_settings(app: app) }
                     }
                 }
             }
@@ -6339,8 +6359,296 @@ pub fn web_ui_settings(app: enji::Client, #[session] draft: MainDraft) -> impl V
 }
 
 #[component]
-pub fn watch_settings_list(app: enji::Client) -> impl View {
+pub fn runtime_logs_settings(app: enji::Client, #[session] draft: MainDraft) -> impl View {
     ui! {
+        Column(gap: 0) {
+            Column(gap: 12, padding_x: if window.compact { 16 } else { 32 }, padding_y: if window.compact { 12 } else { 20 }) {
+                if window.compact {
+                    Column(gap: 10, align: leading) {
+                        Text(content: tr! { "zh-Hans" => "运行日志", "en" => "Runtime Logs" }, style: large_title)
+                        Flow(gap: 8) {
+                            if !window.tv && !window.watch {
+                                Button(
+                                    id: copy_runtime_logs_compact,
+                                    label: tr! { "zh-Hans" => "复制", "en" => "Copy" },
+                                    icon: "square.on.square",
+                                    shape: capsule
+                                ) => app.copy_runtime_logs(app.runtime_log_level, draft.log_keyword, 500)
+                                Button(
+                                    id: export_runtime_logs_compact,
+                                    label: tr! { "zh-Hans" => "导出", "en" => "Export" },
+                                    icon: "square.and.arrow.up",
+                                    shape: capsule,
+                                    save: draft.log_export_path,
+                                    suggested_name: tr! { "zh-Hans" => "enji-runtime.log", "en" => "enji-runtime.log" },
+                                    files: ".log .txt"
+                                ) => app.export_runtime_logs(draft.log_export_path, app.runtime_log_level, draft.log_keyword, 500)
+                            }
+                            Button(
+                                id: clear_runtime_logs_compact,
+                                label: tr! { "zh-Hans" => "清空", "en" => "Clear" },
+                                icon: "trash",
+                                shape: capsule,
+                                role: destructive
+                            ) => app.clear_runtime_logs()
+                        }
+                    }
+                    TextInput(
+                        id: runtime_log_keyword_compact,
+                        label: tr! { "zh-Hans" => "筛选日志", "en" => "Filter Logs" },
+                        label_hidden: true,
+                        value: draft.log_keyword,
+                        prompt: tr! { "zh-Hans" => "搜索模块或内容", "en" => "Filter target or message" }
+                    )
+                    Row(gap: 12, align: center) {
+                        Picker(
+                            id: runtime_log_level_compact,
+                            label: tr! { "zh-Hans" => "级别", "en" => "Level" },
+                            label_hidden: true,
+                            selected: app.runtime_log_level,
+                            style: menu
+                        ) => app.set_runtime_log_level(app.runtime_log_level)
+                        Spacer
+                        Switch(
+                            id: runtime_log_auto_scroll_compact,
+                            label: tr! { "zh-Hans" => "自动滚动", "en" => "Auto-scroll" },
+                            value: draft.log_auto_scroll,
+                            style: switch
+                        )
+                    }
+                } else {
+                    Row(gap: 12, align: center) {
+                        Text(content: tr! { "zh-Hans" => "运行日志", "en" => "Runtime Logs" }, style: large_title)
+                        Spacer
+                        if !window.tv && !window.watch {
+                            Button(
+                                id: copy_runtime_logs,
+                                label: tr! { "zh-Hans" => "复制", "en" => "Copy" },
+                                icon: "square.on.square",
+                                shape: capsule
+                            ) => app.copy_runtime_logs(app.runtime_log_level, draft.log_keyword, 500)
+                            Button(
+                                id: export_runtime_logs,
+                                label: tr! { "zh-Hans" => "导出", "en" => "Export" },
+                                icon: "square.and.arrow.up",
+                                shape: capsule,
+                                save: draft.log_export_path,
+                                suggested_name: tr! { "zh-Hans" => "enji-runtime.log", "en" => "enji-runtime.log" },
+                                files: ".log .txt"
+                            ) => app.export_runtime_logs(draft.log_export_path, app.runtime_log_level, draft.log_keyword, 500)
+                        }
+                        Button(
+                            id: clear_runtime_logs,
+                            label: tr! { "zh-Hans" => "清空", "en" => "Clear" },
+                            icon: "trash",
+                            shape: capsule,
+                            role: destructive
+                        ) => app.clear_runtime_logs()
+                    }
+                    Row(gap: 12, align: center) {
+                        Picker(
+                            id: runtime_log_level,
+                            label: tr! { "zh-Hans" => "级别", "en" => "Level" },
+                            label_hidden: true,
+                            selected: app.runtime_log_level,
+                            style: menu
+                        ) => app.set_runtime_log_level(app.runtime_log_level)
+                        TextInput(
+                            id: runtime_log_keyword,
+                            label: tr! { "zh-Hans" => "筛选日志", "en" => "Filter Logs" },
+                            label_hidden: true,
+                            value: draft.log_keyword,
+                            prompt: tr! { "zh-Hans" => "搜索模块或内容", "en" => "Filter target or message" }
+                        )
+                        Switch(
+                            id: runtime_log_auto_scroll,
+                            label: tr! { "zh-Hans" => "自动滚动", "en" => "Auto-scroll" },
+                            value: draft.log_auto_scroll,
+                            style: switch
+                        )
+                    }
+                }
+            }
+            Divider
+            Query(
+                id: runtime_log_results,
+                query: app.runtime_logs(app.runtime_log_level, draft.log_keyword, 500),
+                loading: tr! { "zh-Hans" => "正在读取日志…", "en" => "Loading logs…" },
+                failed: tr! { "zh-Hans" => "无法读取日志", "en" => "Failed to load logs" }
+            ) |snapshot| {
+                if snapshot.has_entries {
+                    ScrollView(
+                        open_at: 1,
+                        scroll_to: snapshot.latest_seq,
+                        scroll_key: if draft.log_auto_scroll { snapshot.latest_seq } else { 0 },
+                        anchor: 1
+                    ) {
+                        Column(gap: 4, padding_x: if window.compact { 16 } else { 32 }, padding_y: 12, align: leading) {
+                            if snapshot.dropped > 0 {
+                                Text(
+                                    content: tr! { "zh-Hans" => "已省略更早的 {count} 条日志", "en" => "{count} earlier entries omitted"; count: snapshot.dropped },
+                                    style: caption,
+                                    emphasis: tertiary
+                                )
+                            }
+                            ForEach(items: snapshot.entries, key: seq) |entry| {
+                                runtime_log_row(app: app, entry: entry)
+                            }
+                        }
+                    }
+                } else {
+                    Column(padding_x: if window.compact { 16 } else { 32 }, padding_y: 36, align: center) {
+                        Text(content: tr! { "zh-Hans" => "暂无日志", "en" => "No logs" }, emphasis: secondary)
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn runtime_log_row(app: enji::Client, entry: RuntimeLogEntry) -> impl View {
+    ui! {
+        Column(gap: 4, padding_y: 6, align: leading) {
+            Row(gap: 8, align: center) {
+                match entry.level {
+                    RuntimeLogLevel::Error => { Badge(content: entry.level_label, tone: error) }
+                    RuntimeLogLevel::Warn => { Badge(content: entry.level_label, tone: warning) }
+                    RuntimeLogLevel::Info => { Badge(content: entry.level_label, tone: accent) }
+                    RuntimeLogLevel::Debug => { Badge(content: entry.level_label, tone: neutral) }
+                    RuntimeLogLevel::Trace => { Badge(content: entry.level_label, tone: neutral) }
+                }
+                Text(content: entry.time, style: code, emphasis: tertiary, lines: 1, selectable: true)
+                Text(content: entry.source, style: code, emphasis: tertiary, lines: 1, selectable: true)
+                Text(content: entry.target, style: code, emphasis: secondary, lines: 1, selectable: true)
+                Spacer
+                if !window.tv && !window.watch {
+                    IconButton(
+                        id: copy_runtime_log_line,
+                        icon: "square.on.square",
+                        font_size: 12,
+                        height: 24,
+                        prominence: plain,
+                        label: tr! { "zh-Hans" => "复制该条日志", "en" => "Copy Log Entry" }
+                    ) => app.copy_runtime_log_line(entry.raw_line)
+                }
+            }
+            match entry.level {
+                RuntimeLogLevel::Error => {
+                    Text(content: entry.message, style: code, color: status.error, selectable: true)
+                }
+                RuntimeLogLevel::Warn => {
+                    Text(content: entry.message, style: code, color: status.warning, selectable: true)
+                }
+                RuntimeLogLevel::Info => {
+                    Text(content: entry.message, style: code, emphasis: primary, selectable: true)
+                }
+                RuntimeLogLevel::Debug => {
+                    Text(content: entry.message, style: code, emphasis: secondary, selectable: true)
+                }
+                RuntimeLogLevel::Trace => {
+                    Text(content: entry.message, style: code, emphasis: secondary, selectable: true)
+                }
+            }
+            Divider
+        }
+    }
+}
+
+#[component]
+pub fn watch_runtime_logs(app: enji::Client, #[session] draft: MainDraft) -> impl View {
+    ui! {
+        Column(gap: 6, variant: watch_page, align: leading) {
+            Row(gap: 6, align: center) {
+                IconButton(
+                    id: watch_logs_back,
+                    icon: "chevron.left",
+                    prominence: plain,
+                    label: tr! { "zh-Hans" => "返回设置", "en" => "Back to Settings" }
+                ) => draft.watch_logs_open.set(false)
+                Text(content: tr! { "zh-Hans" => "运行日志", "en" => "Runtime Logs" }, style: headline, bold: true, lines: 1)
+                Spacer
+                IconButton(
+                    id: watch_clear_runtime_logs,
+                    icon: "trash",
+                    prominence: plain,
+                    label: tr! { "zh-Hans" => "清空", "en" => "Clear" }
+                ) => app.clear_runtime_logs()
+            }
+            Picker(
+                id: watch_runtime_log_level,
+                label: tr! { "zh-Hans" => "级别", "en" => "Level" },
+                selected: app.runtime_log_level,
+                style: menu
+            ) => app.set_runtime_log_level(app.runtime_log_level)
+            Switch(
+                id: watch_runtime_log_auto_scroll,
+                label: tr! { "zh-Hans" => "自动滚动", "en" => "Auto-scroll" },
+                value: draft.log_auto_scroll,
+                style: switch
+            )
+            Query(
+                id: watch_runtime_log_results,
+                query: app.runtime_logs(app.runtime_log_level, "", 120),
+                loading: tr! { "zh-Hans" => "正在读取日志…", "en" => "Loading logs…" },
+                failed: tr! { "zh-Hans" => "无法读取日志", "en" => "Failed to load logs" }
+            ) |snapshot| {
+                if snapshot.has_entries {
+                    ScrollView(
+                        open_at: 1,
+                        scroll_to: snapshot.latest_seq,
+                        scroll_key: if draft.log_auto_scroll { snapshot.latest_seq } else { 0 },
+                        anchor: 1
+                    ) {
+                        Column(gap: 6, align: leading) {
+                            ForEach(items: snapshot.entries, key: seq) |entry| {
+                                Column(gap: 2, align: leading) {
+                                    Row(gap: 4, align: center) {
+                                        match entry.level {
+                                            RuntimeLogLevel::Error => { Badge(content: entry.level_label, tone: error) }
+                                            RuntimeLogLevel::Warn => { Badge(content: entry.level_label, tone: warning) }
+                                            RuntimeLogLevel::Info => { Badge(content: entry.level_label, tone: accent) }
+                                            RuntimeLogLevel::Debug => { Badge(content: entry.level_label, tone: neutral) }
+                                            RuntimeLogLevel::Trace => { Badge(content: entry.level_label, tone: neutral) }
+                                        }
+                                        Text(content: entry.time, style: caption, emphasis: tertiary, lines: 1)
+                                    }
+                                    match entry.level {
+                                        RuntimeLogLevel::Error => {
+                                            Text(content: entry.message, style: code, color: status.error)
+                                        }
+                                        RuntimeLogLevel::Warn => {
+                                            Text(content: entry.message, style: code, color: status.warning)
+                                        }
+                                        RuntimeLogLevel::Info => {
+                                            Text(content: entry.message, style: code, emphasis: primary)
+                                        }
+                                        RuntimeLogLevel::Debug => {
+                                            Text(content: entry.message, style: code, emphasis: secondary)
+                                        }
+                                        RuntimeLogLevel::Trace => {
+                                            Text(content: entry.message, style: code, emphasis: secondary)
+                                        }
+                                    }
+                                    Divider
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Text(content: tr! { "zh-Hans" => "暂无日志", "en" => "No logs" }, style: caption, emphasis: secondary)
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn watch_settings_list(app: enji::Client, #[session] draft: MainDraft) -> impl View {
+    ui! {
+        if draft.watch_logs_open {
+            watch_runtime_logs(app: app)
+        } else {
         Form(gap: 8) {
             Text(content: tr! { "zh-Hans" => "设置", "en" => "Settings" }, style: headline, bold: true)
             if app.netease {
@@ -6373,6 +6681,7 @@ pub fn watch_settings_list(app: enji::Client) -> impl View {
                 Switch(id: real_ip_enabled, label: tr! { "zh-Hans" => "海外 IP 播放", "en" => "Overseas IP Playback" }, checked: app.real_ip_enabled, style: switch) => app.set_real_ip_enabled(app.real_ip_enabled)
             }
             Button(id: open_plugins, label: tr! { "zh-Hans" => "插件", "en" => "Plugins" }, icon: "puzzlepiece.extension", width: fill) => app.open_plugins()
+            Button(id: watch_open_runtime_logs, label: tr! { "zh-Hans" => "运行日志", "en" => "Runtime Logs" }, icon: "list.bullet.rectangle", width: fill) => draft.watch_logs_open.set(true)
             Picker(id: appearance, label: tr! { "zh-Hans" => "外观", "en" => "Appearance" }, selected: app.appearance, style: menu) => app.set_appearance(app.appearance)
             Switch(id: low_power, label: tr! { "zh-Hans" => "低性能模式", "en" => "Low performance mode" }, checked: app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram), style: switch) => app.set_low_power(app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram))
             LanguagePicker(id: language, label: tr! { "zh-Hans" => "语言", "en" => "Language" })
@@ -6385,6 +6694,7 @@ pub fn watch_settings_list(app: enji::Client) -> impl View {
             } else {
                 Button(id: watch_check_update, label: tr! { "zh-Hans" => "检查更新", "en" => "Check for Updates" }, icon: "arrow.clockwise", width: fill) => app.check_update()
             }
+        }
         }
     }
 }

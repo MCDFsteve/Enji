@@ -39,7 +39,7 @@ use enji_protocol::enji::{
     Appearance, CloseAction, CopyKind, CustomFont, DesktopLyricEffect, Detail, Download, Folder,
     ListenYear, Login, LowPowerMode, LyricAlign, LyricLine, LyricMetrics, LyricSize, Medal,
     MiniQueueRow, MiniWindowTheme, Offer, Panel, PlayMode, Played, Playlist, Plugin, Profile,
-    Quality, Song, SongOrder, Source, State, TogetherUser, TopRange, User,
+    Quality, RuntimeLogLevel, Song, SongOrder, Source, State, TogetherUser, TopRange, User,
 };
 use ncm_api_rs::{ApiClient, ApiResponse, CryptoType, NcmError, util::config::choose_user_agent};
 use rand::Rng;
@@ -210,6 +210,9 @@ pub enum Job {
     OpenWebUi,
     CopyWebUiUrl(String),
     CopyText(CopyKind, String),
+    CopyRuntimeLogs { level: RuntimeLogLevel, keyword: String, limit: i64 },
+    CopyRuntimeLogLine(String),
+    ExportRuntimeLogs { target: String, level: RuntimeLogLevel, keyword: String, limit: i64 },
     ToggleLike,
     Shuffle(Source),
     OpenAlbum(i64),
@@ -765,6 +768,8 @@ fn state_from_settings(saved: &Value) -> State {
         font_options,
         custom_fonts,
         has_custom_fonts,
+        runtime_log_revision: bern::logs::latest_seq().min(i64::MAX as u64) as i64,
+        runtime_log_level: crate::from_bern_log_level(bern::logs::level()),
     };
     let mut state = state;
     sync_mini_derived(&mut state);
@@ -3318,6 +3323,78 @@ impl Worker {
                     match bern::platform::copy_text(text) {
                         Ok(()) => self.shared.tell(ok_msg),
                         Err(_) => self.shared.fail(err_msg),
+                    }
+                }
+            }
+            Job::CopyRuntimeLogs { level, keyword, limit } => {
+                let is_english = bern::platform::ui_language()
+                    .trim()
+                    .to_ascii_lowercase()
+                    .starts_with("en");
+                let query = crate::runtime_log_query(level, &keyword, limit);
+                let text = bern::logs::export_text(&query);
+                if text.is_empty() {
+                    self.shared.tell(if is_english {
+                        "No logs to copy"
+                    } else {
+                        "暂无可复制的日志"
+                    });
+                } else {
+                    match bern::platform::copy_text(&text) {
+                        Ok(()) => self.shared.tell(if is_english {
+                            "Runtime logs copied"
+                        } else {
+                            "已复制运行日志"
+                        }),
+                        Err(_) => self.shared.fail(if is_english {
+                            "Unable to copy runtime logs"
+                        } else {
+                            "无法复制运行日志"
+                        }),
+                    }
+                }
+            }
+            Job::CopyRuntimeLogLine(line) => {
+                let line = line.trim();
+                if !line.is_empty() {
+                    let is_english = bern::platform::ui_language()
+                        .trim()
+                        .to_ascii_lowercase()
+                        .starts_with("en");
+                    match bern::platform::copy_text(line) {
+                        Ok(()) => self.shared.tell(if is_english {
+                            "Log entry copied"
+                        } else {
+                            "已复制日志条目"
+                        }),
+                        Err(_) => self.shared.fail(if is_english {
+                            "Unable to copy log entry"
+                        } else {
+                            "无法复制日志条目"
+                        }),
+                    }
+                }
+            }
+            Job::ExportRuntimeLogs { target, level, keyword, limit } => {
+                let target = target.trim();
+                if !target.is_empty() {
+                    let is_english = bern::platform::ui_language()
+                        .trim()
+                        .to_ascii_lowercase()
+                        .starts_with("en");
+                    let query = crate::runtime_log_query(level, &keyword, limit);
+                    let text = bern::logs::export_text(&query);
+                    match bern::files::write(target, text.as_bytes()) {
+                        Ok(()) => self.shared.tell(if is_english {
+                            "Runtime logs exported"
+                        } else {
+                            "已导出运行日志"
+                        }),
+                        Err(error) => self.shared.fail(if is_english {
+                            format!("Failed to export runtime logs: {}", error.message)
+                        } else {
+                            format!("导出运行日志失败：{}", error.message)
+                        }),
                     }
                 }
             }

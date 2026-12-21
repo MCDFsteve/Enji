@@ -297,6 +297,49 @@ pub mod enji {
         pub families: Vec<String>,
     }
 
+    /// Minimum severity level captured and displayed in the runtime log viewer.
+    #[value]
+    pub enum RuntimeLogLevel {
+        #[label(tr! { "zh-Hans" => "追踪", "en" => "Trace" })]
+        Trace,
+        #[label(tr! { "zh-Hans" => "调试", "en" => "Debug" })]
+        Debug,
+        #[label(tr! { "zh-Hans" => "信息", "en" => "Info" })]
+        Info,
+        #[label(tr! { "zh-Hans" => "警告", "en" => "Warn" })]
+        Warn,
+        #[label(tr! { "zh-Hans" => "错误", "en" => "Error" })]
+        Error,
+    }
+
+    /// One captured runtime log line formatted for display and copying.
+    #[value]
+    pub struct RuntimeLogEntry {
+        pub seq: i64,
+        #[content]
+        pub time: String,
+        pub level: RuntimeLogLevel,
+        #[content]
+        pub level_label: String,
+        #[content]
+        pub source: String,
+        #[content]
+        pub target: String,
+        #[content]
+        pub message: String,
+        #[content]
+        pub raw_line: String,
+    }
+
+    /// Filtered snapshot of the in-memory runtime log buffer.
+    #[value]
+    pub struct RuntimeLogSnapshot {
+        pub entries: Vec<RuntimeLogEntry>,
+        pub latest_seq: i64,
+        pub dropped: i64,
+        pub has_entries: bool,
+    }
+
     /// Compact queue row rendered in the Mini window's 10-row drawer.
     #[value]
     pub struct MiniQueueRow {
@@ -1217,6 +1260,10 @@ pub mod enji {
         #[keyed(file)]
         pub custom_fonts: Vec<CustomFont>,
         pub has_custom_fonts: bool,
+
+        // Runtime logs (lightweight invalidation metadata; entries are read via `#[queries]`).
+        pub runtime_log_revision: i64,
+        pub runtime_log_level: RuntimeLogLevel,
     }
 
     #[commands]
@@ -1521,6 +1568,29 @@ pub mod enji {
         fn ensure_online(&mut self) -> Result<(), CommandError>;
         /// Lazily fetch the signed-in account's playlists when the library page opens.
         fn ensure_playlists(&mut self) -> Result<(), CommandError>;
+        /// Change the minimum runtime log capture level without restarting.
+        fn set_runtime_log_level(&mut self, level: RuntimeLogLevel) -> Result<(), CommandError>;
+        /// Clear buffered runtime log entries in memory.
+        fn clear_runtime_logs(&mut self) -> Result<(), CommandError>;
+        /// Copy filtered runtime log lines to the clipboard.
+        fn copy_runtime_logs(&mut self, level: RuntimeLogLevel, keyword: String, limit: i64) -> Result<(), CommandError>;
+        /// Copy a single formatted runtime log line to the clipboard.
+        fn copy_runtime_log_line(&mut self, line: String) -> Result<(), CommandError>;
+        /// Export filtered runtime log lines to the chosen file path or URL.
+        fn export_runtime_logs(&mut self, target: String, level: RuntimeLogLevel, keyword: String, limit: i64) -> Result<(), CommandError>;
+    }
+
+    #[queries]
+    pub trait Queries {
+        /// Read buffered runtime logs filtered by minimum level and keyword.
+        #[reads(runtime_log_revision, runtime_log_level)]
+        fn runtime_logs(
+            &self,
+            level: RuntimeLogLevel,
+            keyword: String,
+            limit: i64,
+            answer: Answer<RuntimeLogSnapshot>,
+        );
     }
 
     #[events]

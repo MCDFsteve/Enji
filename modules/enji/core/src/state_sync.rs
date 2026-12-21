@@ -438,11 +438,14 @@ fn sync_fields(src: &State, dst: &mut State, check_vecs: bool, dirty: &mut Vec<u
         font_options,
         custom_fonts,
         has_custom_fonts,
+        runtime_log_revision,
+        runtime_log_level,
     } = dst;
 
     // `#[stream]` fields live exclusively in `enji_kit::live` and are synced
-    // with exact dirty tracking by `EnjiEngine::sync_live`; never overwrite
-    // them with stale defaults from `SharedState`.
+    // with exact dirty tracking by `EnjiEngine::sync_live`; runtime log
+    // metadata is owned exclusively by `EnjiEngine::sync_logs`. Never
+    // overwrite them with stale defaults from `SharedState`.
     let _ = (
         progress,
         elapsed,
@@ -452,6 +455,8 @@ fn sync_fields(src: &State, dst: &mut State, check_vecs: bool, dirty: &mut Vec<u
         cover_pulse_soft,
         cover_pulse,
         cover_pulse_strong,
+        runtime_log_revision,
+        runtime_log_level,
     );
 
     // Lightweight scalars, enums, strings, and small options.

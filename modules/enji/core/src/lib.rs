@@ -32,11 +32,12 @@ mod usb_audio;
 #[cfg(target_os = "watchos")]
 mod watch_audio;
 
-use bern::{media::MediaSource, CommandError};
+use bern::{media::MediaSource, prelude::Answer, CommandError};
 use enji_kit::{convert, plays};
 use enji_protocol::enji::{
     self, Appearance, CloseAction, CopyKind, DesktopLyricEffect, Login, LyricAlign, LyricSize,
-    MiniWindowTheme, Panel, Playlist, Quality, Song, SongOrder, Source, State, TopRange,
+    MiniWindowTheme, Panel, Playlist, Quality, RuntimeLogEntry, RuntimeLogLevel,
+    RuntimeLogSnapshot, Song, SongOrder, Source, State, TopRange,
 };
 use net::Job;
 use std::sync::{
@@ -61,11 +62,17 @@ pub struct EnjiEngine {
     /// whole-storage scan automatically once permission is granted.
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     pending_auto_scan: Option<std::time::Instant>,
+    /// Keeps the throttled runtime log waker subscription alive for this engine.
+    log_subscription: Option<bern::logs::LogSubscription>,
+    /// Last observed `bern::logs::latest_seq()` for exact dirty tracking.
+    last_log_seq: u64,
 }
 
 impl Default for EnjiEngine {
     fn default() -> Self {
+        let _ = bern::logs::install_log_bridge();
         let state = net::initial_state();
+        let last_log_seq = bern::logs::latest_seq();
         enji_kit::set_core_flags(enji_kit::CoreFlags {
             netease: state.netease,
             hot_search: state.hot_search,
@@ -79,6 +86,8 @@ impl Default for EnjiEngine {
             state,
             jobs: None,
             pending_auto_scan: None,
+            log_subscription: None,
+            last_log_seq,
         }
     }
 }
@@ -145,6 +154,21 @@ impl EnjiEngine {
         });
     }
 
+    fn sync_logs(&mut self) {
+        use enji::field_index as F;
+        let latest_seq = bern::logs::latest_seq();
+        if latest_seq != self.last_log_seq {
+            self.last_log_seq = latest_seq;
+            self.state.runtime_log_revision = self.state.runtime_log_revision.wrapping_add(1);
+            self.pending_dirty.push(F::RUNTIME_LOG_REVISION);
+        }
+        let active_level = from_bern_log_level(bern::logs::level());
+        if self.state.runtime_log_level != active_level {
+            self.state.runtime_log_level = active_level;
+            self.pending_dirty.push(F::RUNTIME_LOG_LEVEL);
+        }
+    }
+
     fn submit(&mut self, job: Job) -> Result<(), CommandError> {
         self.start();
         self.jobs
@@ -162,6 +186,11 @@ impl enji::Engine for EnjiEngine {
 
     fn wake(&mut self) {
         self.start();
+        if self.log_subscription.is_none()
+            && let Some(waker) = bern::wake::waker()
+        {
+            self.log_subscription = Some(bern::logs::subscribe_waker(waker));
+        }
         #[cfg(target_os = "android")]
         if let Some(asked_at) = self.pending_auto_scan {
             if bern::platform::all_files_allowed() {
@@ -173,6 +202,7 @@ impl enji::Engine for EnjiEngine {
         }
         if !self.changed.swap(false, Ordering::Acquire) {
             self.sync_live();
+            self.sync_logs();
             self.quiet = self.pending_dirty.is_empty();
             return;
         }
@@ -188,6 +218,7 @@ impl enji::Engine for EnjiEngine {
             .unwrap_or_else(|e| e.into_inner())
             .sync_into(&mut self.state, &mut self.pending_dirty);
         self.sync_live();
+        self.sync_logs();
         self.quiet = self.pending_dirty.is_empty();
         if !synced {
             return;
@@ -790,6 +821,149 @@ impl enji::Commands for EnjiEngine {
     fn ensure_playlists(&mut self) -> Result<(), CommandError> {
         self.submit(Job::EnsurePlaylists)
     }
+    fn set_runtime_log_level(&mut self, level: RuntimeLogLevel) -> Result<(), CommandError> {
+        bern::logs::set_level(to_bern_log_level(&level));
+        if self.state.runtime_log_level != level {
+            self.state.runtime_log_level = level;
+            self.pending_dirty.push(enji::field_index::RUNTIME_LOG_LEVEL);
+        }
+        Ok(())
+    }
+    fn clear_runtime_logs(&mut self) -> Result<(), CommandError> {
+        bern::logs::clear();
+        self.last_log_seq = bern::logs::latest_seq();
+        self.state.runtime_log_revision = self.state.runtime_log_revision.wrapping_add(1);
+        self.pending_dirty
+            .push(enji::field_index::RUNTIME_LOG_REVISION);
+        Ok(())
+    }
+    fn copy_runtime_logs(
+        &mut self,
+        level: RuntimeLogLevel,
+        keyword: String,
+        limit: i64,
+    ) -> Result<(), CommandError> {
+        self.submit(Job::CopyRuntimeLogs {
+            level,
+            keyword,
+            limit,
+        })
+    }
+    fn copy_runtime_log_line(&mut self, line: String) -> Result<(), CommandError> {
+        self.submit(Job::CopyRuntimeLogLine(line))
+    }
+    fn export_runtime_logs(
+        &mut self,
+        target: String,
+        level: RuntimeLogLevel,
+        keyword: String,
+        limit: i64,
+    ) -> Result<(), CommandError> {
+        self.submit(Job::ExportRuntimeLogs {
+            target,
+            level,
+            keyword,
+            limit,
+        })
+    }
+}
+
+impl enji::Queries for EnjiEngine {
+    fn runtime_logs(
+        &self,
+        level: RuntimeLogLevel,
+        keyword: String,
+        limit: i64,
+        answer: Answer<RuntimeLogSnapshot>,
+    ) {
+        answer.ok(build_runtime_log_snapshot(level, &keyword, limit));
+    }
+}
+
+fn build_runtime_log_snapshot(
+    level: RuntimeLogLevel,
+    keyword: &str,
+    limit: i64,
+) -> RuntimeLogSnapshot {
+    let filter = runtime_log_query(level, keyword, limit);
+    let page = bern::logs::query(&filter);
+    let entries: Vec<RuntimeLogEntry> = page
+        .entries
+        .into_iter()
+        .map(|entry| {
+            let raw_line = entry.format_line();
+            let entry_level = from_bern_log_level(entry.level);
+            let level_label = runtime_log_level_label(&entry_level).to_string();
+            RuntimeLogEntry {
+                seq: entry.seq.min(i64::MAX as u64) as i64,
+                time: format_runtime_log_time(entry.timestamp_ms),
+                level: entry_level,
+                level_label,
+                source: entry.source.as_str().to_string(),
+                target: entry.target,
+                message: entry.message,
+                raw_line,
+            }
+        })
+        .collect();
+    let latest_seq = entries.last().map(|entry| entry.seq).unwrap_or(0);
+    let has_entries = !entries.is_empty();
+    RuntimeLogSnapshot {
+        entries,
+        latest_seq,
+        dropped: page.dropped.min(i64::MAX as u64) as i64,
+        has_entries,
+    }
+}
+
+pub(crate) fn to_bern_log_level(level: &RuntimeLogLevel) -> bern::logs::Level {
+    match level {
+        RuntimeLogLevel::Trace => bern::logs::Level::Trace,
+        RuntimeLogLevel::Debug => bern::logs::Level::Debug,
+        RuntimeLogLevel::Info => bern::logs::Level::Info,
+        RuntimeLogLevel::Warn => bern::logs::Level::Warn,
+        RuntimeLogLevel::Error => bern::logs::Level::Error,
+    }
+}
+
+pub(crate) fn from_bern_log_level(level: bern::logs::Level) -> RuntimeLogLevel {
+    match level {
+        bern::logs::Level::Trace => RuntimeLogLevel::Trace,
+        bern::logs::Level::Debug => RuntimeLogLevel::Debug,
+        bern::logs::Level::Info => RuntimeLogLevel::Info,
+        bern::logs::Level::Warn => RuntimeLogLevel::Warn,
+        bern::logs::Level::Error => RuntimeLogLevel::Error,
+    }
+}
+
+fn runtime_log_level_label(level: &RuntimeLogLevel) -> &'static str {
+    match level {
+        RuntimeLogLevel::Trace => "TRACE",
+        RuntimeLogLevel::Debug => "DEBUG",
+        RuntimeLogLevel::Info => "INFO",
+        RuntimeLogLevel::Warn => "WARN",
+        RuntimeLogLevel::Error => "ERROR",
+    }
+}
+
+pub(crate) fn runtime_log_query(
+    level: RuntimeLogLevel,
+    keyword: &str,
+    limit: i64,
+) -> bern::logs::LogQuery {
+    let clamped = limit.clamp(1, 2_000) as usize;
+    let mut query = bern::logs::LogQuery::tail(clamped).min_level(to_bern_log_level(&level));
+    let trimmed = keyword.trim();
+    if !trimmed.is_empty() {
+        query = query.keyword(trimmed);
+    }
+    query
+}
+
+fn format_runtime_log_time(timestamp_ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(timestamp_ms)
+        .map(|dt| dt.with_timezone(&chrono::Local).format("%H:%M:%S%.3f").to_string())
+        .unwrap_or_else(|| timestamp_ms.to_string())
 }
 
 /// A place in a list, which starts at 0.
@@ -841,5 +1015,58 @@ mod tests {
             live.progress = 0.0;
             live.elapsed = "0:00".into();
         });
+    }
+
+    #[test]
+    fn runtime_logs_query_and_commands_track_dirty_fields() {
+        let _guard = live_test_lock();
+        let prev_level = bern::logs::level();
+        bern::logs::clear();
+        bern::logs::set_level(bern::logs::Level::Info);
+
+        let mut engine = EnjiEngine::default();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        engine.jobs = Some(tx);
+        engine.changed.store(false, Ordering::Release);
+        let _ = engine.take_dirty_fields();
+
+        engine.set_runtime_log_level(RuntimeLogLevel::Debug).unwrap();
+        assert_eq!(engine.state().runtime_log_level, RuntimeLogLevel::Debug);
+        assert_eq!(bern::logs::level(), bern::logs::Level::Debug);
+        assert_eq!(
+            engine.take_dirty_fields(),
+            Some(vec![enji::field_index::RUNTIME_LOG_LEVEL])
+        );
+
+        bern::logs::write(
+            bern::logs::Level::Warn,
+            "enji.test",
+            "runtime log integration test message",
+        );
+        engine.wake();
+        assert!(!engine.quiet());
+        assert_eq!(
+            engine.take_dirty_fields(),
+            Some(vec![enji::field_index::RUNTIME_LOG_REVISION])
+        );
+
+        let filtered = build_runtime_log_snapshot(RuntimeLogLevel::Warn, "integration test", 50);
+        assert!(filtered.has_entries);
+        assert_eq!(filtered.entries.len(), 1);
+        assert_eq!(filtered.entries[0].level_label, "WARN");
+        assert_eq!(filtered.entries[0].target, "enji.test");
+        assert_eq!(filtered.latest_seq, filtered.entries[0].seq);
+        assert!(filtered.entries[0].raw_line.contains("runtime log integration test message"));
+
+        engine.clear_runtime_logs().unwrap();
+        assert_eq!(
+            engine.take_dirty_fields(),
+            Some(vec![enji::field_index::RUNTIME_LOG_REVISION])
+        );
+        let empty = build_runtime_log_snapshot(RuntimeLogLevel::Trace, "", 50);
+        assert!(!empty.has_entries);
+        assert_eq!(empty.latest_seq, 0);
+
+        bern::logs::set_level(prev_level);
     }
 }
