@@ -257,7 +257,7 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 [[package]]
 name = "bern"
 version = "0.7.2"
-source = "git+https://github.com/AimesSoft/Bern.git?rev=06c8bdde4c89860a0e430004cbb65a9a1e7e1761#06c8bdde4c89860a0e430004cbb65a9a1e7e1761"
+source = "git+https://github.com/AimesSoft/Bern.git?rev=ffa79cc99ff89208d5f80cbbd796f53d78600ddc#ffa79cc99ff89208d5f80cbbd796f53d78600ddc"
 dependencies = [
  "bern-command",
  "bern-macros",
@@ -271,7 +271,7 @@ dependencies = [
 [[package]]
 name = "bern-command"
 version = "0.7.2"
-source = "git+https://github.com/AimesSoft/Bern.git?rev=06c8bdde4c89860a0e430004cbb65a9a1e7e1761#06c8bdde4c89860a0e430004cbb65a9a1e7e1761"
+source = "git+https://github.com/AimesSoft/Bern.git?rev=ffa79cc99ff89208d5f80cbbd796f53d78600ddc#ffa79cc99ff89208d5f80cbbd796f53d78600ddc"
 dependencies = [
  "bern-protocol",
  "block2",
@@ -298,7 +298,7 @@ dependencies = [
 [[package]]
 name = "bern-ir"
 version = "0.7.2"
-source = "git+https://github.com/AimesSoft/Bern.git?rev=06c8bdde4c89860a0e430004cbb65a9a1e7e1761#06c8bdde4c89860a0e430004cbb65a9a1e7e1761"
+source = "git+https://github.com/AimesSoft/Bern.git?rev=ffa79cc99ff89208d5f80cbbd796f53d78600ddc#ffa79cc99ff89208d5f80cbbd796f53d78600ddc"
 dependencies = [
  "bern-protocol",
  "serde",
@@ -308,7 +308,7 @@ dependencies = [
 [[package]]
 name = "bern-macros"
 version = "0.7.2"
-source = "git+https://github.com/AimesSoft/Bern.git?rev=06c8bdde4c89860a0e430004cbb65a9a1e7e1761#06c8bdde4c89860a0e430004cbb65a9a1e7e1761"
+source = "git+https://github.com/AimesSoft/Bern.git?rev=ffa79cc99ff89208d5f80cbbd796f53d78600ddc#ffa79cc99ff89208d5f80cbbd796f53d78600ddc"
 dependencies = [
  "bern-ir",
  "bern-protocol",
@@ -322,7 +322,7 @@ dependencies = [
 [[package]]
 name = "bern-media"
 version = "0.7.2"
-source = "git+https://github.com/AimesSoft/Bern.git?rev=06c8bdde4c89860a0e430004cbb65a9a1e7e1761#06c8bdde4c89860a0e430004cbb65a9a1e7e1761"
+source = "git+https://github.com/AimesSoft/Bern.git?rev=ffa79cc99ff89208d5f80cbbd796f53d78600ddc#ffa79cc99ff89208d5f80cbbd796f53d78600ddc"
 dependencies = [
  "bern-protocol",
 ]
@@ -330,7 +330,7 @@ dependencies = [
 [[package]]
 name = "bern-protocol"
 version = "0.7.2"
-source = "git+https://github.com/AimesSoft/Bern.git?rev=06c8bdde4c89860a0e430004cbb65a9a1e7e1761#06c8bdde4c89860a0e430004cbb65a9a1e7e1761"
+source = "git+https://github.com/AimesSoft/Bern.git?rev=ffa79cc99ff89208d5f80cbbd796f53d78600ddc#ffa79cc99ff89208d5f80cbbd796f53d78600ddc"
 dependencies = [
  "serde",
  "serde_json",
@@ -339,7 +339,7 @@ dependencies = [
 [[package]]
 name = "bern-runtime"
 version = "0.7.2"
-source = "git+https://github.com/AimesSoft/Bern.git?rev=06c8bdde4c89860a0e430004cbb65a9a1e7e1761#06c8bdde4c89860a0e430004cbb65a9a1e7e1761"
+source = "git+https://github.com/AimesSoft/Bern.git?rev=ffa79cc99ff89208d5f80cbbd796f53d78600ddc#ffa79cc99ff89208d5f80cbbd796f53d78600ddc"
 dependencies = [
  "bern-protocol",
 ]
@@ -347,7 +347,7 @@ dependencies = [
 [[package]]
 name = "bern-script"
 version = "0.7.2"
-source = "git+https://github.com/AimesSoft/Bern.git?rev=06c8bdde4c89860a0e430004cbb65a9a1e7e1761#06c8bdde4c89860a0e430004cbb65a9a1e7e1761"
+source = "git+https://github.com/AimesSoft/Bern.git?rev=ffa79cc99ff89208d5f80cbbd796f53d78600ddc#ffa79cc99ff89208d5f80cbbd796f53d78600ddc"
 dependencies = [
  "bern-protocol",
  "cc",
@@ -358,7 +358,7 @@ dependencies = [
 [[package]]
 name = "bern-syntax"
 version = "0.7.2"
-source = "git+https://github.com/AimesSoft/Bern.git?rev=06c8bdde4c89860a0e430004cbb65a9a1e7e1761#06c8bdde4c89860a0e430004cbb65a9a1e7e1761"
+source = "git+https://github.com/AimesSoft/Bern.git?rev=ffa79cc99ff89208d5f80cbbd796f53d78600ddc#ffa79cc99ff89208d5f80cbbd796f53d78600ddc"
 dependencies = [
  "bern-media",
  "bern-protocol",
@@ -537,7 +537,7 @@ dependencies = [
 
 [[package]]
 name = "charts-core"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "bern",
  "charts-protocol",
@@ -549,7 +549,7 @@ dependencies = [
 
 [[package]]
 name = "charts-protocol"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "bern",
  "enji-protocol",
@@ -557,7 +557,7 @@ dependencies = [
 
 [[package]]
 name = "charts-ui"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "bern",
  "charts-protocol",
@@ -1027,7 +1027,7 @@ checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
 
 [[package]]
 name = "enji-core"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "aimes-plugin-mirror-client",
  "bern",
@@ -1064,7 +1064,7 @@ dependencies = [
 
 [[package]]
 name = "enji-kit"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "bern",
  "dirs",
@@ -1087,14 +1087,14 @@ dependencies = [
 
 [[package]]
 name = "enji-protocol"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "bern",
 ]
 
 [[package]]
 name = "enji-shell"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "bern",
  "enji-kit",
@@ -1104,14 +1104,14 @@ dependencies = [
 
 [[package]]
 name = "enji-shell-protocol"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "bern",
 ]
 
 [[package]]
 name = "enji-shell-ui"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "bern",
  "enji-protocol",
@@ -1121,7 +1121,7 @@ dependencies = [
 
 [[package]]
 name = "enji-ui"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "bern",
  "enji-protocol",
@@ -2636,7 +2636,7 @@ dependencies = [
 
 [[package]]
 name = "recommend-core"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "bern",
  "chrono",
@@ -2649,7 +2649,7 @@ dependencies = [
 
 [[package]]
 name = "recommend-protocol"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "bern",
  "enji-protocol",
@@ -2657,7 +2657,7 @@ dependencies = [
 
 [[package]]
 name = "recommend-ui"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "bern",
  "enji-protocol",
@@ -2895,7 +2895,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "search-core"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "bern",
  "enji-kit",
@@ -2907,7 +2907,7 @@ dependencies = [
 
 [[package]]
 name = "search-protocol"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "bern",
  "enji-protocol",
@@ -2915,7 +2915,7 @@ dependencies = [
 
 [[package]]
 name = "search-ui"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "bern",
  "enji-protocol",
