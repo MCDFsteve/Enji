@@ -8,6 +8,7 @@ mod covers;
 mod downloads;
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod k20;
+mod keys;
 mod listens;
 mod local;
 mod lyrics;
@@ -35,8 +36,8 @@ mod watch_audio;
 use bern::{media::MediaSource, prelude::Answer, CommandError};
 use enji_kit::{convert, plays};
 use enji_protocol::enji::{
-    self, Appearance, CloseAction, CopyKind, DesktopLyricEffect, Login, LyricAlign, LyricSize,
-    MiniWindowTheme, Panel, Playlist, Quality, RuntimeLogEntry, RuntimeLogLevel,
+    self, Appearance, CloseAction, CopyKind, DesktopLyricEffect, KeyAction, Login, LyricAlign,
+    LyricSize, MiniWindowTheme, Panel, Playlist, Quality, RuntimeLogEntry, RuntimeLogLevel,
     RuntimeLogSnapshot, Song, SongOrder, Source, State, TopRange,
 };
 use net::Job;
@@ -865,6 +866,16 @@ impl enji::Commands for EnjiEngine {
             keyword,
             limit,
         })
+    }
+    fn set_shortcut(&mut self, action: KeyAction, keys: String) -> Result<(), CommandError> {
+        let normalized = keys::normalize(&keys)?;
+        self.submit(Job::SetShortcut(action, normalized))
+    }
+    fn reset_shortcut(&mut self, action: KeyAction) -> Result<(), CommandError> {
+        self.submit(Job::ResetShortcut(action))
+    }
+    fn reset_shortcuts(&mut self) -> Result<(), CommandError> {
+        self.submit(Job::ResetShortcuts)
     }
 }
 

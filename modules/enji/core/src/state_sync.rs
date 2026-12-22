@@ -440,6 +440,11 @@ fn sync_fields(src: &State, dst: &mut State, check_vecs: bool, dirty: &mut Vec<u
         has_custom_fonts,
         runtime_log_revision,
         runtime_log_level,
+        keys,
+        default_keys,
+        keys_changed,
+        shortcut_notice,
+        shortcut_notice_key,
     } = dst;
 
     // `#[stream]` fields live exclusively in `enji_kit::live` and are synced
@@ -753,6 +758,21 @@ fn sync_fields(src: &State, dst: &mut State, check_vecs: bool, dirty: &mut Vec<u
     sync_eq(track_font, &src.track_font, F::TRACK_FONT, dirty);
     sync_copy(fonts_available, src.fonts_available, F::FONTS_AVAILABLE, dirty);
     sync_copy(has_custom_fonts, src.has_custom_fonts, F::HAS_CUSTOM_FONTS, dirty);
+    sync_eq(keys, &src.keys, F::KEYS, dirty);
+    sync_eq(default_keys, &src.default_keys, F::DEFAULT_KEYS, dirty);
+    sync_copy(keys_changed, src.keys_changed, F::KEYS_CHANGED, dirty);
+    sync_eq(
+        shortcut_notice,
+        &src.shortcut_notice,
+        F::SHORTCUT_NOTICE,
+        dirty,
+    );
+    sync_copy(
+        shortcut_notice_key,
+        src.shortcut_notice_key,
+        F::SHORTCUT_NOTICE_KEY,
+        dirty,
+    );
 
     if !check_vecs {
         return;

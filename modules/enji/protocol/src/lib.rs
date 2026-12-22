@@ -685,6 +685,69 @@ pub mod enji {
         In,
     }
 
+    /// Every action that can be bound to a keyboard shortcut.
+    #[value]
+    pub enum KeyAction {
+        #[label(tr! { "zh-Hans" => "播放 / 暂停", "en" => "Play / Pause" })]
+        PlayPause,
+        #[label(tr! { "zh-Hans" => "上一首", "en" => "Previous" })]
+        PreviousSong,
+        #[label(tr! { "zh-Hans" => "下一首", "en" => "Next" })]
+        NextSong,
+        #[label(tr! { "zh-Hans" => "提高音量", "en" => "Volume Up" })]
+        VolumeUp,
+        #[label(tr! { "zh-Hans" => "降低音量", "en" => "Volume Down" })]
+        VolumeDown,
+        #[label(tr! { "zh-Hans" => "静音", "en" => "Mute" })]
+        Mute,
+        #[label(tr! { "zh-Hans" => "切换播放方式", "en" => "Next Play Mode" })]
+        NextMode,
+        #[label(tr! { "zh-Hans" => "喜欢 / 取消喜欢", "en" => "Like / Unlike" })]
+        ToggleLike,
+        #[label(tr! { "zh-Hans" => "桌面歌词", "en" => "Desktop Lyrics" })]
+        DesktopLyrics,
+        #[label(tr! { "zh-Hans" => "Mini 窗口", "en" => "Mini Window" })]
+        MiniWindow,
+        #[label(tr! { "zh-Hans" => "增大歌词字号", "en" => "Larger Lyrics" })]
+        LyricLarger,
+        #[label(tr! { "zh-Hans" => "减小歌词字号", "en" => "Smaller Lyrics" })]
+        LyricSmaller,
+        #[label(tr! { "zh-Hans" => "标准歌词字号", "en" => "Standard Lyric Size" })]
+        LyricReset,
+    }
+
+    /// Every action's keyboard shortcut, as Bern writes shortcuts
+    /// (`cmd+left`, `space`); empty for none.
+    #[value]
+    pub struct KeyBindings {
+        pub play_pause: String,
+        pub previous_song: String,
+        pub next_song: String,
+        pub volume_up: String,
+        pub volume_down: String,
+        pub mute: String,
+        pub next_mode: String,
+        pub toggle_like: String,
+        pub desktop_lyrics: String,
+        pub mini_window: String,
+        pub lyric_larger: String,
+        pub lyric_smaller: String,
+        pub lyric_reset: String,
+    }
+
+    /// Localized feedback shown when editing or resetting keyboard shortcuts.
+    #[value]
+    pub enum ShortcutNotice {
+        #[label(tr! { "zh-Hans" => "{keys} 已用于「{action}」，没有更改", "en" => "{keys} already does “{action}”; nothing changed" })]
+        Taken {
+            #[content]
+            keys: String,
+            action: KeyAction,
+        },
+        #[label(tr! { "zh-Hans" => "快捷键已全部恢复默认", "en" => "Every shortcut is back to its default" })]
+        Reset,
+    }
+
     #[state]
     pub struct State {
         pub login: Login,
@@ -1264,6 +1327,13 @@ pub mod enji {
         // Runtime logs (lightweight invalidation metadata; entries are read via `#[queries]`).
         pub runtime_log_revision: i64,
         pub runtime_log_level: RuntimeLogLevel,
+
+        // Keyboard shortcuts (persisted in `settings.json` under `"shortcuts"`).
+        pub keys: KeyBindings,
+        pub default_keys: KeyBindings,
+        pub keys_changed: bool,
+        pub shortcut_notice: Option<ShortcutNotice>,
+        pub shortcut_notice_key: i64,
     }
 
     #[commands]
@@ -1578,6 +1648,13 @@ pub mod enji {
         fn copy_runtime_log_line(&mut self, line: String) -> Result<(), CommandError>;
         /// Export filtered runtime log lines to the chosen file path or URL.
         fn export_runtime_logs(&mut self, target: String, level: RuntimeLogLevel, keyword: String, limit: i64) -> Result<(), CommandError>;
+        /// Bind `action` to `keys` (as Bern writes shortcuts, empty for none).
+        #[errors("invalid_shortcut")]
+        fn set_shortcut(&mut self, action: KeyAction, keys: String) -> Result<(), CommandError>;
+        /// Restore `action`'s shortcut to its default.
+        fn reset_shortcut(&mut self, action: KeyAction) -> Result<(), CommandError>;
+        /// Restore every shortcut to its default.
+        fn reset_shortcuts(&mut self) -> Result<(), CommandError>;
     }
 
     #[queries]

@@ -26,7 +26,7 @@ const MAX_SLEEP_TIMER_MINUTES: i64 = 480;
 use normalization::{Normalization, SourceLevel};
 use crate::{
     audio::{self, loudness, Audio, Stream},
-    convert, downloads,
+    convert, downloads, keys,
     listens,
     local, lyrics, plugins, resume,
     shuffle::Shuffle,
@@ -37,9 +37,10 @@ use bern::{media::MediaSource, wake::Waker};
 use enji_kit::{list, renumbered};
 use enji_protocol::enji::{
     Appearance, CloseAction, CopyKind, CustomFont, DesktopLyricEffect, Detail, Download, Folder,
-    ListenYear, Login, LowPowerMode, LyricAlign, LyricLine, LyricMetrics, LyricSize, Medal,
-    MiniQueueRow, MiniWindowTheme, Offer, Panel, PlayMode, Played, Playlist, Plugin, Profile,
-    Quality, RuntimeLogLevel, Song, SongOrder, Source, State, TogetherUser, TopRange, User,
+    KeyAction, ListenYear, Login, LowPowerMode, LyricAlign, LyricLine, LyricMetrics, LyricSize,
+    Medal, MiniQueueRow, MiniWindowTheme, Offer, Panel, PlayMode, Played, Playlist, Plugin,
+    Profile, Quality, RuntimeLogLevel, Song, SongOrder, Source, State, TogetherUser, TopRange,
+    User,
 };
 use ncm_api_rs::{ApiClient, ApiResponse, CryptoType, NcmError, util::config::choose_user_agent};
 use rand::Rng;
@@ -213,6 +214,9 @@ pub enum Job {
     CopyRuntimeLogs { level: RuntimeLogLevel, keyword: String, limit: i64 },
     CopyRuntimeLogLine(String),
     ExportRuntimeLogs { target: String, level: RuntimeLogLevel, keyword: String, limit: i64 },
+    SetShortcut(KeyAction, String),
+    ResetShortcut(KeyAction),
+    ResetShortcuts,
     ToggleLike,
     Shuffle(Source),
     OpenAlbum(i64),
@@ -770,8 +774,14 @@ fn state_from_settings(saved: &Value) -> State {
         has_custom_fonts,
         runtime_log_revision: bern::logs::latest_seq().min(i64::MAX as u64) as i64,
         runtime_log_level: crate::from_bern_log_level(bern::logs::level()),
+        keys: keys::load(&saved["shortcuts"]),
+        default_keys: keys::defaults(),
+        keys_changed: false,
+        shortcut_notice: None,
+        shortcut_notice_key: 0,
     };
     let mut state = state;
+    state.keys_changed = state.keys != state.default_keys;
     sync_mini_derived(&mut state);
     state
 }
@@ -1079,6 +1089,7 @@ fn settings_value(state: &State) -> Value {
     set("lyric_font", json!(state.lyric_font));
     set("track_font", json!(state.track_font));
     set("custom_fonts", fonts::save_custom_fonts(&state.custom_fonts));
+    set("shortcuts", keys::save(&state.keys, &state.default_keys));
     Value::Object(map)
 }
 
@@ -1213,6 +1224,7 @@ impl Shared {
             s.notice_key += 1;
             s.has_notice = true;
             s.has_error = false;
+            s.shortcut_notice = None;
         });
     }
 
@@ -1223,6 +1235,7 @@ impl Shared {
             s.error_key += 1;
             s.has_error = true;
             s.has_notice = false;
+            s.shortcut_notice = None;
         });
     }
 }
@@ -3469,6 +3482,20 @@ impl Worker {
             }
             Job::SetAppearance(appearance) => self.shared.update(|s| {
                 s.appearance = appearance;
+                save_settings(s);
+            }),
+            Job::SetShortcut(action, value) => self.shared.update_scalars(|s| {
+                if keys::apply_change(s, action, value) {
+                    save_settings(s);
+                }
+            }),
+            Job::ResetShortcut(action) => self.shared.update_scalars(|s| {
+                if keys::reset_one(s, action) {
+                    save_settings(s);
+                }
+            }),
+            Job::ResetShortcuts => self.shared.update_scalars(|s| {
+                keys::reset_all(s);
                 save_settings(s);
             }),
             Job::Seek(progress) => {

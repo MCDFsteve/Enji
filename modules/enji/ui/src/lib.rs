@@ -6,8 +6,8 @@
 
 use bern::prelude::*;
 use enji_protocol::enji::{
-    self, CopyKind, DesktopLyricValue, Detail, Login, LowPowerMode, LyricAlign, LyricLine,
-    LyricSize, Panel, PlayMode, RuntimeLogEntry, RuntimeLogLevel, Source,
+    self, CopyKind, DesktopLyricValue, Detail, KeyAction, Login, LowPowerMode, LyricAlign,
+    LyricLine, LyricSize, Panel, PlayMode, RuntimeLogEntry, RuntimeLogLevel, Source,
 };
 
 /// What a phone's own tab shows: its overview, or one of the lists it
@@ -31,6 +31,7 @@ pub enum SettingsRoute {
     Appearance,
     Fonts,
     MiniWindow,
+    Keys,
     Features,
     Plugins,
     WebUi,
@@ -3335,9 +3336,9 @@ pub fn now_playing(
                 Watch(value: app.scroll_tick) => draft.line.set(app.scroll_to)
                 Watch(value: app.current_id) => draft.browsing.set(false)
                 Shortcut(key: "escape") => draft.now.set(false)
-                Shortcut(key: "cmd+=", enabled: app.panel == Panel::Lyrics) => app.step_lyric_size(true)
-                Shortcut(key: "cmd+-", enabled: app.panel == Panel::Lyrics) => app.step_lyric_size(false)
-                Shortcut(key: "cmd+0", enabled: app.panel == Panel::Lyrics) => app.set_lyric_size(LyricSize::Standard)
+                Shortcut(key: app.keys.lyric_larger, enabled: app.panel == Panel::Lyrics) => app.step_lyric_size(true)
+                Shortcut(key: app.keys.lyric_smaller, enabled: app.panel == Panel::Lyrics) => app.step_lyric_size(false)
+                Shortcut(key: app.keys.lyric_reset, enabled: app.panel == Panel::Lyrics) => app.set_lyric_size(LyricSize::Standard)
             }
         }
     }
@@ -5233,6 +5234,19 @@ pub fn settings_page(app: enji::Client, #[session] draft: MainDraft) -> impl Vie
                                         }
                                     }
                                 }
+                                if window.keyboard && !window.tv {
+                                    Column(padding_x: 16) { Divider }
+                                    NavLink(id: settings_keys, route: SettingsRoute::Keys) {
+                                        Row(gap: 12, align: center) {
+                                            Column(width: 22, align: center) {
+                                                Stack(variant: quiet) {
+                                                    Label(title: tr! { "zh-Hans" => "快捷键", "en" => "Keyboard Shortcuts" }, icon: "keyboard", display: icon, font_size: 15)
+                                                }
+                                            }
+                                            Text(content: tr! { "zh-Hans" => "快捷键", "en" => "Keyboard Shortcuts" })
+                                        }
+                                    }
+                                }
                             }
                         }
                         Stack(variant: card) {
@@ -5306,6 +5320,11 @@ pub fn settings_page(app: enji::Client, #[session] draft: MainDraft) -> impl Vie
                             }
                         }
                         SettingsRoute::MiniWindow => { mini_window_settings(app: app) }
+                        SettingsRoute::Keys => {
+                            if window.keyboard && !window.tv {
+                                keys_settings(app: app)
+                            }
+                        }
                         SettingsRoute::Features => { optional_settings(app: app) }
                         SettingsRoute::Plugins => { plugins_settings(app: app) }
                         SettingsRoute::WebUi => { web_ui_settings(app: app) }
@@ -6354,6 +6373,166 @@ pub fn web_ui_settings(app: enji::Client, #[session] draft: MainDraft) -> impl V
                 }
             }
             Watch(value: app.web_ui_port) => draft.web_ui_port.set(app.web_ui_port)
+        }
+    }
+}
+
+#[component]
+pub fn keys_settings(app: enji::Client) -> impl View {
+    ui! {
+        ScrollView(restore_key: "settings:keys") {
+            Column(gap: 20, padding_x: if window.compact { 16 } else { 32 }, padding_y: if window.compact { 12 } else { 24 }) {
+                Text(content: tr! { "zh-Hans" => "快捷键", "en" => "Keyboard Shortcuts" }, style: large_title)
+                Stack(variant: card) {
+                    Column(gap: 0) {
+                        Row(gap: 8, padding_x: 16, padding_y: 10, align: center) {
+                            Text(content: tr! { "zh-Hans" => "播放 / 暂停", "en" => "Play / Pause" })
+                            Spacer
+                            if app.keys.play_pause != app.default_keys.play_pause {
+                                IconButton(id: key_play_pause_default, icon: "arrow.triangle.2.circlepath", label: tr! { "zh-Hans" => "恢复默认", "en" => "Restore Default" }, prominence: plain) => app.reset_shortcut(KeyAction::PlayPause)
+                            }
+                            ShortcutInput(id: key_play_pause, label: tr! { "zh-Hans" => "播放 / 暂停", "en" => "Play / Pause" }, label_hidden: true, current: app.keys.play_pause) => app.set_shortcut(KeyAction::PlayPause, app.keys.play_pause)
+                        }
+                        Column(padding_x: 16) { Divider }
+                        Row(gap: 8, padding_x: 16, padding_y: 10, align: center) {
+                            Text(content: tr! { "zh-Hans" => "上一首", "en" => "Previous" })
+                            Spacer
+                            if app.keys.previous_song != app.default_keys.previous_song {
+                                IconButton(id: key_previous_song_default, icon: "arrow.triangle.2.circlepath", label: tr! { "zh-Hans" => "恢复默认", "en" => "Restore Default" }, prominence: plain) => app.reset_shortcut(KeyAction::PreviousSong)
+                            }
+                            ShortcutInput(id: key_previous_song, label: tr! { "zh-Hans" => "上一首", "en" => "Previous" }, label_hidden: true, current: app.keys.previous_song) => app.set_shortcut(KeyAction::PreviousSong, app.keys.previous_song)
+                        }
+                        Column(padding_x: 16) { Divider }
+                        Row(gap: 8, padding_x: 16, padding_y: 10, align: center) {
+                            Text(content: tr! { "zh-Hans" => "下一首", "en" => "Next" })
+                            Spacer
+                            if app.keys.next_song != app.default_keys.next_song {
+                                IconButton(id: key_next_song_default, icon: "arrow.triangle.2.circlepath", label: tr! { "zh-Hans" => "恢复默认", "en" => "Restore Default" }, prominence: plain) => app.reset_shortcut(KeyAction::NextSong)
+                            }
+                            ShortcutInput(id: key_next_song, label: tr! { "zh-Hans" => "下一首", "en" => "Next" }, label_hidden: true, current: app.keys.next_song) => app.set_shortcut(KeyAction::NextSong, app.keys.next_song)
+                        }
+                        Column(padding_x: 16) { Divider }
+                        Row(gap: 8, padding_x: 16, padding_y: 10, align: center) {
+                            Text(content: tr! { "zh-Hans" => "提高音量", "en" => "Volume Up" })
+                            Spacer
+                            if app.keys.volume_up != app.default_keys.volume_up {
+                                IconButton(id: key_volume_up_default, icon: "arrow.triangle.2.circlepath", label: tr! { "zh-Hans" => "恢复默认", "en" => "Restore Default" }, prominence: plain) => app.reset_shortcut(KeyAction::VolumeUp)
+                            }
+                            ShortcutInput(id: key_volume_up, label: tr! { "zh-Hans" => "提高音量", "en" => "Volume Up" }, label_hidden: true, current: app.keys.volume_up) => app.set_shortcut(KeyAction::VolumeUp, app.keys.volume_up)
+                        }
+                        Column(padding_x: 16) { Divider }
+                        Row(gap: 8, padding_x: 16, padding_y: 10, align: center) {
+                            Text(content: tr! { "zh-Hans" => "降低音量", "en" => "Volume Down" })
+                            Spacer
+                            if app.keys.volume_down != app.default_keys.volume_down {
+                                IconButton(id: key_volume_down_default, icon: "arrow.triangle.2.circlepath", label: tr! { "zh-Hans" => "恢复默认", "en" => "Restore Default" }, prominence: plain) => app.reset_shortcut(KeyAction::VolumeDown)
+                            }
+                            ShortcutInput(id: key_volume_down, label: tr! { "zh-Hans" => "降低音量", "en" => "Volume Down" }, label_hidden: true, current: app.keys.volume_down) => app.set_shortcut(KeyAction::VolumeDown, app.keys.volume_down)
+                        }
+                        Column(padding_x: 16) { Divider }
+                        Row(gap: 8, padding_x: 16, padding_y: 10, align: center) {
+                            Text(content: tr! { "zh-Hans" => "静音", "en" => "Mute" })
+                            Spacer
+                            if app.keys.mute != app.default_keys.mute {
+                                IconButton(id: key_mute_default, icon: "arrow.triangle.2.circlepath", label: tr! { "zh-Hans" => "恢复默认", "en" => "Restore Default" }, prominence: plain) => app.reset_shortcut(KeyAction::Mute)
+                            }
+                            ShortcutInput(id: key_mute, label: tr! { "zh-Hans" => "静音", "en" => "Mute" }, label_hidden: true, current: app.keys.mute) => app.set_shortcut(KeyAction::Mute, app.keys.mute)
+                        }
+                        Column(padding_x: 16) { Divider }
+                        Row(gap: 8, padding_x: 16, padding_y: 10, align: center) {
+                            Text(content: tr! { "zh-Hans" => "切换播放方式", "en" => "Next Play Mode" })
+                            Spacer
+                            if app.keys.next_mode != app.default_keys.next_mode {
+                                IconButton(id: key_next_mode_default, icon: "arrow.triangle.2.circlepath", label: tr! { "zh-Hans" => "恢复默认", "en" => "Restore Default" }, prominence: plain) => app.reset_shortcut(KeyAction::NextMode)
+                            }
+                            ShortcutInput(id: key_next_mode, label: tr! { "zh-Hans" => "切换播放方式", "en" => "Next Play Mode" }, label_hidden: true, current: app.keys.next_mode) => app.set_shortcut(KeyAction::NextMode, app.keys.next_mode)
+                        }
+                        if app.netease {
+                            Column(padding_x: 16) { Divider }
+                            Row(gap: 8, padding_x: 16, padding_y: 10, align: center) {
+                                Text(content: tr! { "zh-Hans" => "喜欢 / 取消喜欢", "en" => "Like / Unlike" })
+                                Spacer
+                                if app.keys.toggle_like != app.default_keys.toggle_like {
+                                    IconButton(id: key_toggle_like_default, icon: "arrow.triangle.2.circlepath", label: tr! { "zh-Hans" => "恢复默认", "en" => "Restore Default" }, prominence: plain) => app.reset_shortcut(KeyAction::ToggleLike)
+                                }
+                                ShortcutInput(id: key_toggle_like, label: tr! { "zh-Hans" => "喜欢 / 取消喜欢", "en" => "Like / Unlike" }, label_hidden: true, current: app.keys.toggle_like) => app.set_shortcut(KeyAction::ToggleLike, app.keys.toggle_like)
+                            }
+                        }
+                    }
+                }
+                Stack(variant: card) {
+                    Column(gap: 0) {
+                        if app.desktop_lyrics_supported {
+                            Row(gap: 8, padding_x: 16, padding_y: 10, align: center) {
+                                Text(content: tr! { "zh-Hans" => "桌面歌词", "en" => "Desktop Lyrics" })
+                                Spacer
+                                if app.keys.desktop_lyrics != app.default_keys.desktop_lyrics {
+                                    IconButton(id: key_desktop_lyrics_default, icon: "arrow.triangle.2.circlepath", label: tr! { "zh-Hans" => "恢复默认", "en" => "Restore Default" }, prominence: plain) => app.reset_shortcut(KeyAction::DesktopLyrics)
+                                }
+                                ShortcutInput(id: key_desktop_lyrics, label: tr! { "zh-Hans" => "桌面歌词", "en" => "Desktop Lyrics" }, label_hidden: true, current: app.keys.desktop_lyrics) => app.set_shortcut(KeyAction::DesktopLyrics, app.keys.desktop_lyrics)
+                            }
+                        }
+                        if app.mini_window_supported {
+                            if app.desktop_lyrics_supported {
+                                Column(padding_x: 16) { Divider }
+                            }
+                            Row(gap: 8, padding_x: 16, padding_y: 10, align: center) {
+                                Text(content: tr! { "zh-Hans" => "Mini 窗口", "en" => "Mini Window" })
+                                Spacer
+                                if app.keys.mini_window != app.default_keys.mini_window {
+                                    IconButton(id: key_mini_window_default, icon: "arrow.triangle.2.circlepath", label: tr! { "zh-Hans" => "恢复默认", "en" => "Restore Default" }, prominence: plain) => app.reset_shortcut(KeyAction::MiniWindow)
+                                }
+                                ShortcutInput(id: key_mini_window, label: tr! { "zh-Hans" => "Mini 窗口", "en" => "Mini Window" }, label_hidden: true, current: app.keys.mini_window) => app.set_shortcut(KeyAction::MiniWindow, app.keys.mini_window)
+                            }
+                        }
+                        if app.desktop_lyrics_supported || app.mini_window_supported {
+                            Column(padding_x: 16) { Divider }
+                        }
+                        Row(gap: 8, padding_x: 16, padding_y: 10, align: center) {
+                            Text(content: tr! { "zh-Hans" => "增大歌词字号", "en" => "Larger Lyrics" })
+                            Spacer
+                            if app.keys.lyric_larger != app.default_keys.lyric_larger {
+                                IconButton(id: key_lyric_larger_default, icon: "arrow.triangle.2.circlepath", label: tr! { "zh-Hans" => "恢复默认", "en" => "Restore Default" }, prominence: plain) => app.reset_shortcut(KeyAction::LyricLarger)
+                            }
+                            ShortcutInput(id: key_lyric_larger, label: tr! { "zh-Hans" => "增大歌词字号", "en" => "Larger Lyrics" }, label_hidden: true, current: app.keys.lyric_larger) => app.set_shortcut(KeyAction::LyricLarger, app.keys.lyric_larger)
+                        }
+                        Column(padding_x: 16) { Divider }
+                        Row(gap: 8, padding_x: 16, padding_y: 10, align: center) {
+                            Text(content: tr! { "zh-Hans" => "减小歌词字号", "en" => "Smaller Lyrics" })
+                            Spacer
+                            if app.keys.lyric_smaller != app.default_keys.lyric_smaller {
+                                IconButton(id: key_lyric_smaller_default, icon: "arrow.triangle.2.circlepath", label: tr! { "zh-Hans" => "恢复默认", "en" => "Restore Default" }, prominence: plain) => app.reset_shortcut(KeyAction::LyricSmaller)
+                            }
+                            ShortcutInput(id: key_lyric_smaller, label: tr! { "zh-Hans" => "减小歌词字号", "en" => "Smaller Lyrics" }, label_hidden: true, current: app.keys.lyric_smaller) => app.set_shortcut(KeyAction::LyricSmaller, app.keys.lyric_smaller)
+                        }
+                        Column(padding_x: 16) { Divider }
+                        Row(gap: 8, padding_x: 16, padding_y: 10, align: center) {
+                            Text(content: tr! { "zh-Hans" => "标准歌词字号", "en" => "Standard Lyric Size" })
+                            Spacer
+                            if app.keys.lyric_reset != app.default_keys.lyric_reset {
+                                IconButton(id: key_lyric_reset_default, icon: "arrow.triangle.2.circlepath", label: tr! { "zh-Hans" => "恢复默认", "en" => "Restore Default" }, prominence: plain) => app.reset_shortcut(KeyAction::LyricReset)
+                            }
+                            ShortcutInput(id: key_lyric_reset, label: tr! { "zh-Hans" => "标准歌词字号", "en" => "Standard Lyric Size" }, label_hidden: true, current: app.keys.lyric_reset) => app.set_shortcut(KeyAction::LyricReset, app.keys.lyric_reset)
+                        }
+                    }
+                }
+                Row(gap: 12, padding_x: 4, align: center) {
+                    Text(
+                        content: tr! {
+                            "zh-Hans" => "点按快捷键，再按下新的组合键；Esc 取消，⌫ 清除。",
+                            "en" => "Click a shortcut, then press the new keys; Esc cancels, Delete clears."
+                        },
+                        style: caption,
+                        emphasis: secondary,
+                    )
+                    Spacer
+                    Button(
+                        id: keys_defaults,
+                        label: tr! { "zh-Hans" => "全部恢复默认", "en" => "Restore All Defaults" },
+                        enabled: app.keys_changed,
+                    ) => app.reset_shortcuts()
+                }
+            }
         }
     }
 }

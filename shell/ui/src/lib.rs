@@ -255,17 +255,26 @@ pub fn app(
         WindowSet(handle: AppWindows, primary: main, accent: Accent::Enji, appearance: app.appearance, font_family: app.ui_font) {
             MenuBar {
                 CommandMenu(label: tr! { "zh-Hans" => "播放控制", "en" => "Controls" }) {
-                    CommandItem(id: menu_toggle, label: tr! { "zh-Hans" => "播放 / 暂停", "en" => "Play / Pause" }, shortcut: "cmd+return") => app.toggle()
-                    CommandItem(id: menu_next, label: tr! { "zh-Hans" => "下一首", "en" => "Next" }, shortcut: "cmd+right") => app.next_song()
-                    CommandItem(id: menu_previous, label: tr! { "zh-Hans" => "上一首", "en" => "Previous" }, shortcut: "cmd+left") => app.previous_song()
-                    CommandItem(id: menu_volume_up, label: tr! { "zh-Hans" => "提高音量", "en" => "Volume Up" }, shortcut: "cmd+up") => app.step_volume(true)
-                    CommandItem(id: menu_volume_down, label: tr! { "zh-Hans" => "降低音量", "en" => "Volume Down" }, shortcut: "cmd+down") => app.step_volume(false)
+                    CommandItem(id: menu_toggle, label: tr! { "zh-Hans" => "播放 / 暂停", "en" => "Play / Pause" }, shortcut: app.keys.play_pause) => app.toggle()
+                    CommandItem(id: menu_previous, label: tr! { "zh-Hans" => "上一首", "en" => "Previous" }, shortcut: app.keys.previous_song) => app.previous_song()
+                    CommandItem(id: menu_next, label: tr! { "zh-Hans" => "下一首", "en" => "Next" }, shortcut: app.keys.next_song) => app.next_song()
                     Divider
-                    CommandItem(id: menu_mode, label: tr! { "zh-Hans" => "切换播放方式", "en" => "Next Play Mode" }, shortcut: "cmd+r") => app.next_mode()
-                    CommandItem(id: menu_like, label: tr! { "zh-Hans" => "喜欢 / 取消喜欢", "en" => "Like / Unlike" }, shortcut: "cmd+l", enabled: app.login == Login::In) => app.toggle_like()
-                    if app.mini_window_supported {
+                    CommandItem(id: menu_volume_up, label: tr! { "zh-Hans" => "提高音量", "en" => "Volume Up" }, shortcut: app.keys.volume_up) => app.step_volume(true)
+                    CommandItem(id: menu_volume_down, label: tr! { "zh-Hans" => "降低音量", "en" => "Volume Down" }, shortcut: app.keys.volume_down) => app.step_volume(false)
+                    CommandItem(id: menu_mute, label: tr! { "zh-Hans" => "静音", "en" => "Mute" }, shortcut: app.keys.mute, checked: app.volume < 1.0) => app.toggle_mute()
+                    Divider
+                    CommandItem(id: menu_mode, label: tr! { "zh-Hans" => "切换播放方式", "en" => "Next Play Mode" }, shortcut: app.keys.next_mode) => app.next_mode()
+                    if app.netease {
+                        CommandItem(id: menu_like, label: tr! { "zh-Hans" => "喜欢 / 取消喜欢", "en" => "Like / Unlike" }, shortcut: app.keys.toggle_like, enabled: app.login == Login::In) => app.toggle_like()
+                    }
+                    if app.desktop_lyrics_supported || app.mini_window_supported {
                         Divider
-                        CommandItem(id: menu_mini, label: tr! { "zh-Hans" => "Mini 窗口", "en" => "Mini Window" }, shortcut: "cmd+shift+m", checked: app.mini_window) => app.toggle_mini_window()
+                    }
+                    if app.desktop_lyrics_supported {
+                        CommandItem(id: menu_desktop_lyrics, label: tr! { "zh-Hans" => "桌面歌词", "en" => "Desktop Lyrics" }, shortcut: app.keys.desktop_lyrics, checked: app.desktop_lyrics) => app.set_desktop_lyrics(!app.desktop_lyrics)
+                    }
+                    if app.mini_window_supported {
+                        CommandItem(id: menu_mini, label: tr! { "zh-Hans" => "Mini 窗口", "en" => "Mini Window" }, shortcut: app.keys.mini_window, checked: app.mini_window) => app.toggle_mini_window()
                     }
                 }
             }
@@ -358,17 +367,24 @@ pub fn main_window(
 ) -> impl View {
     ui! {
         Stack(align: bottom, reduce_motion: app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram)) {
-            // On hosts without a Controls menu, plain shortcuts yield to text fields.
-            if app.desktop && !window.menu_bar {
-                Shortcut(key: "cmd+return") => app.toggle()
-                Shortcut(key: "]") => app.next_song()
-                Shortcut(key: "[") => app.previous_song()
-                Shortcut(key: "=") => app.step_volume(true)
-                Shortcut(key: "-") => app.step_volume(false)
-                Shortcut(key: "cmd+r") => app.next_mode()
-                Shortcut(key: "cmd+l", enabled: app.login == Login::In) => app.toggle_like()
+            // On hosts with a hardware keyboard but no menu bar, mount the
+            // same user-configured shortcuts directly on the window.
+            if window.keyboard && !window.menu_bar {
+                Shortcut(key: app.keys.play_pause) => app.toggle()
+                Shortcut(key: app.keys.previous_song) => app.previous_song()
+                Shortcut(key: app.keys.next_song) => app.next_song()
+                Shortcut(key: app.keys.volume_up) => app.step_volume(true)
+                Shortcut(key: app.keys.volume_down) => app.step_volume(false)
+                Shortcut(key: app.keys.mute) => app.toggle_mute()
+                Shortcut(key: app.keys.next_mode) => app.next_mode()
+                if app.netease {
+                    Shortcut(key: app.keys.toggle_like, enabled: app.login == Login::In) => app.toggle_like()
+                }
+                if app.desktop_lyrics_supported {
+                    Shortcut(key: app.keys.desktop_lyrics) => app.set_desktop_lyrics(!app.desktop_lyrics)
+                }
                 if app.mini_window_supported {
-                    Shortcut(key: "cmd+shift+m") => app.toggle_mini_window()
+                    Shortcut(key: app.keys.mini_window) => app.toggle_mini_window()
                 }
             }
             // While a song plays, its cover blurred behind the whole window,
@@ -471,6 +487,11 @@ pub fn main_window(
             if app.has_error {
                 Column(padding_x: if window.watch { 16 } else { 24 }, padding_y: if window.watch { 16 } else if window.compact || window.short && !window.tv { 124 } else { 24 }) {
                     Toast(content: app.error, key: app.error_key)
+                }
+            }
+            if let Some(shortcut_notice) = app.shortcut_notice {
+                Column(padding_x: if window.watch { 16 } else { 24 }, padding_y: if window.watch { 16 } else if window.compact || window.short && !window.tv { 124 } else { 24 }) {
+                    Toast(content: shortcut_notice, key: app.shortcut_notice_key, duration: 3)
                 }
             }
             // The native queue popover gives way to the chooser for its song.
