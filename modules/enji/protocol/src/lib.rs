@@ -735,6 +735,47 @@ pub mod enji {
         pub lyric_reset: String,
     }
 
+    /// Every background-friendly action that can be bound to a system-wide
+    /// global shortcut.
+    #[value]
+    pub enum GlobalKeyAction {
+        #[label(tr! { "zh-Hans" => "播放 / 暂停", "en" => "Play / Pause" })]
+        PlayPause,
+        #[label(tr! { "zh-Hans" => "上一首", "en" => "Previous" })]
+        PreviousSong,
+        #[label(tr! { "zh-Hans" => "下一首", "en" => "Next" })]
+        NextSong,
+        #[label(tr! { "zh-Hans" => "提高音量", "en" => "Volume Up" })]
+        VolumeUp,
+        #[label(tr! { "zh-Hans" => "降低音量", "en" => "Volume Down" })]
+        VolumeDown,
+        #[label(tr! { "zh-Hans" => "静音", "en" => "Mute" })]
+        Mute,
+        #[label(tr! { "zh-Hans" => "切换播放方式", "en" => "Next Play Mode" })]
+        NextMode,
+        #[label(tr! { "zh-Hans" => "喜欢 / 取消喜欢", "en" => "Like / Unlike" })]
+        ToggleLike,
+        #[label(tr! { "zh-Hans" => "桌面歌词", "en" => "Desktop Lyrics" })]
+        DesktopLyrics,
+        #[label(tr! { "zh-Hans" => "Mini 窗口", "en" => "Mini Window" })]
+        MiniWindow,
+    }
+
+    /// Every global action's system-wide shortcut (`cmd+alt+p`, etc.); empty for none.
+    #[value]
+    pub struct GlobalKeyBindings {
+        pub play_pause: String,
+        pub previous_song: String,
+        pub next_song: String,
+        pub volume_up: String,
+        pub volume_down: String,
+        pub mute: String,
+        pub next_mode: String,
+        pub toggle_like: String,
+        pub desktop_lyrics: String,
+        pub mini_window: String,
+    }
+
     /// Localized feedback shown when editing or resetting keyboard shortcuts.
     #[value]
     pub enum ShortcutNotice {
@@ -746,6 +787,21 @@ pub mod enji {
         },
         #[label(tr! { "zh-Hans" => "快捷键已全部恢复默认", "en" => "Every shortcut is back to its default" })]
         Reset,
+        #[label(tr! { "zh-Hans" => "{keys} 已用于全局「{action}」，没有更改", "en" => "{keys} already does global “{action}”; nothing changed" })]
+        GlobalTaken {
+            #[content]
+            keys: String,
+            action: GlobalKeyAction,
+        },
+        #[label(tr! { "zh-Hans" => "{keys} 已被其他应用或系统占用，未能注册", "en" => "{keys} is already used by another app or the system" })]
+        GlobalSystemTaken {
+            #[content]
+            keys: String,
+        },
+        #[label(tr! { "zh-Hans" => "全局快捷键需要包含至少一个修饰键", "en" => "Global shortcuts require at least one modifier key" })]
+        GlobalNeedsModifier,
+        #[label(tr! { "zh-Hans" => "全局快捷键已全部恢复默认", "en" => "Every global shortcut is back to its default" })]
+        GlobalReset,
     }
 
     #[state]
@@ -1332,6 +1388,11 @@ pub mod enji {
         pub keys: KeyBindings,
         pub default_keys: KeyBindings,
         pub keys_changed: bool,
+        pub global_shortcuts_supported: bool,
+        pub global_shortcuts_enabled: bool,
+        pub global_keys: GlobalKeyBindings,
+        pub default_global_keys: GlobalKeyBindings,
+        pub global_keys_changed: bool,
         pub shortcut_notice: Option<ShortcutNotice>,
         pub shortcut_notice_key: i64,
     }
@@ -1655,6 +1716,15 @@ pub mod enji {
         fn reset_shortcut(&mut self, action: KeyAction) -> Result<(), CommandError>;
         /// Restore every shortcut to its default.
         fn reset_shortcuts(&mut self) -> Result<(), CommandError>;
+        /// Enable or disable system-wide global keyboard shortcuts.
+        fn set_global_shortcuts_enabled(&mut self, enabled: bool) -> Result<(), CommandError>;
+        /// Bind global `action` to `keys` (must contain a modifier; empty for none).
+        #[errors("invalid_shortcut")]
+        fn set_global_shortcut(&mut self, action: GlobalKeyAction, keys: String) -> Result<(), CommandError>;
+        /// Restore global `action`'s shortcut to its default.
+        fn reset_global_shortcut(&mut self, action: GlobalKeyAction) -> Result<(), CommandError>;
+        /// Restore every global shortcut to its default.
+        fn reset_global_shortcuts(&mut self) -> Result<(), CommandError>;
     }
 
     #[queries]

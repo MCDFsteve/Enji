@@ -36,9 +36,9 @@ mod watch_audio;
 use bern::{media::MediaSource, prelude::Answer, CommandError};
 use enji_kit::{convert, plays};
 use enji_protocol::enji::{
-    self, Appearance, CloseAction, CopyKind, DesktopLyricEffect, KeyAction, Login, LyricAlign,
-    LyricSize, MiniWindowTheme, Panel, Playlist, Quality, RuntimeLogEntry, RuntimeLogLevel,
-    RuntimeLogSnapshot, Song, SongOrder, Source, State, TopRange,
+    self, Appearance, CloseAction, CopyKind, DesktopLyricEffect, GlobalKeyAction, KeyAction, Login,
+    LyricAlign, LyricSize, MiniWindowTheme, Panel, Playlist, Quality, RuntimeLogEntry,
+    RuntimeLogLevel, RuntimeLogSnapshot, Song, SongOrder, Source, State, TopRange,
 };
 use net::Job;
 use std::sync::{
@@ -67,6 +67,8 @@ pub struct EnjiEngine {
     log_subscription: Option<bern::logs::LogSubscription>,
     /// Last observed `bern::logs::latest_seq()` for exact dirty tracking.
     last_log_seq: u64,
+    /// Whether initial OS global shortcuts have been registered with this engine's waker.
+    global_shortcuts_synced: bool,
 }
 
 impl Default for EnjiEngine {
@@ -89,6 +91,7 @@ impl Default for EnjiEngine {
             pending_auto_scan: None,
             log_subscription: None,
             last_log_seq,
+            global_shortcuts_synced: false,
         }
     }
 }
@@ -98,6 +101,7 @@ impl Drop for EnjiEngine {
         // Closing the job channel lets `net::run` break and flush; flush here as well
         // in case `EnjiEngine` drops before the worker thread finishes exiting.
         self.jobs.take();
+        bern::global_shortcut::clear();
         enji_kit::store::flush();
     }
 }
@@ -191,6 +195,15 @@ impl enji::Engine for EnjiEngine {
             && let Some(waker) = bern::wake::waker()
         {
             self.log_subscription = Some(bern::logs::subscribe_waker(waker));
+        }
+        if !self.global_shortcuts_synced && bern::wake::waker().is_some() {
+            self.global_shortcuts_synced = true;
+            let _ = keys::sync_os_global_shortcuts(&self.state);
+        }
+        for id in bern::global_shortcut::take_triggered() {
+            if let Some(action) = keys::action_from_global_id(&id) {
+                let _ = self.submit(Job::TriggerGlobalShortcut(action));
+            }
         }
         #[cfg(target_os = "android")]
         if let Some(asked_at) = self.pending_auto_scan {
@@ -876,6 +889,23 @@ impl enji::Commands for EnjiEngine {
     }
     fn reset_shortcuts(&mut self) -> Result<(), CommandError> {
         self.submit(Job::ResetShortcuts)
+    }
+    fn set_global_shortcuts_enabled(&mut self, enabled: bool) -> Result<(), CommandError> {
+        self.submit(Job::SetGlobalShortcutsEnabled(enabled))
+    }
+    fn set_global_shortcut(
+        &mut self,
+        action: GlobalKeyAction,
+        keys: String,
+    ) -> Result<(), CommandError> {
+        let normalized = keys::normalize(&keys)?;
+        self.submit(Job::SetGlobalShortcut(action, normalized))
+    }
+    fn reset_global_shortcut(&mut self, action: GlobalKeyAction) -> Result<(), CommandError> {
+        self.submit(Job::ResetGlobalShortcut(action))
+    }
+    fn reset_global_shortcuts(&mut self) -> Result<(), CommandError> {
+        self.submit(Job::ResetGlobalShortcuts)
     }
 }
 

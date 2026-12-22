@@ -1,14 +1,16 @@
-//! Keyboard shortcuts (「设置 › 快捷键」): every action's keys, kept in
-//! `settings.json` under `"shortcuts"`, each pressed differently from every
-//! other action's. Keys already held by another action are refused with a
-//! localized toast notice naming the holder.
+//! Keyboard shortcuts (「设置 › 快捷键」): both in-app shortcuts (`"shortcuts"`)
+//! and desktop system-wide global shortcuts (`"global_shortcuts"` /
+//! `"global_shortcuts_enabled"`), persisted in `settings.json`.
 
 use bern::CommandError;
-use enji_protocol::enji::{KeyAction, KeyBindings, ShortcutNotice, State};
+use bern::global_shortcut::{self, Binding as OsBinding, RegisterError};
+use enji_protocol::enji::{
+    GlobalKeyAction, GlobalKeyBindings, KeyAction, KeyBindings, ShortcutNotice, State,
+};
 use serde_json::{Map, Value};
 
-/// Each action, its key name in `settings.json`, and its default shortcut in
-/// Bern's canonical form (`cmd+left`, `space`).
+/// Each in-app action, its key name in `settings.json`, and its default shortcut
+/// in Bern's canonical form (`cmd+left`, `space`).
 const ACTIONS: &[(KeyAction, &str, &str)] = &[
     (KeyAction::PlayPause, "play_pause", "space"),
     (KeyAction::PreviousSong, "previous_song", "cmd+left"),
@@ -23,6 +25,21 @@ const ACTIONS: &[(KeyAction, &str, &str)] = &[
     (KeyAction::LyricLarger, "lyric_larger", "cmd+="),
     (KeyAction::LyricSmaller, "lyric_smaller", "cmd+-"),
     (KeyAction::LyricReset, "lyric_reset", "cmd+0"),
+];
+
+/// Each background-friendly global action, its key name in `settings.json` /
+/// OS binding ID, and its default dual-modifier shortcut.
+const GLOBAL_ACTIONS: &[(GlobalKeyAction, &str, &str)] = &[
+    (GlobalKeyAction::PlayPause, "play_pause", "cmd+alt+p"),
+    (GlobalKeyAction::PreviousSong, "previous_song", "cmd+alt+left"),
+    (GlobalKeyAction::NextSong, "next_song", "cmd+alt+right"),
+    (GlobalKeyAction::VolumeUp, "volume_up", "cmd+alt+up"),
+    (GlobalKeyAction::VolumeDown, "volume_down", "cmd+alt+down"),
+    (GlobalKeyAction::Mute, "mute", "cmd+alt+m"),
+    (GlobalKeyAction::NextMode, "next_mode", "cmd+alt+r"),
+    (GlobalKeyAction::ToggleLike, "toggle_like", "cmd+alt+l"),
+    (GlobalKeyAction::DesktopLyrics, "desktop_lyrics", "cmd+alt+d"),
+    (GlobalKeyAction::MiniWindow, "mini_window", "cmd+alt+w"),
 ];
 
 /// Whether this is an Apple system, where Command and Control are distinct keys.
@@ -64,6 +81,53 @@ fn keys_of_mut<'a>(keys: &'a mut KeyBindings, action: &KeyAction) -> &'a mut Str
     }
 }
 
+fn global_keys_of<'a>(keys: &'a GlobalKeyBindings, action: &GlobalKeyAction) -> &'a String {
+    match action {
+        GlobalKeyAction::PlayPause => &keys.play_pause,
+        GlobalKeyAction::PreviousSong => &keys.previous_song,
+        GlobalKeyAction::NextSong => &keys.next_song,
+        GlobalKeyAction::VolumeUp => &keys.volume_up,
+        GlobalKeyAction::VolumeDown => &keys.volume_down,
+        GlobalKeyAction::Mute => &keys.mute,
+        GlobalKeyAction::NextMode => &keys.next_mode,
+        GlobalKeyAction::ToggleLike => &keys.toggle_like,
+        GlobalKeyAction::DesktopLyrics => &keys.desktop_lyrics,
+        GlobalKeyAction::MiniWindow => &keys.mini_window,
+    }
+}
+
+fn global_keys_of_mut<'a>(
+    keys: &'a mut GlobalKeyBindings,
+    action: &GlobalKeyAction,
+) -> &'a mut String {
+    match action {
+        GlobalKeyAction::PlayPause => &mut keys.play_pause,
+        GlobalKeyAction::PreviousSong => &mut keys.previous_song,
+        GlobalKeyAction::NextSong => &mut keys.next_song,
+        GlobalKeyAction::VolumeUp => &mut keys.volume_up,
+        GlobalKeyAction::VolumeDown => &mut keys.volume_down,
+        GlobalKeyAction::Mute => &mut keys.mute,
+        GlobalKeyAction::NextMode => &mut keys.next_mode,
+        GlobalKeyAction::ToggleLike => &mut keys.toggle_like,
+        GlobalKeyAction::DesktopLyrics => &mut keys.desktop_lyrics,
+        GlobalKeyAction::MiniWindow => &mut keys.mini_window,
+    }
+}
+
+pub(crate) fn global_id(action: &GlobalKeyAction) -> &'static str {
+    GLOBAL_ACTIONS
+        .iter()
+        .find(|(each, ..)| each == action)
+        .map_or("", |(_, name, _)| name)
+}
+
+pub(crate) fn action_from_global_id(id: &str) -> Option<GlobalKeyAction> {
+    GLOBAL_ACTIONS
+        .iter()
+        .find(|(_, name, _)| *name == id)
+        .map(|(action, ..)| action.clone())
+}
+
 /// Whether `action` is supported on this platform. Platform-static capabilities
 /// are filtered out of conflict detection so unavailable actions never block
 /// bindings on hosts that cannot mount them.
@@ -75,7 +139,15 @@ fn available(state: &State, action: &KeyAction) -> bool {
     }
 }
 
-/// Every action's default shortcut.
+fn global_available(state: &State, action: &GlobalKeyAction) -> bool {
+    match action {
+        GlobalKeyAction::DesktopLyrics => state.desktop_lyrics_supported,
+        GlobalKeyAction::MiniWindow => state.mini_window_supported,
+        _ => true,
+    }
+}
+
+/// Every in-app action's default shortcut.
 pub(crate) fn defaults() -> KeyBindings {
     let mut keys = KeyBindings {
         play_pause: String::new(),
@@ -98,6 +170,26 @@ pub(crate) fn defaults() -> KeyBindings {
     keys
 }
 
+/// Every global action's default shortcut.
+pub(crate) fn global_defaults() -> GlobalKeyBindings {
+    let mut keys = GlobalKeyBindings {
+        play_pause: String::new(),
+        previous_song: String::new(),
+        next_song: String::new(),
+        volume_up: String::new(),
+        volume_down: String::new(),
+        mute: String::new(),
+        next_mode: String::new(),
+        toggle_like: String::new(),
+        desktop_lyrics: String::new(),
+        mini_window: String::new(),
+    };
+    for (action, _, default) in GLOBAL_ACTIONS {
+        *global_keys_of_mut(&mut keys, action) = (*default).into();
+    }
+    keys
+}
+
 /// Validate and normalize a shortcut string; blank clears the binding.
 pub(crate) fn normalize(keys: &str) -> Result<String, CommandError> {
     if keys.trim().is_empty() {
@@ -108,8 +200,7 @@ pub(crate) fn normalize(keys: &str) -> Result<String, CommandError> {
     }
 }
 
-/// Load saved shortcut overrides over the defaults. Invalid saved values fall
-/// back to their defaults; empty strings explicitly keep the action unbound.
+/// Load saved in-app shortcut overrides over the defaults.
 pub(crate) fn load(saved: &Value) -> KeyBindings {
     let mut keys = defaults();
     let Some(map) = saved.as_object() else {
@@ -128,8 +219,26 @@ pub(crate) fn load(saved: &Value) -> KeyBindings {
     keys
 }
 
-/// Serialize only bindings that differ from their defaults so future default
-/// changes apply cleanly to untouched actions.
+/// Load saved global shortcut overrides over the defaults.
+pub(crate) fn load_global(saved: &Value) -> GlobalKeyBindings {
+    let mut keys = global_defaults();
+    let Some(map) = saved.as_object() else {
+        return keys;
+    };
+    for (action, name, _) in GLOBAL_ACTIONS {
+        let Some(raw) = map.get(*name).and_then(Value::as_str) else {
+            continue;
+        };
+        if raw.trim().is_empty() {
+            global_keys_of_mut(&mut keys, action).clear();
+        } else if let Ok(normal) = global_shortcut::parse_global_shortcut(raw) {
+            *global_keys_of_mut(&mut keys, action) = normal;
+        }
+    }
+    keys
+}
+
+/// Serialize only in-app bindings that differ from their defaults.
 pub(crate) fn save(keys: &KeyBindings, default_keys: &KeyBindings) -> Value {
     let mut map = Map::new();
     for (action, name, _) in ACTIONS {
@@ -141,8 +250,20 @@ pub(crate) fn save(keys: &KeyBindings, default_keys: &KeyBindings) -> Value {
     Value::Object(map)
 }
 
-/// Format a shortcut the way this platform displays it: `⌘←`, `⇧⌘M`, `␣` on
-/// Apple systems; `Ctrl+Left`, `Ctrl+Shift+M`, `Space` elsewhere.
+/// Serialize only global bindings that differ from their defaults.
+pub(crate) fn save_global(keys: &GlobalKeyBindings, default_keys: &GlobalKeyBindings) -> Value {
+    let mut map = Map::new();
+    for (action, name, _) in GLOBAL_ACTIONS {
+        let current = global_keys_of(keys, action);
+        if current != global_keys_of(default_keys, action) {
+            map.insert((*name).to_string(), Value::String(current.clone()));
+        }
+    }
+    Value::Object(map)
+}
+
+/// Format a shortcut the way this platform displays it: `⌘←`, `⌥⌘P`, `␣` on
+/// Apple systems; `Ctrl+←`, `Ctrl+Alt+P`, `Space` elsewhere.
 pub(crate) fn display(keys: &str) -> String {
     display_for(keys, APPLE)
 }
@@ -193,7 +314,7 @@ fn display_for(keys: &str, apple: bool) -> String {
     words.join("+")
 }
 
-/// The other available action that already owns `keys`, if any.
+/// The other available in-app action that already owns `keys`, if any.
 fn holder(state: &State, keys: &str, action: &KeyAction, apple: bool) -> Option<KeyAction> {
     if keys.is_empty() {
         return None;
@@ -206,15 +327,33 @@ fn holder(state: &State, keys: &str, action: &KeyAction, apple: bool) -> Option<
         .cloned()
 }
 
-fn push_notice(state: &mut State, notice: ShortcutNotice) {
+/// The other available global action that already owns `keys`, if any.
+fn global_holder(
+    state: &State,
+    keys: &str,
+    action: &GlobalKeyAction,
+    apple: bool,
+) -> Option<GlobalKeyAction> {
+    if keys.is_empty() {
+        return None;
+    }
+    GLOBAL_ACTIONS
+        .iter()
+        .map(|(other, ..)| other)
+        .filter(|other| *other != action && global_available(state, other))
+        .find(|other| bern::shortcut::same_keys(global_keys_of(&state.global_keys, other), keys, apple))
+        .cloned()
+}
+
+pub(crate) fn push_notice(state: &mut State, notice: ShortcutNotice) {
     state.shortcut_notice = Some(notice);
     state.shortcut_notice_key += 1;
     state.has_notice = false;
     state.has_error = false;
 }
 
-/// Update `action` to `keys` (already normalized or blank). Returns `true`
-/// when `state.keys` changed and should be persisted to `settings.json`.
+/// Update in-app `action` to `keys`. Returns `true` when `state.keys` changed
+/// and should be persisted to `settings.json`.
 pub(crate) fn apply_change(state: &mut State, action: KeyAction, keys: String) -> bool {
     let Ok(keys) = normalize(&keys) else {
         return false;
@@ -237,20 +376,104 @@ pub(crate) fn apply_change(state: &mut State, action: KeyAction, keys: String) -
     true
 }
 
-/// Restore a single action to its default shortcut, still guarding against
-/// conflicts if another action was bound to that default key.
+/// Restore a single in-app action to its default shortcut.
 pub(crate) fn reset_one(state: &mut State, action: KeyAction) -> bool {
     let default = keys_of(&state.default_keys, &action).clone();
     apply_change(state, action, default)
 }
 
-/// Restore every shortcut to its default and notify the user.
+/// Restore every in-app shortcut to its default and notify the user.
 pub(crate) fn reset_all(state: &mut State) {
     let default = defaults();
     state.keys = default.clone();
     state.default_keys = default;
     state.keys_changed = false;
     push_notice(state, ShortcutNotice::Reset);
+}
+
+/// Update global `action` to `keys` (must include at least one modifier unless
+/// blank). Returns `true` when `state.global_keys` changed.
+pub(crate) fn apply_global_change(
+    state: &mut State,
+    action: GlobalKeyAction,
+    keys: String,
+) -> bool {
+    let Ok(keys) = normalize(&keys) else {
+        return false;
+    };
+    if !keys.is_empty() && global_shortcut::parse_global_shortcut(&keys).is_err() {
+        push_notice(state, ShortcutNotice::GlobalNeedsModifier);
+        return false;
+    }
+    if *global_keys_of(&state.global_keys, &action) == keys {
+        return false;
+    }
+    if let Some(other) = global_holder(state, &keys, &action, APPLE) {
+        push_notice(
+            state,
+            ShortcutNotice::GlobalTaken {
+                keys: display(&keys),
+                action: other,
+            },
+        );
+        return false;
+    }
+    *global_keys_of_mut(&mut state.global_keys, &action) = keys;
+    state.global_keys_changed = state.global_keys != state.default_global_keys;
+    true
+}
+
+/// Restore a single global action to its default shortcut.
+pub(crate) fn reset_global_one(state: &mut State, action: GlobalKeyAction) -> bool {
+    let default = global_keys_of(&state.default_global_keys, &action).clone();
+    apply_global_change(state, action, default)
+}
+
+/// Restore every global shortcut to its default and notify the user.
+pub(crate) fn reset_global_all(state: &mut State) {
+    let default = global_defaults();
+    state.global_keys = default.clone();
+    state.default_global_keys = default;
+    state.global_keys_changed = false;
+    push_notice(state, ShortcutNotice::GlobalReset);
+}
+
+/// Collect active global bindings that should be registered with the OS.
+pub(crate) fn os_bindings(state: &State) -> Vec<OsBinding> {
+    if !state.global_shortcuts_supported || !state.global_shortcuts_enabled {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for (action, name, _) in GLOBAL_ACTIONS {
+        if !global_available(state, action) {
+            continue;
+        }
+        if matches!(action, GlobalKeyAction::ToggleLike) && !state.netease {
+            continue;
+        }
+        let keys = global_keys_of(&state.global_keys, action);
+        if !keys.is_empty() {
+            out.push(OsBinding {
+                id: (*name).to_string(),
+                keys: keys.clone(),
+            });
+        }
+    }
+    out
+}
+
+/// Synchronize Enji's global shortcuts with the operating system.
+pub(crate) fn sync_os_global_shortcuts(state: &State) -> Vec<RegisterError> {
+    if !state.global_shortcuts_supported {
+        return Vec::new();
+    }
+    let bindings = os_bindings(state);
+    if bindings.is_empty() {
+        global_shortcut::clear();
+        Vec::new()
+    } else {
+        global_shortcut::set_bindings(&bindings)
+    }
 }
 
 #[cfg(test)]
@@ -263,14 +486,22 @@ mod tests {
             for (i, (action, _, raw)) in ACTIONS.iter().enumerate() {
                 let normal = bern::shortcut::parse_shortcut(raw)
                     .unwrap_or_else(|e| panic!("invalid default for {action:?}: {e}"));
-                assert_eq!(
-                    normal, *raw,
-                    "default for {action:?} should already be canonical"
-                );
+                assert_eq!(normal, *raw);
                 for (other, _, other_raw) in &ACTIONS[..i] {
                     assert!(
                         !bern::shortcut::same_keys(raw, other_raw, apple),
                         "default shortcut conflict between {action:?} ({raw}) and {other:?} ({other_raw}) with apple={apple}"
+                    );
+                }
+            }
+            for (i, (action, _, raw)) in GLOBAL_ACTIONS.iter().enumerate() {
+                let normal = global_shortcut::parse_global_shortcut(raw)
+                    .unwrap_or_else(|e| panic!("invalid global default for {action:?}: {e}"));
+                assert_eq!(normal, *raw);
+                for (other, _, other_raw) in &GLOBAL_ACTIONS[..i] {
+                    assert!(
+                        !bern::shortcut::same_keys(raw, other_raw, apple),
+                        "default global shortcut conflict between {action:?} ({raw}) and {other:?} ({other_raw}) with apple={apple}"
                     );
                 }
             }
@@ -289,9 +520,46 @@ mod tests {
         assert_eq!(obj.len(), 2);
         assert_eq!(obj.get("play_pause").and_then(Value::as_str), Some("cmd+p"));
         assert_eq!(obj.get("mute").and_then(Value::as_str), Some(""));
+        assert_eq!(load(&saved), custom);
 
-        let restored = load(&saved);
-        assert_eq!(restored, custom);
+        let default_global = global_defaults();
+        let mut custom_global = default_global.clone();
+        custom_global.play_pause = "cmd+shift+p".into();
+        custom_global.mini_window.clear();
+        let saved_global = save_global(&custom_global, &default_global);
+        assert_eq!(load_global(&saved_global), custom_global);
+    }
+
+    #[test]
+    fn global_shortcut_rejects_bare_key_and_conflicts() {
+        let mut state = crate::net::initial_state();
+        state.desktop_lyrics_supported = true;
+        state.mini_window_supported = true;
+
+        assert!(!apply_global_change(
+            &mut state,
+            GlobalKeyAction::PlayPause,
+            "space".into()
+        ));
+        assert_eq!(state.global_keys.play_pause, "cmd+alt+p");
+        assert_eq!(
+            state.shortcut_notice,
+            Some(ShortcutNotice::GlobalNeedsModifier)
+        );
+
+        assert!(!apply_global_change(
+            &mut state,
+            GlobalKeyAction::NextSong,
+            "cmd+alt+p".into()
+        ));
+        assert_eq!(state.global_keys.next_song, "cmd+alt+right");
+        assert_eq!(
+            state.shortcut_notice,
+            Some(ShortcutNotice::GlobalTaken {
+                keys: display("cmd+alt+p"),
+                action: GlobalKeyAction::PlayPause,
+            })
+        );
     }
 
     #[test]
@@ -342,7 +610,7 @@ mod tests {
         assert_eq!(display_for("space", false), "Space");
         assert_eq!(display_for("cmd+shift+m", true), "⇧⌘M");
         assert_eq!(display_for("cmd+shift+m", false), "Ctrl+Shift+M");
-        assert_eq!(display_for("cmd+left", true), "⌘←");
-        assert_eq!(display_for("cmd+left", false), "Ctrl+←");
+        assert_eq!(display_for("cmd+alt+p", true), "⌥⌘P");
+        assert_eq!(display_for("cmd+alt+p", false), "Ctrl+Alt+P");
     }
 }

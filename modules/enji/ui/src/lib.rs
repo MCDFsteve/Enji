@@ -6,8 +6,8 @@
 
 use bern::prelude::*;
 use enji_protocol::enji::{
-    self, CopyKind, DesktopLyricValue, Detail, KeyAction, Login, LowPowerMode, LyricAlign,
-    LyricLine, LyricSize, Panel, PlayMode, RuntimeLogEntry, RuntimeLogLevel, Source,
+    self, CopyKind, DesktopLyricValue, Detail, GlobalKeyAction, KeyAction, Login, LowPowerMode,
+    LyricAlign, LyricLine, LyricSize, Panel, PlayMode, RuntimeLogEntry, RuntimeLogLevel, Source,
 };
 
 /// What a phone's own tab shows: its overview, or one of the lists it
@@ -6531,6 +6531,143 @@ pub fn keys_settings(app: enji::Client) -> impl View {
                         label: tr! { "zh-Hans" => "全部恢复默认", "en" => "Restore All Defaults" },
                         enabled: app.keys_changed,
                     ) => app.reset_shortcuts()
+                }
+                if app.global_shortcuts_supported {
+                    Column(gap: 12) {
+                        Text(content: tr! { "zh-Hans" => "全局快捷键", "en" => "Global Shortcuts" }, style: title2)
+                        Stack(variant: card) {
+                            Column(gap: 0) {
+                                Row(gap: 12, padding_x: 16, padding_y: 10, align: center) {
+                                    Text(content: tr! { "zh-Hans" => "启用全局快捷键", "en" => "Enable Global Shortcuts" })
+                                    Spacer
+                                    Switch(
+                                        id: global_shortcuts_enabled,
+                                        label: tr! { "zh-Hans" => "启用全局快捷键", "en" => "Enable Global Shortcuts" },
+                                        label_hidden: true,
+                                        checked: app.global_shortcuts_enabled,
+                                        style: switch,
+                                    ) => app.set_global_shortcuts_enabled(app.global_shortcuts_enabled)
+                                }
+                            }
+                        }
+                        if app.global_shortcuts_enabled {
+                            Stack(variant: card) {
+                                Column(gap: 0) {
+                                    Row(gap: 8, padding_x: 16, padding_y: 10, align: center) {
+                                        Text(content: tr! { "zh-Hans" => "播放 / 暂停", "en" => "Play / Pause" })
+                                        Spacer
+                                        if app.global_keys.play_pause != app.default_global_keys.play_pause {
+                                            IconButton(id: global_key_play_pause_default, icon: "arrow.triangle.2.circlepath", label: tr! { "zh-Hans" => "恢复默认", "en" => "Restore Default" }, prominence: plain) => app.reset_global_shortcut(GlobalKeyAction::PlayPause)
+                                        }
+                                        ShortcutInput(id: global_key_play_pause, label: tr! { "zh-Hans" => "全局播放 / 暂停", "en" => "Global Play / Pause" }, label_hidden: true, current: app.global_keys.play_pause) => app.set_global_shortcut(GlobalKeyAction::PlayPause, app.global_keys.play_pause)
+                                    }
+                                    Column(padding_x: 16) { Divider }
+                                    Row(gap: 8, padding_x: 16, padding_y: 10, align: center) {
+                                        Text(content: tr! { "zh-Hans" => "上一首", "en" => "Previous" })
+                                        Spacer
+                                        if app.global_keys.previous_song != app.default_global_keys.previous_song {
+                                            IconButton(id: global_key_previous_song_default, icon: "arrow.triangle.2.circlepath", label: tr! { "zh-Hans" => "恢复默认", "en" => "Restore Default" }, prominence: plain) => app.reset_global_shortcut(GlobalKeyAction::PreviousSong)
+                                        }
+                                        ShortcutInput(id: global_key_previous_song, label: tr! { "zh-Hans" => "全局上一首", "en" => "Global Previous" }, label_hidden: true, current: app.global_keys.previous_song) => app.set_global_shortcut(GlobalKeyAction::PreviousSong, app.global_keys.previous_song)
+                                    }
+                                    Column(padding_x: 16) { Divider }
+                                    Row(gap: 8, padding_x: 16, padding_y: 10, align: center) {
+                                        Text(content: tr! { "zh-Hans" => "下一首", "en" => "Next" })
+                                        Spacer
+                                        if app.global_keys.next_song != app.default_global_keys.next_song {
+                                            IconButton(id: global_key_next_song_default, icon: "arrow.triangle.2.circlepath", label: tr! { "zh-Hans" => "恢复默认", "en" => "Restore Default" }, prominence: plain) => app.reset_global_shortcut(GlobalKeyAction::NextSong)
+                                        }
+                                        ShortcutInput(id: global_key_next_song, label: tr! { "zh-Hans" => "全局下一首", "en" => "Global Next" }, label_hidden: true, current: app.global_keys.next_song) => app.set_global_shortcut(GlobalKeyAction::NextSong, app.global_keys.next_song)
+                                    }
+                                    Column(padding_x: 16) { Divider }
+                                    Row(gap: 8, padding_x: 16, padding_y: 10, align: center) {
+                                        Text(content: tr! { "zh-Hans" => "提高音量", "en" => "Volume Up" })
+                                        Spacer
+                                        if app.global_keys.volume_up != app.default_global_keys.volume_up {
+                                            IconButton(id: global_key_volume_up_default, icon: "arrow.triangle.2.circlepath", label: tr! { "zh-Hans" => "恢复默认", "en" => "Restore Default" }, prominence: plain) => app.reset_global_shortcut(GlobalKeyAction::VolumeUp)
+                                        }
+                                        ShortcutInput(id: global_key_volume_up, label: tr! { "zh-Hans" => "全局提高音量", "en" => "Global Volume Up" }, label_hidden: true, current: app.global_keys.volume_up) => app.set_global_shortcut(GlobalKeyAction::VolumeUp, app.global_keys.volume_up)
+                                    }
+                                    Column(padding_x: 16) { Divider }
+                                    Row(gap: 8, padding_x: 16, padding_y: 10, align: center) {
+                                        Text(content: tr! { "zh-Hans" => "降低音量", "en" => "Volume Down" })
+                                        Spacer
+                                        if app.global_keys.volume_down != app.default_global_keys.volume_down {
+                                            IconButton(id: global_key_volume_down_default, icon: "arrow.triangle.2.circlepath", label: tr! { "zh-Hans" => "恢复默认", "en" => "Restore Default" }, prominence: plain) => app.reset_global_shortcut(GlobalKeyAction::VolumeDown)
+                                        }
+                                        ShortcutInput(id: global_key_volume_down, label: tr! { "zh-Hans" => "全局降低音量", "en" => "Global Volume Down" }, label_hidden: true, current: app.global_keys.volume_down) => app.set_global_shortcut(GlobalKeyAction::VolumeDown, app.global_keys.volume_down)
+                                    }
+                                    Column(padding_x: 16) { Divider }
+                                    Row(gap: 8, padding_x: 16, padding_y: 10, align: center) {
+                                        Text(content: tr! { "zh-Hans" => "静音", "en" => "Mute" })
+                                        Spacer
+                                        if app.global_keys.mute != app.default_global_keys.mute {
+                                            IconButton(id: global_key_mute_default, icon: "arrow.triangle.2.circlepath", label: tr! { "zh-Hans" => "恢复默认", "en" => "Restore Default" }, prominence: plain) => app.reset_global_shortcut(GlobalKeyAction::Mute)
+                                        }
+                                        ShortcutInput(id: global_key_mute, label: tr! { "zh-Hans" => "全局静音", "en" => "Global Mute" }, label_hidden: true, current: app.global_keys.mute) => app.set_global_shortcut(GlobalKeyAction::Mute, app.global_keys.mute)
+                                    }
+                                    Column(padding_x: 16) { Divider }
+                                    Row(gap: 8, padding_x: 16, padding_y: 10, align: center) {
+                                        Text(content: tr! { "zh-Hans" => "切换播放方式", "en" => "Next Play Mode" })
+                                        Spacer
+                                        if app.global_keys.next_mode != app.default_global_keys.next_mode {
+                                            IconButton(id: global_key_next_mode_default, icon: "arrow.triangle.2.circlepath", label: tr! { "zh-Hans" => "恢复默认", "en" => "Restore Default" }, prominence: plain) => app.reset_global_shortcut(GlobalKeyAction::NextMode)
+                                        }
+                                        ShortcutInput(id: global_key_next_mode, label: tr! { "zh-Hans" => "全局切换播放方式", "en" => "Global Next Play Mode" }, label_hidden: true, current: app.global_keys.next_mode) => app.set_global_shortcut(GlobalKeyAction::NextMode, app.global_keys.next_mode)
+                                    }
+                                    if app.netease {
+                                        Column(padding_x: 16) { Divider }
+                                        Row(gap: 8, padding_x: 16, padding_y: 10, align: center) {
+                                            Text(content: tr! { "zh-Hans" => "喜欢 / 取消喜欢", "en" => "Like / Unlike" })
+                                            Spacer
+                                            if app.global_keys.toggle_like != app.default_global_keys.toggle_like {
+                                                IconButton(id: global_key_toggle_like_default, icon: "arrow.triangle.2.circlepath", label: tr! { "zh-Hans" => "恢复默认", "en" => "Restore Default" }, prominence: plain) => app.reset_global_shortcut(GlobalKeyAction::ToggleLike)
+                                            }
+                                            ShortcutInput(id: global_key_toggle_like, label: tr! { "zh-Hans" => "全局喜欢 / 取消喜欢", "en" => "Global Like / Unlike" }, label_hidden: true, current: app.global_keys.toggle_like) => app.set_global_shortcut(GlobalKeyAction::ToggleLike, app.global_keys.toggle_like)
+                                        }
+                                    }
+                                    if app.desktop_lyrics_supported {
+                                        Column(padding_x: 16) { Divider }
+                                        Row(gap: 8, padding_x: 16, padding_y: 10, align: center) {
+                                            Text(content: tr! { "zh-Hans" => "桌面歌词", "en" => "Desktop Lyrics" })
+                                            Spacer
+                                            if app.global_keys.desktop_lyrics != app.default_global_keys.desktop_lyrics {
+                                                IconButton(id: global_key_desktop_lyrics_default, icon: "arrow.triangle.2.circlepath", label: tr! { "zh-Hans" => "恢复默认", "en" => "Restore Default" }, prominence: plain) => app.reset_global_shortcut(GlobalKeyAction::DesktopLyrics)
+                                            }
+                                            ShortcutInput(id: global_key_desktop_lyrics, label: tr! { "zh-Hans" => "全局桌面歌词", "en" => "Global Desktop Lyrics" }, label_hidden: true, current: app.global_keys.desktop_lyrics) => app.set_global_shortcut(GlobalKeyAction::DesktopLyrics, app.global_keys.desktop_lyrics)
+                                        }
+                                    }
+                                    if app.mini_window_supported {
+                                        Column(padding_x: 16) { Divider }
+                                        Row(gap: 8, padding_x: 16, padding_y: 10, align: center) {
+                                            Text(content: tr! { "zh-Hans" => "Mini 窗口", "en" => "Mini Window" })
+                                            Spacer
+                                            if app.global_keys.mini_window != app.default_global_keys.mini_window {
+                                                IconButton(id: global_key_mini_window_default, icon: "arrow.triangle.2.circlepath", label: tr! { "zh-Hans" => "恢复默认", "en" => "Restore Default" }, prominence: plain) => app.reset_global_shortcut(GlobalKeyAction::MiniWindow)
+                                            }
+                                            ShortcutInput(id: global_key_mini_window, label: tr! { "zh-Hans" => "全局 Mini 窗口", "en" => "Global Mini Window" }, label_hidden: true, current: app.global_keys.mini_window) => app.set_global_shortcut(GlobalKeyAction::MiniWindow, app.global_keys.mini_window)
+                                        }
+                                    }
+                                }
+                            }
+                            Row(gap: 12, padding_x: 4, align: center) {
+                                Text(
+                                    content: tr! {
+                                        "zh-Hans" => "非前台时也可触发，需包含修饰键；Esc 取消，⌫ 清除。",
+                                        "en" => "Works in the background; requires a modifier key. Esc cancels, Delete clears."
+                                    },
+                                    style: caption,
+                                    emphasis: secondary,
+                                )
+                                Spacer
+                                Button(
+                                    id: global_keys_defaults,
+                                    label: tr! { "zh-Hans" => "全部恢复默认", "en" => "Restore All Defaults" },
+                                    enabled: app.global_keys_changed,
+                                ) => app.reset_global_shortcuts()
+                            }
+                        }
+                    }
                 }
             }
         }

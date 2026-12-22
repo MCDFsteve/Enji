@@ -37,10 +37,10 @@ use bern::{media::MediaSource, wake::Waker};
 use enji_kit::{list, renumbered};
 use enji_protocol::enji::{
     Appearance, CloseAction, CopyKind, CustomFont, DesktopLyricEffect, Detail, Download, Folder,
-    KeyAction, ListenYear, Login, LowPowerMode, LyricAlign, LyricLine, LyricMetrics, LyricSize,
-    Medal, MiniQueueRow, MiniWindowTheme, Offer, Panel, PlayMode, Played, Playlist, Plugin,
-    Profile, Quality, RuntimeLogLevel, Song, SongOrder, Source, State, TogetherUser, TopRange,
-    User,
+    GlobalKeyAction, KeyAction, ListenYear, Login, LowPowerMode, LyricAlign, LyricLine,
+    LyricMetrics, LyricSize, Medal, MiniQueueRow, MiniWindowTheme, Offer, Panel, PlayMode, Played,
+    Playlist, Plugin, Profile, Quality, RuntimeLogLevel, ShortcutNotice, Song, SongOrder, Source,
+    State, TogetherUser, TopRange, User,
 };
 use ncm_api_rs::{ApiClient, ApiResponse, CryptoType, NcmError, util::config::choose_user_agent};
 use rand::Rng;
@@ -217,6 +217,11 @@ pub enum Job {
     SetShortcut(KeyAction, String),
     ResetShortcut(KeyAction),
     ResetShortcuts,
+    SetGlobalShortcutsEnabled(bool),
+    SetGlobalShortcut(GlobalKeyAction, String),
+    ResetGlobalShortcut(GlobalKeyAction),
+    ResetGlobalShortcuts,
+    TriggerGlobalShortcut(GlobalKeyAction),
     ToggleLike,
     Shuffle(Source),
     OpenAlbum(i64),
@@ -777,11 +782,17 @@ fn state_from_settings(saved: &Value) -> State {
         keys: keys::load(&saved["shortcuts"]),
         default_keys: keys::defaults(),
         keys_changed: false,
+        global_shortcuts_supported: bern::global_shortcut::supported(),
+        global_shortcuts_enabled: saved["global_shortcuts_enabled"].as_bool().unwrap_or(true),
+        global_keys: keys::load_global(&saved["global_shortcuts"]),
+        default_global_keys: keys::global_defaults(),
+        global_keys_changed: false,
         shortcut_notice: None,
         shortcut_notice_key: 0,
     };
     let mut state = state;
     state.keys_changed = state.keys != state.default_keys;
+    state.global_keys_changed = state.global_keys != state.default_global_keys;
     sync_mini_derived(&mut state);
     state
 }
@@ -1090,6 +1101,11 @@ fn settings_value(state: &State) -> Value {
     set("track_font", json!(state.track_font));
     set("custom_fonts", fonts::save_custom_fonts(&state.custom_fonts));
     set("shortcuts", keys::save(&state.keys, &state.default_keys));
+    set("global_shortcuts_enabled", json!(state.global_shortcuts_enabled));
+    set(
+        "global_shortcuts",
+        keys::save_global(&state.global_keys, &state.default_global_keys),
+    );
     Value::Object(map)
 }
 
@@ -3498,6 +3514,123 @@ impl Worker {
                 keys::reset_all(s);
                 save_settings(s);
             }),
+            Job::SetGlobalShortcutsEnabled(enabled) => {
+                let snapshot = self.shared.read(|s| s.clone());
+                let changed = snapshot.global_shortcuts_enabled != enabled;
+                if changed {
+                    self.shared.update_scalars(|s| {
+                        s.global_shortcuts_enabled = enabled;
+                        save_settings(s);
+                    });
+                    let updated = self.shared.read(|s| s.clone());
+                    let errors = keys::sync_os_global_shortcuts(&updated);
+                    if enabled
+                        && let Some(bern::global_shortcut::RegisterError::Taken { keys: taken, .. }) =
+                            errors.into_iter().find(|e| {
+                                matches!(e, bern::global_shortcut::RegisterError::Taken { .. })
+                            })
+                    {
+                        self.shared.update_scalars(|s| {
+                            keys::push_notice(
+                                s,
+                                ShortcutNotice::GlobalSystemTaken {
+                                    keys: keys::display(&taken),
+                                },
+                            );
+                        });
+                    }
+                }
+            }
+            Job::SetGlobalShortcut(action, value) => {
+                let target_id = keys::global_id(&action);
+                let mut changed = false;
+                self.shared.update_scalars(|s| {
+                    if keys::apply_global_change(s, action, value) {
+                        save_settings(s);
+                        changed = true;
+                    }
+                });
+                if changed {
+                    let updated = self.shared.read(|s| s.clone());
+                    let errors = keys::sync_os_global_shortcuts(&updated);
+                    if let Some(bern::global_shortcut::RegisterError::Taken { keys: taken, .. }) =
+                        errors.into_iter().find(|e| {
+                            matches!(e, bern::global_shortcut::RegisterError::Taken { id, .. } if id == target_id)
+                        })
+                    {
+                        self.shared.update_scalars(|s| {
+                            keys::push_notice(
+                                s,
+                                ShortcutNotice::GlobalSystemTaken {
+                                    keys: keys::display(&taken),
+                                },
+                            );
+                        });
+                    }
+                }
+            }
+            Job::ResetGlobalShortcut(action) => {
+                let target_id = keys::global_id(&action);
+                let mut changed = false;
+                self.shared.update_scalars(|s| {
+                    if keys::reset_global_one(s, action) {
+                        save_settings(s);
+                        changed = true;
+                    }
+                });
+                if changed {
+                    let updated = self.shared.read(|s| s.clone());
+                    let errors = keys::sync_os_global_shortcuts(&updated);
+                    if let Some(bern::global_shortcut::RegisterError::Taken { keys: taken, .. }) =
+                        errors.into_iter().find(|e| {
+                            matches!(e, bern::global_shortcut::RegisterError::Taken { id, .. } if id == target_id)
+                        })
+                    {
+                        self.shared.update_scalars(|s| {
+                            keys::push_notice(
+                                s,
+                                ShortcutNotice::GlobalSystemTaken {
+                                    keys: keys::display(&taken),
+                                },
+                            );
+                        });
+                    }
+                }
+            }
+            Job::ResetGlobalShortcuts => {
+                self.shared.update_scalars(|s| {
+                    keys::reset_global_all(s);
+                    save_settings(s);
+                });
+                let updated = self.shared.read(|s| s.clone());
+                let _ = keys::sync_os_global_shortcuts(&updated);
+            }
+            Job::TriggerGlobalShortcut(action) => match action {
+                GlobalKeyAction::PlayPause => self.handle(Job::Toggle),
+                GlobalKeyAction::PreviousSong => self.handle(Job::Previous),
+                GlobalKeyAction::NextSong => self.handle(Job::Next),
+                GlobalKeyAction::VolumeUp => self.handle(Job::StepVolume(true)),
+                GlobalKeyAction::VolumeDown => self.handle(Job::StepVolume(false)),
+                GlobalKeyAction::Mute => self.handle(Job::ToggleMute),
+                GlobalKeyAction::NextMode => self.handle(Job::NextMode),
+                GlobalKeyAction::ToggleLike => {
+                    if self.shared.read(|s| s.netease && s.login == Login::In) {
+                        self.handle(Job::ToggleLike);
+                    }
+                }
+                GlobalKeyAction::DesktopLyrics => {
+                    let (supported, shown) =
+                        self.shared.read(|s| (s.desktop_lyrics_supported, s.desktop_lyrics));
+                    if supported {
+                        self.handle(Job::SetDesktopLyrics(!shown));
+                    }
+                }
+                GlobalKeyAction::MiniWindow => {
+                    if self.shared.read(|s| s.mini_window_supported) {
+                        self.handle(Job::ToggleMiniWindow);
+                    }
+                }
+            },
             Job::Seek(progress) => {
                 let length = self.shared.read(|s| s.current.as_ref().map_or(0.0, |song| song.seconds));
                 let target = progress.clamp(0.0, 1.0) * length;
@@ -4215,6 +4348,8 @@ impl Worker {
                     }
                     save_settings(s);
                 });
+                let updated_for_keys = self.shared.read(|s| s.clone());
+                let _ = keys::sync_os_global_shortcuts(&updated_for_keys);
                 if !on {
                     if self.in_heart_mode() {
                         self.set_mode(PlayMode::RepeatAll);

@@ -443,6 +443,11 @@ fn sync_fields(src: &State, dst: &mut State, check_vecs: bool, dirty: &mut Vec<u
         keys,
         default_keys,
         keys_changed,
+        global_shortcuts_supported,
+        global_shortcuts_enabled,
+        global_keys,
+        default_global_keys,
+        global_keys_changed,
         shortcut_notice,
         shortcut_notice_key,
     } = dst;
@@ -761,6 +766,31 @@ fn sync_fields(src: &State, dst: &mut State, check_vecs: bool, dirty: &mut Vec<u
     sync_eq(keys, &src.keys, F::KEYS, dirty);
     sync_eq(default_keys, &src.default_keys, F::DEFAULT_KEYS, dirty);
     sync_copy(keys_changed, src.keys_changed, F::KEYS_CHANGED, dirty);
+    sync_copy(
+        global_shortcuts_supported,
+        src.global_shortcuts_supported,
+        F::GLOBAL_SHORTCUTS_SUPPORTED,
+        dirty,
+    );
+    sync_copy(
+        global_shortcuts_enabled,
+        src.global_shortcuts_enabled,
+        F::GLOBAL_SHORTCUTS_ENABLED,
+        dirty,
+    );
+    sync_eq(global_keys, &src.global_keys, F::GLOBAL_KEYS, dirty);
+    sync_eq(
+        default_global_keys,
+        &src.default_global_keys,
+        F::DEFAULT_GLOBAL_KEYS,
+        dirty,
+    );
+    sync_copy(
+        global_keys_changed,
+        src.global_keys_changed,
+        F::GLOBAL_KEYS_CHANGED,
+        dirty,
+    );
     sync_eq(
         shortcut_notice,
         &src.shortcut_notice,
