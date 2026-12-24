@@ -220,22 +220,44 @@ fn year(millis: i64) -> String {
     date(millis).get(..4).unwrap_or("").to_string()
 }
 
-/// An album from a search, a singer's albums or an album's page: its
-/// singer and year beside it.
+/// An album from a search, a singer's albums, the account's saved albums
+/// or an album's page: its singer and year (or song count) beside it.
 pub fn album(value: &Value) -> Album {
-    let singer = value["artist"]["name"].as_str().unwrap_or("");
-    let published = value["publishTime"].as_i64().filter(|&t| t > 0).map(year).unwrap_or_default();
-    let detail = match (singer.is_empty(), published.is_empty()) {
-        (false, false) => format!("{singer} · {published}"),
-        (false, true) => singer.to_string(),
-        _ => published,
+    let singer = value["artist"]["name"]
+        .as_str()
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| names(&value["artists"]));
+    let published = value["publishTime"]
+        .as_i64()
+        .filter(|&t| t > 0)
+        .map(year)
+        .unwrap_or_default();
+    let second = if !published.is_empty() {
+        published
+    } else {
+        value["size"]
+            .as_i64()
+            .filter(|&n| n > 0)
+            .map(|n| format!("{n} 首"))
+            .unwrap_or_default()
     };
+    let detail = match (singer.is_empty(), second.is_empty()) {
+        (false, false) => format!("{singer} · {second}"),
+        (false, true) => singer,
+        _ => second,
+    };
+    let artist_id = value["artist"]["id"]
+        .as_i64()
+        .filter(|&id| id > 0)
+        .or_else(|| value["artists"][0]["id"].as_i64().filter(|&id| id > 0))
+        .unwrap_or(0);
     Album {
         id: value["id"].as_i64().unwrap_or(0),
         name: value["name"].as_str().unwrap_or("").to_string(),
         cover: cover(value["picUrl"].as_str().unwrap_or(""), 400),
         detail,
-        artist_id: value["artist"]["id"].as_i64().unwrap_or(0),
+        artist_id,
     }
 }
 
@@ -323,5 +345,34 @@ mod tests {
         assert_eq!(u.nickname, "夜行");
         assert_eq!(u.avatar.url, "https://p1.music.126.net/avatar.jpg?param=240y240");
         assert_eq!(u.signature, "听歌");
+    }
+
+    #[test]
+    fn album_reads_artist_and_sublist_artists_shapes() {
+        let standard = json!({
+            "id": 10,
+            "name": "范特西",
+            "picUrl": "http://p1.music.126.net/a.jpg",
+            "artist": { "id": 6452, "name": "周杰伦" },
+            "publishTime": 1_715_904_000_000_i64,
+            "size": 10
+        });
+        let a = album(&standard);
+        assert_eq!(a.id, 10);
+        assert_eq!(a.detail, "周杰伦 · 2024");
+        assert_eq!(a.artist_id, 6452);
+
+        let sublist = json!({
+            "id": 18905,
+            "name": "叶惠美",
+            "picUrl": "http://p1.music.126.net/b.jpg",
+            "artists": [{ "id": 6452, "name": "周杰伦" }],
+            "size": 11
+        });
+        let b = album(&sublist);
+        assert_eq!(b.id, 18905);
+        assert_eq!(b.detail, "周杰伦 · 11 首");
+        assert_eq!(b.artist_id, 6452);
+        assert_eq!(b.cover.url, "https://p1.music.126.net/b.jpg?param=400y400");
     }
 }

@@ -852,6 +852,10 @@ pub mod enji {
         #[keyed(id)]
         pub collected: Vec<Playlist>,
         pub has_collected: bool,
+        /// Albums the account saved.
+        #[keyed(id)]
+        pub collected_albums: Vec<Album>,
+        pub has_collected_albums: bool,
         /// The playlist the account's page opens straight into; 0 for none.
         pub default_playlist: i64,
 

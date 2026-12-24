@@ -302,7 +302,7 @@ pub fn library_page(app: enji::Client) -> impl View {
                 }
                 if app.login == Login::In {
                     // The songs it likes first, then the lists it made, then
-                    // those it saved.
+                    // those it saved, then the saved albums.
                     if let Some(liked) = app.liked_list {
                         liked_card(app: app, list: liked)
                     }
@@ -322,6 +322,16 @@ pub fn library_page(app: enji::Client) -> impl View {
                         Grid(min_width: 160, gap: 22, cell_ratio: 1, cell_extra: if window.tv { 124 } else { 58 }) {
                             ForEach(items: app.collected, key: id, stagger: 0.03) |list| {
                                 playlist_card(app: app, list: list)
+                            }
+                        }
+                    }
+                    }
+                    if app.has_collected_albums {
+                    Column(gap: 14, align: leading) {
+                        Text(content: tr! { "zh-Hans" => "收藏的专辑", "en" => "Saved Albums" }, style: title3, bold: true)
+                        Grid(min_width: 160, gap: 22, cell_ratio: 1, cell_extra: if window.tv { 124 } else { 58 }) {
+                            ForEach(items: app.collected_albums, key: id, stagger: 0.03) |album| {
+                                album_card(app: app, album: album)
                             }
                         }
                     }
@@ -454,6 +464,16 @@ pub fn mine_page(app: enji::Client, #[session] draft: MainDraft) -> impl View {
                             }
                         }
                                     }
+                                    if app.has_collected_albums {
+                                    Column(gap: 14, align: leading) {
+                            Text(content: tr! { "zh-Hans" => "收藏的专辑", "en" => "Saved Albums" }, style: title3, bold: true)
+                            Grid(min_width: 150, gap: 18, cell_ratio: 1, cell_extra: if window.tv { 124 } else { 58 }) {
+                                ForEach(items: app.collected_albums, key: id, stagger: 0.03) |album| {
+                                    album_card(app: app, album: album)
+                                }
+                            }
+                        }
+                                    }
                                 } else {
                                     sign_in_card(app: app)
                                 }
@@ -516,6 +536,14 @@ pub fn watch_mine_page(app: enji::Client, #[session] draft: MainDraft) -> impl V
                             }
                             ForEach(items: app.collected, key: id) |list| {
                                 watch_playlist_row(app: app, list: list)
+                            }
+                        }
+                        if app.has_collected_albums {
+                            Column(padding_x: 4, padding_y: 2) {
+                                Text(content: tr! { "zh-Hans" => "收藏的专辑", "en" => "Saved Albums" }, style: caption, emphasis: secondary)
+                            }
+                            ForEach(items: app.collected_albums, key: id) |album| {
+                                watch_album_row(app: app, album: album)
                             }
                         }
                         Button(id: new_playlist_phone, label: tr! { "zh-Hans" => "新建歌单", "en" => "New Playlist" }, icon: "plus", width: fill) => app.begin_naming()

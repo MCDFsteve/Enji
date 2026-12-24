@@ -177,6 +177,8 @@ fn sync_fields(src: &State, dst: &mut State, check_vecs: bool, dirty: &mut Vec<u
         has_created,
         collected,
         has_collected,
+        collected_albums,
+        has_collected_albums,
         default_playlist,
         detail,
         overlay_detail,
@@ -490,6 +492,12 @@ fn sync_fields(src: &State, dst: &mut State, check_vecs: bool, dirty: &mut Vec<u
     sync_eq(liked_list, &src.liked_list, F::LIKED_LIST, dirty);
     sync_copy(has_created, src.has_created, F::HAS_CREATED, dirty);
     sync_copy(has_collected, src.has_collected, F::HAS_COLLECTED, dirty);
+    sync_copy(
+        has_collected_albums,
+        src.has_collected_albums,
+        F::HAS_COLLECTED_ALBUMS,
+        dirty,
+    );
     sync_copy(default_playlist, src.default_playlist, F::DEFAULT_PLAYLIST, dirty);
     sync_eq(detail, &src.detail, F::DETAIL, dirty);
     sync_eq(overlay_detail, &src.overlay_detail, F::OVERLAY_DETAIL, dirty);
@@ -813,6 +821,12 @@ fn sync_fields(src: &State, dst: &mut State, check_vecs: bool, dirty: &mut Vec<u
     sync_eq(mine, &src.mine, F::MINE, dirty);
     sync_eq(created, &src.created, F::CREATED, dirty);
     sync_eq(collected, &src.collected, F::COLLECTED, dirty);
+    sync_eq(
+        collected_albums,
+        &src.collected_albums,
+        F::COLLECTED_ALBUMS,
+        dirty,
+    );
     sync_eq(album_songs, &src.album_songs, F::ALBUM_SONGS, dirty);
     sync_eq(artist_songs, &src.artist_songs, F::ARTIST_SONGS, dirty);
     sync_eq(artist_albums, &src.artist_albums, F::ARTIST_ALBUMS, dirty);

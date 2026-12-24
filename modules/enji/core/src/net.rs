@@ -36,8 +36,8 @@ use crate::{
 use bern::{media::MediaSource, wake::Waker};
 use enji_kit::{list, renumbered};
 use enji_protocol::enji::{
-    Appearance, CloseAction, CopyKind, CustomFont, DesktopLyricEffect, Detail, Download, Folder,
-    GlobalKeyAction, KeyAction, ListenYear, Login, LowPowerMode, LyricAlign, LyricLine,
+    Album, Appearance, CloseAction, CopyKind, CustomFont, DesktopLyricEffect, Detail, Download,
+    Folder, GlobalKeyAction, KeyAction, ListenYear, Login, LowPowerMode, LyricAlign, LyricLine,
     LyricMetrics, LyricSize, Medal, MiniQueueRow, MiniWindowTheme, Offer, Panel, PlayMode, Played,
     Playlist, Plugin, Profile, Quality, RuntimeLogLevel, ShortcutNotice, Song, SongOrder, Source,
     State, TogetherUser, TopRange, User,
@@ -323,6 +323,8 @@ pub enum Job {
     AccountExpired,
     /// The account's playlists finished refreshing.
     PlaylistsRefreshed,
+    /// The account's saved albums finished refreshing.
+    AlbumsRefreshed { uid: i64, albums: Vec<Album> },
     /// Identifies this particular encode before it opens; plugins must never hold up Ready.
     SourcePrepared { token: u64, level: SourceLevel },
     /// Only clean, complete, non-preview transfers are eligible for whole-track analysis.
@@ -466,6 +468,8 @@ fn state_from_settings(saved: &Value) -> State {
         has_created: false,
         collected: Vec::new(),
         has_collected: false,
+        collected_albums: Vec::new(),
+        has_collected_albums: false,
         default_playlist: saved["default_playlist"].as_i64().unwrap_or(0),
         detail: Detail::Page,
         overlay_detail: Detail::Page,
@@ -2351,7 +2355,7 @@ impl Worker {
                         }
                     });
                     self.shared.tell("歌单信息已更新");
-                    self.refresh();
+                    self.refresh_playlists();
                 }
                 Err(message) => {
                     self.shared.update(|s| {
@@ -2368,7 +2372,7 @@ impl Worker {
                         s.playlist_edit_busy = false;
                         s.playlist_edit_notice = notice.into();
                     });
-                    self.refresh();
+                    self.refresh_playlists();
                     if self.shared.read(|s| s.opened.as_ref().is_some_and(|p| p.id == id)) {
                         self.open(id, None);
                     }
@@ -2401,6 +2405,14 @@ impl Worker {
                             self.ask_heart(seed);
                         }
                     }
+                }
+            }
+            Job::AlbumsRefreshed { uid, albums } => {
+                if self.uid == uid && self.shared.read(|s| s.netease && s.login == Login::In) {
+                    self.shared.update(|s| {
+                        s.has_collected_albums = !albums.is_empty();
+                        s.collected_albums = albums;
+                    });
                 }
             }
             Job::Counted => self.show_counts(),
@@ -6151,7 +6163,23 @@ impl Worker {
                     let info = &r.body["album"];
                     s.album = Some(convert::album(info));
                     s.album_scroll_key = scroll_key("album", id);
-                    s.album_artist = info["artist"]["name"].as_str().unwrap_or("").to_string();
+                    s.album_artist = info["artist"]["name"]
+                        .as_str()
+                        .filter(|name| !name.is_empty())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| {
+                            info["artists"]
+                                .as_array()
+                                .map(|all| {
+                                    all.iter()
+                                        .filter_map(|one| {
+                                            one["name"].as_str().filter(|n| !n.is_empty())
+                                        })
+                                        .collect::<Vec<_>>()
+                                        .join(" / ")
+                                })
+                                .unwrap_or_default()
+                        });
                     s.album_meta = convert::album_meta(info);
                     s.album_description = info["description"].as_str().unwrap_or("").trim().to_string();
                     s.album_songs = convert::songs(&r.body["songs"], &Value::Null);
@@ -6455,8 +6483,14 @@ impl Worker {
 
     // MARK: Lists
 
-    /// The account's playlists again.
+    /// The account's playlists and saved albums again.
     fn refresh(&self) {
+        self.refresh_playlists();
+        self.refresh_albums();
+    }
+
+    /// The account's playlists again.
+    fn refresh_playlists(&self) {
         let (shared, jobs, uid) = (self.shared.clone(), self.jobs.clone(), self.uid);
         if uid <= 0 || !shared.read(|s| s.netease) {
             return;
@@ -6487,6 +6521,62 @@ impl Worker {
                 }
                 Err(_) => shared.fail("连不上网易云音乐，检查一下网络"),
             }
+        });
+    }
+
+    /// The account's saved albums again, paging through `/api/album/sublist`.
+    fn refresh_albums(&self) {
+        const PAGE_SIZE: usize = 100;
+        const MAX_PAGES: usize = 20;
+        let (shared, jobs, uid) = (self.shared.clone(), self.jobs.clone(), self.uid);
+        if uid <= 0 || !shared.read(|s| s.netease) {
+            return;
+        }
+        tokio::spawn(async move {
+            let client = enji_kit::client();
+            let mut albums = Vec::new();
+            let mut seen = HashSet::new();
+            let mut offset = 0usize;
+            for page in 0..MAX_PAGES {
+                let query = enji_kit::query()
+                    .param("limit", &param(PAGE_SIZE))
+                    .param("offset", &param(offset));
+                let Ok(r) = client.album_sublist(&query).await else {
+                    if page == 0 {
+                        return;
+                    }
+                    break;
+                };
+                if r.body["code"].as_i64().is_some_and(|code| code != 200) {
+                    if page == 0 {
+                        return;
+                    }
+                    break;
+                }
+                let Some(items) = r.body["data"].as_array() else {
+                    if page == 0 {
+                        return;
+                    }
+                    break;
+                };
+                if items.is_empty() {
+                    break;
+                }
+                let mut added = 0usize;
+                for one in items {
+                    let album = convert::album(one);
+                    if album.id > 0 && seen.insert(album.id) {
+                        albums.push(album);
+                        added += 1;
+                    }
+                }
+                offset += items.len();
+                let has_more = r.body["hasMore"].as_bool().unwrap_or(false);
+                if !has_more || added == 0 {
+                    break;
+                }
+            }
+            let _ = jobs.send(Job::AlbumsRefreshed { uid, albums });
         });
     }
 
@@ -7072,6 +7162,8 @@ impl Worker {
             s.medal_count = 0;
             s.mine.clear();
             sort_playlists(s);
+            s.collected_albums.clear();
+            s.has_collected_albums = false;
         });
         self.show_now_playing(None);
     }
@@ -10798,5 +10890,57 @@ mod seek_sync_tests {
         assert!(worker.open_generation > failed_gen);
 
         worker.cancel_open();
+    }
+
+    #[test]
+    fn saved_albums_refresh_guards_account_and_updates_state() {
+        let _live = LiveResetGuard::lock();
+        let (mut worker, _probe, _rx) = make_worker(0, 200.0, Vec::new(), true, 0.0, None);
+        worker.uid = 7;
+        worker.shared.update(|s| {
+            s.netease = true;
+            s.login = Login::In;
+        });
+
+        let sample = Album {
+            id: 18905,
+            name: "叶惠美".into(),
+            cover: MediaSource::new(""),
+            detail: "周杰伦 · 11 首".into(),
+            artist_id: 6452,
+        };
+
+        // Results for a different account must be ignored.
+        worker.handle(Job::AlbumsRefreshed {
+            uid: 99,
+            albums: vec![sample.clone()],
+        });
+        assert!(worker.shared.read(|s| !s.has_collected_albums && s.collected_albums.is_empty()));
+
+        // Results for the active account populate state.
+        worker.handle(Job::AlbumsRefreshed {
+            uid: 7,
+            albums: vec![sample.clone()],
+        });
+        assert!(worker.shared.read(|s| {
+            s.has_collected_albums
+                && s.collected_albums.len() == 1
+                && s.collected_albums[0].id == sample.id
+        }));
+
+        // An empty refresh clears the section flag and list.
+        worker.handle(Job::AlbumsRefreshed {
+            uid: 7,
+            albums: Vec::new(),
+        });
+        assert!(worker.shared.read(|s| !s.has_collected_albums && s.collected_albums.is_empty()));
+
+        // Results arriving after sign-out are ignored.
+        worker.shared.update(|s| s.login = Login::Out);
+        worker.handle(Job::AlbumsRefreshed {
+            uid: 7,
+            albums: vec![sample],
+        });
+        assert!(worker.shared.read(|s| !s.has_collected_albums && s.collected_albums.is_empty()));
     }
 }
