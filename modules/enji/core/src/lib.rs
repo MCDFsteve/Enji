@@ -101,7 +101,7 @@ impl Drop for EnjiEngine {
         // Closing the job channel lets `net::run` break and flush; flush here as well
         // in case `EnjiEngine` drops before the worker thread finishes exiting.
         self.jobs.take();
-        bern::global_shortcut::clear();
+        keys::queue_clear_os_global_shortcuts();
         enji_kit::store::flush();
     }
 }
@@ -198,7 +198,7 @@ impl enji::Engine for EnjiEngine {
         }
         if !self.global_shortcuts_synced && bern::wake::waker().is_some() {
             self.global_shortcuts_synced = true;
-            let _ = keys::sync_os_global_shortcuts(&self.state);
+            keys::queue_os_global_shortcuts(&self.state);
         }
         for id in bern::global_shortcut::take_triggered() {
             if let Some(action) = keys::action_from_global_id(&id) {

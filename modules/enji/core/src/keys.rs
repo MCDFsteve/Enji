@@ -462,7 +462,9 @@ pub(crate) fn os_bindings(state: &State) -> Vec<OsBinding> {
     out
 }
 
-/// Synchronize Enji's global shortcuts with the operating system.
+/// Synchronize Enji's global shortcuts with the operating system and wait for
+/// the ones it refuses. Only for the worker thread: see
+/// [`queue_os_global_shortcuts`] for the engine's.
 pub(crate) fn sync_os_global_shortcuts(state: &State) -> Vec<RegisterError> {
     if !state.global_shortcuts_supported {
         return Vec::new();
@@ -474,6 +476,32 @@ pub(crate) fn sync_os_global_shortcuts(state: &State) -> Vec<RegisterError> {
     } else {
         global_shortcut::set_bindings(&bindings)
     }
+}
+
+/// Hand Enji's global shortcuts to the operating system without waiting for
+/// it, from the engine thread.
+///
+/// On macOS shortcuts are registered on the main thread and `set_bindings`
+/// waits for it, while the main thread waits for the engine as the app
+/// starts: calling it from `wake` hangs the launch. While suspended,
+/// `set_bindings` only keeps the bindings and this engine's waker, and
+/// resuming queues their registration.
+pub(crate) fn queue_os_global_shortcuts(state: &State) {
+    if state.global_shortcuts_supported {
+        queue_os_bindings(&os_bindings(state));
+    }
+}
+
+/// Unregister every global shortcut, without waiting either.
+pub(crate) fn queue_clear_os_global_shortcuts() {
+    queue_os_bindings(&[]);
+}
+
+fn queue_os_bindings(bindings: &[OsBinding]) {
+    // Suspending queues the removal of what was registered before.
+    global_shortcut::set_suspended(true);
+    let _ = global_shortcut::set_bindings(bindings);
+    global_shortcut::set_suspended(false);
 }
 
 #[cfg(test)]
@@ -560,6 +588,27 @@ mod tests {
                 action: GlobalKeyAction::PlayPause,
             })
         );
+    }
+
+    /// A test's main thread never runs its queue, as the app's does not while
+    /// it waits for the engine at launch: queueing must return all the same.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn queueing_global_shortcuts_never_waits_for_the_main_thread() {
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            queue_os_bindings(&[OsBinding {
+                id: "play_pause".into(),
+                keys: "cmd+alt+p".into(),
+            }]);
+            queue_clear_os_global_shortcuts();
+            queue_clear_os_global_shortcuts();
+            done.send(global_shortcut::is_suspended())
+        });
+        let suspended = finished
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("waited for the main thread");
+        assert!(!suspended);
     }
 
     #[test]
