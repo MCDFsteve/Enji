@@ -31,14 +31,22 @@ const ACTIONS: &[(KeyAction, &str, &str)] = &[
 /// OS binding ID, and its default dual-modifier shortcut.
 const GLOBAL_ACTIONS: &[(GlobalKeyAction, &str, &str)] = &[
     (GlobalKeyAction::PlayPause, "play_pause", "cmd+alt+p"),
-    (GlobalKeyAction::PreviousSong, "previous_song", "cmd+alt+left"),
+    (
+        GlobalKeyAction::PreviousSong,
+        "previous_song",
+        "cmd+alt+left",
+    ),
     (GlobalKeyAction::NextSong, "next_song", "cmd+alt+right"),
     (GlobalKeyAction::VolumeUp, "volume_up", "cmd+alt+up"),
     (GlobalKeyAction::VolumeDown, "volume_down", "cmd+alt+down"),
     (GlobalKeyAction::Mute, "mute", "cmd+alt+m"),
     (GlobalKeyAction::NextMode, "next_mode", "cmd+alt+r"),
     (GlobalKeyAction::ToggleLike, "toggle_like", "cmd+alt+l"),
-    (GlobalKeyAction::DesktopLyrics, "desktop_lyrics", "cmd+alt+d"),
+    (
+        GlobalKeyAction::DesktopLyrics,
+        "desktop_lyrics",
+        "cmd+alt+d",
+    ),
     (GlobalKeyAction::MiniWindow, "mini_window", "cmd+alt+w"),
 ];
 
@@ -341,7 +349,9 @@ fn global_holder(
         .iter()
         .map(|(other, ..)| other)
         .filter(|other| *other != action && global_available(state, other))
-        .find(|other| bern::shortcut::same_keys(global_keys_of(&state.global_keys, other), keys, apple))
+        .find(|other| {
+            bern::shortcut::same_keys(global_keys_of(&state.global_keys, other), keys, apple)
+        })
         .cloned()
 }
 
@@ -462,7 +472,9 @@ pub(crate) fn os_bindings(state: &State) -> Vec<OsBinding> {
     out
 }
 
-/// Synchronize Enji's global shortcuts with the operating system.
+/// Synchronize Enji's global shortcuts with the operating system and wait for
+/// conflict feedback. Intended for the background worker thread; use
+/// [`queue_os_global_shortcuts`] on the engine thread.
 pub(crate) fn sync_os_global_shortcuts(state: &State) -> Vec<RegisterError> {
     if !state.global_shortcuts_supported {
         return Vec::new();
@@ -473,6 +485,14 @@ pub(crate) fn sync_os_global_shortcuts(state: &State) -> Vec<RegisterError> {
         Vec::new()
     } else {
         global_shortcut::set_bindings(&bindings)
+    }
+}
+
+/// Queue Enji's global shortcuts for operating-system registration without
+/// blocking on the UI main thread.
+pub(crate) fn queue_os_global_shortcuts(state: &State) {
+    if state.global_shortcuts_supported {
+        let _ = global_shortcut::queue_bindings(&os_bindings(state));
     }
 }
 

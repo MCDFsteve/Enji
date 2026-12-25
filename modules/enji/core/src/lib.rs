@@ -2,10 +2,15 @@
 //! talks to NetEase and plays the songs; the engine copies the worker's
 //! state each time the worker wakes it.
 
+#[cfg(any(target_os = "android", test))]
+#[cfg_attr(test, allow(dead_code))]
+mod android_audio;
 mod audio;
 mod beats;
 mod covers;
 mod downloads;
+#[cfg(target_os = "ios")]
+mod ios_audio;
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod k20;
 mod keys;
@@ -19,21 +24,16 @@ mod shuffle;
 mod state_sync;
 mod store;
 mod together;
-mod update;
-#[cfg(any(target_os = "android", test))]
-#[cfg_attr(test, allow(dead_code))]
-mod android_audio;
-#[cfg(target_os = "ios")]
-mod ios_audio;
 #[cfg(target_os = "tvos")]
 mod tv_audio;
+mod update;
 #[cfg(any(target_os = "android", test))]
 #[cfg_attr(test, allow(dead_code))]
 mod usb_audio;
 #[cfg(target_os = "watchos")]
 mod watch_audio;
 
-use bern::{media::MediaSource, prelude::Answer, CommandError};
+use bern::{CommandError, media::MediaSource, prelude::Answer};
 use enji_kit::{convert, plays};
 use enji_protocol::enji::{
     self, Appearance, CloseAction, CopyKind, DesktopLyricEffect, GlobalKeyAction, KeyAction, Login,
@@ -42,8 +42,8 @@ use enji_protocol::enji::{
 };
 use net::Job;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
     Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
 };
 use tokio::sync::mpsc;
 
@@ -112,10 +112,17 @@ impl EnjiEngine {
             return;
         }
         let (jobs, receive) = mpsc::unbounded_channel();
-        let (shared, changed, waker, own) = (self.shared.clone(), self.changed.clone(), bern::wake::waker(), jobs.clone());
+        let (shared, changed, waker, own) = (
+            self.shared.clone(),
+            self.changed.clone(),
+            bern::wake::waker(),
+            jobs.clone(),
+        );
         let started = std::thread::Builder::new()
             .name("enji-worker".into())
-            .spawn(move || enji_kit::runtime().block_on(net::run(receive, own, shared, changed, waker)));
+            .spawn(move || {
+                enji_kit::runtime().block_on(net::run(receive, own, shared, changed, waker))
+            });
         if started.is_ok() {
             self.jobs = Some(jobs);
         }
@@ -198,7 +205,7 @@ impl enji::Engine for EnjiEngine {
         }
         if !self.global_shortcuts_synced && bern::wake::waker().is_some() {
             self.global_shortcuts_synced = true;
-            let _ = keys::sync_os_global_shortcuts(&self.state);
+            keys::queue_os_global_shortcuts(&self.state);
         }
         for id in bern::global_shortcut::take_triggered() {
             if let Some(action) = keys::action_from_global_id(&id) {
@@ -298,8 +305,17 @@ impl enji::Commands for EnjiEngine {
     fn cancel_edit_profile(&mut self) -> Result<(), CommandError> {
         self.submit(Job::CancelEditProfile)
     }
-    fn update_profile(&mut self, nickname: String, signature: String, gender: i64) -> Result<(), CommandError> {
-        self.submit(Job::UpdateProfile { nickname, signature, gender })
+    fn update_profile(
+        &mut self,
+        nickname: String,
+        signature: String,
+        gender: i64,
+    ) -> Result<(), CommandError> {
+        self.submit(Job::UpdateProfile {
+            nickname,
+            signature,
+            gender,
+        })
     }
     fn upload_avatar(&mut self, file: MediaSource) -> Result<(), CommandError> {
         self.submit(Job::UploadAvatar(file.url))
@@ -310,9 +326,17 @@ impl enji::Commands for EnjiEngine {
     fn cancel_edit_playlist(&mut self) -> Result<(), CommandError> {
         self.submit(Job::CancelEditPlaylist)
     }
-    fn update_playlist_info(&mut self, name: String, description: String) -> Result<(), CommandError> {
+    fn update_playlist_info(
+        &mut self,
+        name: String,
+        description: String,
+    ) -> Result<(), CommandError> {
         let id = self.state.opened.as_ref().map_or(0, |list| list.id);
-        self.submit(Job::UpdatePlaylistInfo { id, name, description })
+        self.submit(Job::UpdatePlaylistInfo {
+            id,
+            name,
+            description,
+        })
     }
     fn upload_playlist_cover(&mut self, file: MediaSource) -> Result<(), CommandError> {
         self.submit(Job::UploadPlaylistCover(file.url))
@@ -492,7 +516,10 @@ impl enji::Commands for EnjiEngine {
     fn set_mini_window_theme(&mut self, theme: MiniWindowTheme) -> Result<(), CommandError> {
         self.submit(Job::SetMiniWindowTheme(theme))
     }
-    fn set_mini_window_lyric_effect(&mut self, effect: DesktopLyricEffect) -> Result<(), CommandError> {
+    fn set_mini_window_lyric_effect(
+        &mut self,
+        effect: DesktopLyricEffect,
+    ) -> Result<(), CommandError> {
         self.submit(Job::SetMiniWindowLyricEffect(effect))
     }
     fn set_ui_font(&mut self, family: String) -> Result<(), CommandError> {
@@ -639,16 +666,34 @@ impl enji::Commands for EnjiEngine {
     fn set_plugin_enabled(&mut self, id: String, on: bool) -> Result<(), CommandError> {
         self.submit(Job::SetPluginEnabled(id, on))
     }
-    fn set_plugin_bool(&mut self, plugin: String, id: String, value: bool) -> Result<(), CommandError> {
+    fn set_plugin_bool(
+        &mut self,
+        plugin: String,
+        id: String,
+        value: bool,
+    ) -> Result<(), CommandError> {
         self.submit(Job::SetPluginBool(plugin, id, value))
     }
-    fn set_plugin_number_position(&mut self, plugin: String, id: String, position: f64) -> Result<(), CommandError> {
+    fn set_plugin_number_position(
+        &mut self,
+        plugin: String,
+        id: String,
+        position: f64,
+    ) -> Result<(), CommandError> {
         if !position.is_finite() || !(0.0..=1.0).contains(&position) {
-            return Err(CommandError::new("invalid_position", "the slider position must be between 0 and 1"));
+            return Err(CommandError::new(
+                "invalid_position",
+                "the slider position must be between 0 and 1",
+            ));
         }
         self.submit(Job::SetPluginNumberPosition(plugin, id, position))
     }
-    fn set_plugin_choice(&mut self, plugin: String, id: String, value: String) -> Result<(), CommandError> {
+    fn set_plugin_choice(
+        &mut self,
+        plugin: String,
+        id: String,
+        value: String,
+    ) -> Result<(), CommandError> {
         self.submit(Job::SetPluginChoice(plugin, id, value))
     }
     fn open_plugin_actions(&mut self, song: Song, player: bool) -> Result<(), CommandError> {
@@ -657,7 +702,12 @@ impl enji::Commands for EnjiEngine {
     fn close_plugin_actions(&mut self, token: i64) -> Result<(), CommandError> {
         self.submit(Job::ClosePluginActions(token))
     }
-    fn run_plugin_action(&mut self, plugin: String, id: String, token: i64) -> Result<(), CommandError> {
+    fn run_plugin_action(
+        &mut self,
+        plugin: String,
+        id: String,
+        token: i64,
+    ) -> Result<(), CommandError> {
         self.submit(Job::RunPluginAction(plugin, id, token))
     }
     fn remove_plugin(&mut self, id: String) -> Result<(), CommandError> {
@@ -712,16 +762,31 @@ impl enji::Commands for EnjiEngine {
     fn set_desktop_lyrics_locked(&mut self, locked: bool) -> Result<(), CommandError> {
         self.submit(Job::SetDesktopLyricsLocked(locked))
     }
-    fn set_desktop_lyric_value(&mut self, field: enji::DesktopLyricValue, value: f64) -> Result<(), CommandError> {
+    fn set_desktop_lyric_value(
+        &mut self,
+        field: enji::DesktopLyricValue,
+        value: f64,
+    ) -> Result<(), CommandError> {
         if !value.is_finite() {
-            return Err(CommandError::new("invalid_value", "expected a finite number"));
+            return Err(CommandError::new(
+                "invalid_value",
+                "expected a finite number",
+            ));
         }
-        self.submit(Job::EditDesktopStyle(net::DesktopEdit::Number(field, value)))
+        self.submit(Job::EditDesktopStyle(net::DesktopEdit::Number(
+            field, value,
+        )))
     }
     fn set_desktop_lyric_color(&mut self, primary: bool, rgb: i64) -> Result<(), CommandError> {
-        self.submit(Job::EditDesktopStyle(net::DesktopEdit::Color { primary, rgb }))
+        self.submit(Job::EditDesktopStyle(net::DesktopEdit::Color {
+            primary,
+            rgb,
+        }))
     }
-    fn set_desktop_lyric_effect(&mut self, effect: enji::DesktopLyricEffect) -> Result<(), CommandError> {
+    fn set_desktop_lyric_effect(
+        &mut self,
+        effect: enji::DesktopLyricEffect,
+    ) -> Result<(), CommandError> {
         self.submit(Job::EditDesktopStyle(net::DesktopEdit::Effect(effect)))
     }
     fn set_bern_credit(&mut self, on: bool) -> Result<(), CommandError> {
@@ -839,7 +904,8 @@ impl enji::Commands for EnjiEngine {
         bern::logs::set_level(to_bern_log_level(&level));
         if self.state.runtime_log_level != level {
             self.state.runtime_log_level = level;
-            self.pending_dirty.push(enji::field_index::RUNTIME_LOG_LEVEL);
+            self.pending_dirty
+                .push(enji::field_index::RUNTIME_LOG_LEVEL);
         }
         Ok(())
     }
@@ -1003,7 +1069,11 @@ pub(crate) fn runtime_log_query(
 
 fn format_runtime_log_time(timestamp_ms: i64) -> String {
     chrono::DateTime::from_timestamp_millis(timestamp_ms)
-        .map(|dt| dt.with_timezone(&chrono::Local).format("%H:%M:%S%.3f").to_string())
+        .map(|dt| {
+            dt.with_timezone(&chrono::Local)
+                .format("%H:%M:%S%.3f")
+                .to_string()
+        })
         .unwrap_or_else(|| timestamp_ms.to_string())
 }
 
@@ -1016,7 +1086,9 @@ fn place(index: i64) -> Result<usize, CommandError> {
 pub(crate) fn live_test_lock() -> std::sync::MutexGuard<'static, ()> {
     use std::sync::OnceLock;
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(())).lock().unwrap_or_else(|e| e.into_inner())
+    LOCK.get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
 }
 
 #[cfg(test)]
@@ -1046,7 +1118,10 @@ mod tests {
         engine.wake();
         assert!(!engine.quiet());
         let dirty = engine.take_dirty_fields().unwrap();
-        assert_eq!(dirty, vec![enji::field_index::PROGRESS, enji::field_index::ELAPSED]);
+        assert_eq!(
+            dirty,
+            vec![enji::field_index::PROGRESS, enji::field_index::ELAPSED]
+        );
 
         engine.wake();
         assert!(engine.quiet());
@@ -1071,7 +1146,9 @@ mod tests {
         engine.changed.store(false, Ordering::Release);
         let _ = engine.take_dirty_fields();
 
-        engine.set_runtime_log_level(RuntimeLogLevel::Debug).unwrap();
+        engine
+            .set_runtime_log_level(RuntimeLogLevel::Debug)
+            .unwrap();
         assert_eq!(engine.state().runtime_log_level, RuntimeLogLevel::Debug);
         assert_eq!(bern::logs::level(), bern::logs::Level::Debug);
         assert_eq!(
@@ -1097,7 +1174,11 @@ mod tests {
         assert_eq!(filtered.entries[0].level_label, "WARN");
         assert_eq!(filtered.entries[0].target, "enji.test");
         assert_eq!(filtered.latest_seq, filtered.entries[0].seq);
-        assert!(filtered.entries[0].raw_line.contains("runtime log integration test message"));
+        assert!(
+            filtered.entries[0]
+                .raw_line
+                .contains("runtime log integration test message")
+        );
 
         engine.clear_runtime_logs().unwrap();
         assert_eq!(
