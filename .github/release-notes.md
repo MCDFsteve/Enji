@@ -1,11 +1,7 @@
 ## 本次更新
 
-- 在「我的歌单」页面新增**收藏的专辑**展示，支持直接浏览与进入已收藏的专辑（#67）。
-- 修复 macOS 启动时注册全局快捷键与主线程互相等待导致的启动卡死、窗口不出现问题：首次同步与退出注销改为非阻塞排队执行，设置页改键仍保留同步冲突检测（#68）。
-- 升级底层框架至最新 **Bern 主干**（`3f9f9d88`，基于 `0.7.4`），同步带入全局快捷键非阻塞注册与唤醒器保护、窄容器布局约束对齐、虚拟列表首屏估算修复以及运行时动态配色与 KDE 色板优先级改进。
+- 修复个人页面在新年份上线年度听歌报告后只更新听歌时长、不显示年度报告入口的问题：改为通过网易云接口动态发现最新及历年年度听歌报告真实地址（配合本地缓存与兜底探测），打开报告时直接使用动态解析到的地址，不再依赖单一硬编码 URL。
 
 ## What's new
 
-- Added **Collected Albums** to the "My Playlists" page so saved albums can be browsed and opened directly (#67).
-- Fixed a macOS startup deadlock where registering global shortcuts waited on the main queue while the main thread waited for engine initialization, switching initial sync and shutdown cleanup to non-blocking registration while keeping synchronous conflict checks in Settings (#68).
-- Upgraded the underlying framework to the latest **Bern** (`3f9f9d88`, built on `0.7.4`), bringing non-blocking global shortcut registration with waker preservation, narrow-container layout fixes, virtual list prefix sizing fixes, runtime dynamic color toggling, and KDE palette priority improvements.
+- Fixed the Account page updating listening hours for a new year without showing its annual report entry: annual listening report URLs for the latest and past years are now discovered dynamically from NetEase APIs (with local caching and fallback probing), and opening a report uses the resolved URL instead of a single hardcoded template.
