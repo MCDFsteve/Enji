@@ -4,6 +4,7 @@
 //! it for the interface.
 
 mod accounts;
+mod annual_report;
 mod desktop_style;
 mod fonts;
 mod normalization;
@@ -599,7 +600,7 @@ fn state_from_settings(saved: &Value) -> State {
         cookie_file: String::new(),
         cookie_domain: ".music.163.com".into(),
         report_close: ".btn-close".into(),
-        report_agent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 NeteaseMusic/9.4.30".into(),
+        report_agent: annual_report::REPORT_AGENT.into(),
         plugins_open: false,
         loudness_enabled: saved["loudness_enabled"].as_bool().unwrap_or(false),
         loudness_provider: pick("loudness_provider"),
@@ -1507,6 +1508,8 @@ struct Worker {
     /// What the account listened to most, of all time and this week.
     top_all: Vec<Song>,
     top_week: Vec<Song>,
+    /// Resolved annual listening report URLs keyed by year.
+    report_urls: HashMap<i64, String>,
     /// Where playback stands, kept for the next launch.
     resume: resume::Resume,
     /// Opened with the song left last time: how far it was, until it plays.
@@ -1987,6 +1990,7 @@ pub async fn run(
         listens: listens::Listens::default(),
         top_all: Vec::new(),
         top_week: Vec::new(),
+        report_urls: HashMap::new(),
         resume: resume::Resume::default(),
         left_at: None,
         start_at: None,
@@ -3871,6 +3875,7 @@ impl Worker {
                 }
                 self.top_all = read.top_all;
                 self.top_week = read.top_week;
+                self.report_urls = read.report_urls;
                 if read.profile.is_some() {
                     self.profile_gender = read.gender;
                     self.profile_birthday = read.birthday;
@@ -3907,9 +3912,12 @@ impl Worker {
                 if self.uid <= 0 {
                     return self.shared.fail("登录后才能看年度听歌报告");
                 }
+                let Some(url) = self.report_urls.get(&year).cloned() else {
+                    return self.shared.fail("暂时找不到这一年的年度听歌报告");
+                };
                 let file = enji_kit::store::cookie_path().to_string_lossy().to_string();
                 self.shared.update(|s| {
-                    s.report_url = report_address(year);
+                    s.report_url = url;
                     s.cookie_file = file;
                 });
             }
@@ -6090,7 +6098,8 @@ impl Worker {
             let nothing = enji_kit::query();
             let all_time = enji_kit::query().param("uid", &uid).param("type", "0");
             let this_week = enji_kit::query().param("uid", &uid).param("type", "1");
-            let (detail, total, level, counts, vip, years, all, week, medals, reports) = tokio::join!(
+            let this_year = i64::from(chrono::Datelike::year(&chrono::Local::now()));
+            let (detail, total, level, counts, vip, years, all, week, medals, search_reports, history_reports) = tokio::join!(
                 client.user_detail(&by_uid),
                 client.listen_data_total(&nothing),
                 client.user_level(&nothing),
@@ -6100,12 +6109,23 @@ impl Worker {
                 client.user_record(&all_time),
                 client.user_record(&this_week),
                 client.user_medal(&by_uid),
-                report_years(&http),
+                annual_report::fetch_search_reports(&client),
+                annual_report::fetch_history_reports(&client, this_year),
             );
             let body = |answer: Result<ncm_api_rs::ApiResponse, _>| answer.map(|answer| answer.body).unwrap_or(Value::Null);
             let (level, counts, vip) = (body(level), body(counts), body(vip));
+            let years_body = body(years);
             let medals = body(medals);
             let seconds = body(total)["data"]["totalDuration"].as_i64().unwrap_or(0);
+            let report_urls = annual_report::resolve_reports(
+                &client,
+                &http,
+                &years_body,
+                search_reports,
+                history_reports,
+                this_year,
+            )
+            .await;
             let (profile, gender, birthday, province, city) = match detail {
                 Ok(detail) => {
                     let p = &detail.body["profile"];
@@ -6125,7 +6145,8 @@ impl Worker {
                 birthday,
                 province,
                 city,
-                years: listen_years(&body(years), &reports),
+                years: listen_years(&years_body, &report_urls),
+                report_urls,
                 top_all: top_songs(&body(all)["allData"]),
                 top_week: top_songs(&body(week)["weekData"]),
                 medal_count: medals["data"]["medalNum"].as_i64().unwrap_or(0),
@@ -7138,6 +7159,7 @@ impl Worker {
         self.liked.clear();
         self.top_all.clear();
         self.top_week.clear();
+        self.report_urls.clear();
         self.profile_gender = 0;
         self.profile_birthday = -1;
         self.profile_province = 110000;
@@ -9226,36 +9248,6 @@ fn shown_lines(lines: &[lyrics::Line]) -> Vec<LyricLine> {
         .collect()
 }
 
-/// The first year NetEase keeps a report of at this address.
-const FIRST_REPORT: i32 = 2023;
-
-/// The annual report of `year`.
-fn report_address(year: i64) -> String {
-    format!("https://y.music.163.com/st/year{year}/?full_screen=true")
-}
-
-/// The years with a report, the latest first. The page of a year NetEase
-/// has yet to report on, until around the end of December, has no title.
-async fn report_years(http: &reqwest::Client) -> Vec<i64> {
-    let this_year = chrono::Datelike::year(&chrono::Local::now());
-    let mut years = Vec::new();
-    for year in (FIRST_REPORT..=this_year).rev().map(i64::from) {
-        let mut req = http.get(report_address(year));
-        if let Some(ip) = enji_kit::real_ip_header() {
-            req = req.header("X-Real-IP", &ip).header("X-Forwarded-For", &ip);
-        }
-        let page = req.send().await;
-        let up = match page {
-            Ok(page) => page.text().await.is_ok_and(|text| text.contains("<title>")),
-            Err(_) => false,
-        };
-        if up {
-            years.push(year);
-        }
-    }
-    years
-}
-
 /// How many songs the account page ranks, and medals it shows.
 const TOP_SONGS: usize = 8;
 const MEDALS: usize = 16;
@@ -9268,6 +9260,7 @@ pub struct AccountRead {
     province: i64,
     city: i64,
     years: Vec<ListenYear>,
+    report_urls: HashMap<i64, String>,
     top_all: Vec<Song>,
     top_week: Vec<Song>,
     medals: Vec<Medal>,
@@ -9326,12 +9319,16 @@ fn secure(url: &str) -> String {
 }
 
 /// The years of `listen_data_year_report`, and any with only a report.
-fn listen_years(report: &Value, reports: &[i64]) -> Vec<ListenYear> {
+fn listen_years(report: &Value, reports: &HashMap<i64, String>) -> Vec<ListenYear> {
     let items = report["data"]["yearItems"].as_array().cloned().unwrap_or_default();
     let seconds = |year: i64| {
         items.iter().find(|item| item["year"].as_i64() == Some(year)).and_then(|item| item["playDuration"].as_i64()).unwrap_or(0)
     };
-    let mut years: Vec<i64> = items.iter().filter_map(|item| item["year"].as_i64()).chain(reports.iter().copied()).collect();
+    let mut years: Vec<i64> = items
+        .iter()
+        .filter_map(|item| item["year"].as_i64())
+        .chain(reports.keys().copied())
+        .collect();
     years.sort_unstable_by(|a, b| b.cmp(a));
     years.dedup();
     let longest = years.iter().map(|&year| seconds(year)).max().unwrap_or(0).max(1);
@@ -9342,7 +9339,7 @@ fn listen_years(report: &Value, reports: &[i64]) -> Vec<ListenYear> {
             name: year.to_string(),
             hours: grouped(seconds(year) / 3600),
             share: seconds(year) as f64 / longest as f64,
-            has_report: reports.contains(&year),
+            has_report: reports.contains_key(&year),
         })
         .collect()
 }
@@ -9630,8 +9627,9 @@ mod tests {
         assert!(state.lyric_now_path.is_empty());
     }
 
-    use super::{grouped, listen_years, medals_of, profile_of, report_address, secure, top_songs};
+    use super::{grouped, listen_years, medals_of, profile_of, secure, top_songs};
     use serde_json::{json, Value};
+    use std::collections::HashMap;
     #[test]
     fn the_profile_reads_what_netease_says_of_the_account() {
         let detail = json!({
@@ -9670,7 +9668,11 @@ mod tests {
             { "year": 2024, "playDuration": 7200 },
             { "year": 2025, "playDuration": 3600 },
         ] } });
-        let years = listen_years(&report, &[2026, 2025]);
+        let reports = HashMap::from([
+            (2026, "https://sg.music.163.com/ur/year2026?full_screen=true".to_string()),
+            (2025, "https://y.music.163.com/st/year2025?full_screen=true".to_string()),
+        ]);
+        let years = listen_years(&report, &reports);
         let names: Vec<&str> = years.iter().map(|year| year.name.as_str()).collect();
         assert_eq!(names, ["2026", "2025", "2024"]);
         assert_eq!(years[1].hours, "1");
@@ -9678,7 +9680,7 @@ mod tests {
         assert_eq!(years[2].share, 1.0);
         assert_eq!(years.iter().map(|year| year.has_report).collect::<Vec<_>>(), [true, true, false]);
         // Nothing read at all is no years, not a fault.
-        assert!(listen_years(&Value::Null, &[]).is_empty());
+        assert!(listen_years(&Value::Null, &HashMap::new()).is_empty());
     }
 
     #[test]
@@ -9700,11 +9702,6 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].picture.url, "https://p.net/a.png");
         assert_eq!(secure("https://p.net/a.png"), "https://p.net/a.png");
-    }
-
-    #[test]
-    fn a_report_has_its_year_in_the_address() {
-        assert_eq!(report_address(2026), "https://y.music.163.com/st/year2026/?full_screen=true");
     }
 
     use super::{SongOrder, arrange};
@@ -10555,6 +10552,7 @@ mod seek_sync_tests {
             listens: listens::Listens::default(),
             top_all: Vec::new(),
             top_week: Vec::new(),
+            report_urls: HashMap::new(),
             resume: resume::Resume::default(),
             left_at,
             start_at: None,
