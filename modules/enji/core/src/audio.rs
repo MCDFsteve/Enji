@@ -1489,6 +1489,10 @@ enum Command {
     Exclusive(bool),
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     RouteChanged,
+    #[cfg(target_os = "ios")]
+    AllowWebViewAudio,
+    #[cfg(target_os = "ios")]
+    RestorePlaybackSession,
     Stop,
     StopSync(mpsc::Sender<()>),
 }
@@ -1591,6 +1595,26 @@ impl Audio {
     pub fn pause(&self) {
         if let Some(sender) = self.current_sender() {
             let _ = sender.send(Command::Pause);
+        }
+    }
+    /// Temporarily switch the iOS `AVAudioSession` to mixable `.playback` after
+    /// stopping `RemoteIO`, so an embedded `WKWebView` can output sound.
+    #[cfg(target_os = "ios")]
+    pub fn allow_webview_audio(&self) {
+        if let Some(sender) = self.current_sender() {
+            let _ = sender.send(Command::AllowWebViewAudio);
+        } else {
+            crate::ios_audio::allow_webview_audio();
+        }
+    }
+    /// Restore the exclusive `.playback` `AVAudioSession` on iOS after closing
+    /// an embedded `WKWebView`.
+    #[cfg(target_os = "ios")]
+    pub fn restore_playback_session(&self) {
+        if let Some(sender) = self.current_sender() {
+            let _ = sender.send(Command::RestorePlaybackSession);
+        } else {
+            crate::ios_audio::restore_playback_session();
         }
     }
     pub fn resume(&self) {
@@ -2041,6 +2065,20 @@ fn run(
                 } else if let Some(saved) = &mut suspended {
                     saved.paused = true;
                 }
+            }
+            #[cfg(target_os = "ios")]
+            Ok(Command::AllowWebViewAudio) => {
+                if let Some(active) = &sink {
+                    active.pause();
+                } else if let Some(saved) = &mut suspended {
+                    saved.paused = true;
+                }
+                output.rest();
+                crate::ios_audio::allow_webview_audio();
+            }
+            #[cfg(target_os = "ios")]
+            Ok(Command::RestorePlaybackSession) => {
+                crate::ios_audio::restore_playback_session();
             }
             Ok(Command::Resume) => {
                 if let Some(active) = &sink {

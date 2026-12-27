@@ -3927,13 +3927,25 @@ impl Worker {
                 let Some(url) = self.report_urls.get(&year).cloned() else {
                     return self.shared.fail("暂时找不到这一年的年度听歌报告");
                 };
+                self.pause_playback();
+                #[cfg(target_os = "ios")]
+                self.audio.allow_webview_audio();
                 let file = enji_kit::store::cookie_path().to_string_lossy().to_string();
                 self.shared.update(|s| {
                     s.report_url = url;
                     s.cookie_file = file;
                 });
             }
-            Job::CloseReport => self.shared.update(|s| s.report_url.clear()),
+            Job::CloseReport => {
+                let was_open = self.shared.read(|s| !s.report_url.is_empty());
+                self.shared.update(|s| s.report_url.clear());
+                #[cfg(target_os = "ios")]
+                if was_open {
+                    self.audio.restore_playback_session();
+                }
+                #[cfg(not(target_os = "ios"))]
+                let _ = was_open;
+            }
             Job::SetPluginsOpen(open) => {
                 self.shared.update(|s| s.plugins_open = open);
                 if open {

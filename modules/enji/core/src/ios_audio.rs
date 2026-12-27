@@ -5,7 +5,10 @@
 //! pause while keeping `AVAudioSession` active so system controls stay visible
 //! and reflect the paused state.
 
-use objc2_avf_audio::{AVAudioSession, AVAudioSessionCategoryPlayback};
+use objc2_avf_audio::{
+    AVAudioSession, AVAudioSessionCategoryOptions, AVAudioSessionCategoryPlayback,
+    AVAudioSessionSetActiveOptions,
+};
 use rodio::{
     dynamic_mixer::{mixer, DynamicMixer, DynamicMixerController},
     Sink,
@@ -281,6 +284,41 @@ impl Output {
     /// paused `Sink`).
     pub fn mute(&self, on: bool) {
         self.muted.store(on, Ordering::Release);
+    }
+}
+
+/// Yield the host app's exclusive `.playback` session to allow an embedded
+/// `WKWebView` (whose media pipeline runs in an out-of-process WebKit process
+/// on iOS) to output audio without being silenced by the host session or the
+/// hardware mute switch. Call only after stopping `RemoteIO`.
+pub fn allow_webview_audio() {
+    // SAFETY: `AVAudioSession` singleton methods are thread-safe.
+    unsafe {
+        let session = AVAudioSession::sharedInstance();
+        let _ = session.setActive_withOptions_error(
+            false,
+            AVAudioSessionSetActiveOptions::NotifyOthersOnDeactivation,
+        );
+        if let Some(category) = AVAudioSessionCategoryPlayback {
+            let _ = session.setCategory_withOptions_error(
+                category,
+                AVAudioSessionCategoryOptions::MixWithOthers,
+            );
+        }
+        let _ = session.setActive_error(true);
+    }
+}
+
+/// Restore the exclusive `.playback` session so iOS Lock Screen, Control
+/// Center, and Dynamic Island Now Playing controls remain eligible.
+pub fn restore_playback_session() {
+    // SAFETY: `AVAudioSession` singleton methods are thread-safe.
+    unsafe {
+        let session = AVAudioSession::sharedInstance();
+        if let Some(category) = AVAudioSessionCategoryPlayback {
+            let _ = session.setCategory_error(category);
+        }
+        let _ = session.setActive_error(true);
     }
 }
 
