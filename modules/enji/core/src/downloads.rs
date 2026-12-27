@@ -46,7 +46,11 @@ pub fn dir() -> PathBuf {
 pub fn holds(url: &str) -> bool {
     static FOLDER_PREFIX: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let folder = FOLDER_PREFIX.get_or_init(|| local::file_url(&dir()).trim_end_matches('/').to_string());
-    url.strip_prefix(folder.as_str()).is_some_and(|rest| rest.starts_with('/'))
+    if url.strip_prefix(folder.as_str()).is_some_and(|rest| rest.starts_with('/')) {
+        return true;
+    }
+    store::relocate_file_url(url)
+        .is_some_and(|relocated| relocated.strip_prefix(folder.as_str()).is_some_and(|rest| rest.starts_with('/')))
 }
 
 /// The NetEase song of a downloaded file: its id, album and first singer.
@@ -69,30 +73,43 @@ impl Index {
     pub fn load() -> Index {
         let value: Value = fs::read(index_path()).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
         let read = |entry: &Value, key: &str| entry[key].as_i64().unwrap_or(0);
-        Index(
-            value
-                .as_object()
-                .map(|entries| {
-                    entries
-                        .iter()
-                        .map(|(url, entry)| {
-                            (url.clone(), Origin { id: read(entry, "id"), album: read(entry, "album"), artist: read(entry, "artist") })
-                        })
-                        .filter(|(_, origin)| origin.id > 0)
-                        .collect()
-                })
-                .unwrap_or_default(),
-        )
+        let mut map = HashMap::new();
+        let mut relocated = Vec::new();
+        if let Some(entries) = value.as_object() {
+            for (url, entry) in entries {
+                let origin = Origin { id: read(entry, "id"), album: read(entry, "album"), artist: read(entry, "artist") };
+                if origin.id <= 0 {
+                    continue;
+                }
+                if let Some(new_url) = store::relocate_file_url(url) {
+                    relocated.push((new_url, origin));
+                } else {
+                    map.insert(url.clone(), origin);
+                }
+            }
+        }
+        let changed = !relocated.is_empty();
+        for (new_url, origin) in relocated {
+            map.entry(new_url).or_insert(origin);
+        }
+        let index = Index(map);
+        if changed {
+            index.save();
+        }
+        index
     }
 
     fn save(&self) {
-        let entries: serde_json::Map<String, Value> = self
-            .0
-            .iter()
-            .map(|(url, origin)| (url.clone(), json!({ "id": origin.id, "album": origin.album, "artist": origin.artist })))
-            .collect();
-        let _ = fs::create_dir_all(store::dir());
-        let _ = fs::write(index_path(), Value::Object(entries).to_string());
+        #[cfg(not(test))]
+        {
+            let entries: serde_json::Map<String, Value> = self
+                .0
+                .iter()
+                .map(|(url, origin)| (url.clone(), json!({ "id": origin.id, "album": origin.album, "artist": origin.artist })))
+                .collect();
+            let _ = fs::create_dir_all(store::dir());
+            let _ = fs::write(index_path(), Value::Object(entries).to_string());
+        }
     }
 
     pub fn insert(&mut self, url: String, origin: Origin) {
@@ -110,6 +127,32 @@ impl Index {
 
     pub fn get(&self, url: &str) -> Option<Origin> {
         self.0.get(url).copied()
+    }
+
+    pub fn contains(&self, url: &str) -> bool {
+        self.0.contains_key(url)
+    }
+
+    /// Whether `url` is managed as an Enji download: either inside the current
+    /// downloads folder or tracked in `downloads.json`.
+    pub fn is_managed(&self, url: &str) -> bool {
+        holds(url) || self.contains(url)
+    }
+
+    /// Fill NetEase song origins for unmatched downloaded tracks. Returns
+    /// `true` if any track was updated.
+    pub fn apply_origins(&self, tracks: &mut [local::Track]) -> bool {
+        let mut changed = false;
+        for track in tracks.iter_mut().filter(|track| track.netease_id <= 0) {
+            if let Some(origin) = self.get(&track.url) {
+                track.netease_id = origin.id;
+                track.netease_album = origin.album;
+                track.netease_artist = origin.artist;
+                track.matched = "manual".into();
+                changed = true;
+            }
+        }
+        changed
     }
 }
 
@@ -142,26 +185,43 @@ fn remove_file_safely(path: &Path) -> io::Result<()> {
 }
 
 /// Delete a downloaded audio file managed by Enji, its sibling `.lrc` file (if
-/// present), and its entry in `downloads.json`. Refuses any URL outside Enji's
-/// downloads folder.
+/// present), and its entry in `downloads.json`. Refuses to delete existing
+/// files outside Enji's downloads folder, while allowing stale missing entries
+/// recorded in `downloads.json` to be cleared.
 pub fn remove_download(index: &mut Index, url: &str) -> Result<(), String> {
-    if !holds(url) {
-        return Err("只能删除 Enji 下载的本地文件".into());
+    let relocated = store::relocate_file_url(url);
+    let target = relocated.as_deref().unwrap_or(url);
+    if holds(target) {
+        let Some(path) = bern::files::file_path(target) else {
+            return Err("无法解析本地文件路径".into());
+        };
+        let root = dir();
+        if path.components().any(|c| matches!(c, Component::ParentDir)) || !path.starts_with(&root) {
+            return Err("只能删除 Enji 下载目录中的文件".into());
+        }
+        remove_file_safely(&path).map_err(|e| format!("删除本地文件失败：{e}"))?;
+        let lrc_path = path.with_extension("lrc");
+        if lrc_path != path {
+            let _ = remove_file_safely(&lrc_path);
+        }
+        index.remove(url);
+        if target != url {
+            index.remove(target);
+        }
+        return Ok(());
     }
-    let Some(path) = bern::files::file_path(url) else {
-        return Err("无法解析本地文件路径".into());
-    };
-    let root = dir();
-    if path.components().any(|c| matches!(c, Component::ParentDir)) || !path.starts_with(&root) {
+    if index.contains(url) || (target != url && index.contains(target)) {
+        let exists = bern::files::file_path(target).is_some_and(|path| path.exists());
+        if !exists {
+            index.remove(url);
+            if target != url {
+                index.remove(target);
+            }
+            return Ok(());
+        }
         return Err("只能删除 Enji 下载目录中的文件".into());
     }
-    remove_file_safely(&path).map_err(|e| format!("删除本地文件失败：{e}"))?;
-    let lrc_path = path.with_extension("lrc");
-    if lrc_path != path {
-        let _ = remove_file_safely(&lrc_path);
-    }
-    index.remove(url);
-    Ok(())
+    Err("只能删除 Enji 下载的本地文件".into())
 }
 
 /// A file name for `song`: `Singers - Name`, without the characters file
@@ -343,5 +403,15 @@ mod tests {
         let mut index = Index::default();
         let outside = local::file_url(&std::env::temp_dir().join("enji-outside.mp3"));
         assert!(remove_download(&mut index, &outside).is_err());
+    }
+
+    #[test]
+    fn remove_download_clears_missing_tracked_download_outside_current_dir() {
+        let mut index = Index::default();
+        let missing = local::file_url(&std::env::temp_dir().join("enji-missing-tracked-download-nonexistent.flac"));
+        index.0.insert(missing.clone(), Origin { id: 1, album: 2, artist: 3 });
+        assert!(index.is_managed(&missing));
+        assert!(remove_download(&mut index, &missing).is_ok());
+        assert!(!index.contains(&missing));
     }
 }

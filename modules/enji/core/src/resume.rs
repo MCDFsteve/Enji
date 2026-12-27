@@ -46,7 +46,17 @@ fn left_from(queue: &Value, place: &Value) -> Option<Left> {
 
 /// The queue that was left, if there is one.
 pub fn load() -> Option<Left> {
-    left_from(&enji_kit::store::read(QUEUE), &enji_kit::store::read(PLACE))
+    let mut left = left_from(&enji_kit::store::read(QUEUE), &enji_kit::store::read(PLACE))?;
+    let mut changed = false;
+    for song in &mut left.songs {
+        if crate::store::relocate_song(song) {
+            changed = true;
+        }
+    }
+    if changed {
+        let _ = save_queue(&left.songs);
+    }
+    Some(left)
 }
 
 /// Which songs a queue holds, in which order.

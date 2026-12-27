@@ -522,7 +522,11 @@ fn parse_cache_file(file: CachedPlaylistFile) -> Option<CachedPlaylist> {
         .songs
         .into_iter()
         .enumerate()
-        .filter_map(|(index, row)| row.into_song(index))
+        .filter_map(|(index, row)| {
+            let mut song = row.into_song(index)?;
+            crate::store::relocate_song(&mut song);
+            Some(song)
+        })
         .collect();
     enji_kit::dress_all(&mut songs);
     songs.shrink_to_fit();

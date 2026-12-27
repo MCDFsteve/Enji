@@ -392,17 +392,106 @@ fn default_library_version() -> u64 {
 
 impl Library {
     pub fn load() -> Self {
-        if let Some(pending) = enji_kit::store::pending("library.json") {
-            return if pending.is_null() { Self::default() } else { Self::from_json(&pending) };
+        let mut library = if let Some(pending) = enji_kit::store::pending("library.json") {
+            if pending.is_null() { Self::default() } else { Self::from_json(&pending) }
+        } else {
+            let path = enji_kit::store::dir().join("library.json");
+            let Ok(file) = fs::File::open(path) else {
+                return Self::default();
+            };
+            let Ok(saved) = serde_json::from_reader::<_, SavedLibrary>(BufReader::new(file)) else {
+                return Self::default();
+            };
+            Self::from_saved(saved)
+        };
+        if library.relocate_sandbox_paths() {
+            library.save();
         }
-        let path = enji_kit::store::dir().join("library.json");
-        let Ok(file) = fs::File::open(path) else {
-            return Self::default();
-        };
-        let Ok(saved) = serde_json::from_reader::<_, SavedLibrary>(BufReader::new(file)) else {
-            return Self::default();
-        };
-        Self::from_saved(saved)
+        library
+    }
+
+    /// Rebase persisted folder/track/lyrics/cover paths after an iOS/tvOS/watchOS
+    /// app update moves the sandbox container UUID. Returns `true` if modified.
+    pub fn relocate_sandbox_paths(&mut self) -> bool {
+        self.relocate_with(store::relocate_file_url, store::relocate_path)
+    }
+
+    fn relocate_with(
+        &mut self,
+        mut relocate_url: impl FnMut(&str) -> Option<String>,
+        mut relocate_path: impl FnMut(&Path) -> Option<PathBuf>,
+    ) -> bool {
+        let mut changed = false;
+        let mut seen_folders = HashSet::with_capacity(self.folders.len());
+        let mut folders = Vec::with_capacity(self.folders.len());
+        for mut folder in std::mem::take(&mut self.folders) {
+            if let Some(new_url) = relocate_url(&folder.url) {
+                folder.url = new_url;
+                changed = true;
+            }
+            if seen_folders.insert(folder.url.clone()) {
+                folders.push(folder);
+            } else {
+                changed = true;
+            }
+        }
+        self.folders = folders;
+
+        let mut by_url: HashMap<String, usize> = HashMap::with_capacity(self.tracks.len());
+        let mut tracks: Vec<Track> = Vec::with_capacity(self.tracks.len());
+        for mut track in std::mem::take(&mut self.tracks) {
+            let mut track_relocated = false;
+            if let Some(new_url) = relocate_url(&track.url) {
+                track.url = new_url;
+                track_relocated = true;
+                changed = true;
+            }
+            if let Some(new_folder) = relocate_url(&track.folder) {
+                track.folder = new_folder;
+                changed = true;
+            }
+            if let Some(lyrics) = track.lyrics.as_deref()
+                && let Some(new_lyrics) = relocate_url(lyrics)
+            {
+                track.lyrics = Some(new_lyrics);
+                changed = true;
+            }
+            if let Some(cover) = track.cover.as_deref()
+                && let Some(new_cover) = relocate_path(cover)
+            {
+                track.cover = Some(new_cover);
+                changed = true;
+            }
+            if let Some(&existing_idx) = by_url.get(&track.url) {
+                let existing = &mut tracks[existing_idx];
+                if !track_relocated {
+                    if track.netease_id <= 0 && existing.netease_id > 0 {
+                        track.netease_id = existing.netease_id;
+                        track.netease_album = existing.netease_album;
+                        track.netease_artist = existing.netease_artist;
+                        track.matched = existing.matched.clone();
+                        if track.online_cover.is_empty() {
+                            track.online_cover = existing.online_cover.clone();
+                        }
+                    }
+                    *existing = track;
+                } else if existing.netease_id <= 0 && track.netease_id > 0 {
+                    existing.netease_id = track.netease_id;
+                    existing.netease_album = track.netease_album;
+                    existing.netease_artist = track.netease_artist;
+                    existing.matched = track.matched;
+                    if existing.online_cover.is_empty() {
+                        existing.online_cover = track.online_cover;
+                    }
+                }
+                changed = true;
+            } else {
+                by_url.insert(track.url.clone(), tracks.len());
+                tracks.push(track);
+            }
+        }
+        self.tracks = tracks;
+        changed
     }
 
     fn from_saved(saved: SavedLibrary) -> Self {
@@ -1453,7 +1542,7 @@ pub fn id(hash: &str) -> i64 {
 }
 
 /// A track as a song of the library at `index`.
-pub fn song(track: &Track, index: usize) -> Song {
+pub fn song(track: &Track, index: usize, downloaded: &crate::downloads::Index) -> Song {
     let (cover, artwork) = match (&track.cover, track.online_cover.is_empty()) {
         (Some(cover), _) => {
             let source = MediaSource::new(file_url(cover));
@@ -1480,7 +1569,7 @@ pub fn song(track: &Track, index: usize) -> Song {
         album_id: track.netease_album,
         artist_id: track.netease_artist,
         file: track.url.clone(),
-        downloaded: crate::downloads::holds(&track.url),
+        downloaded: downloaded.is_managed(&track.url),
         plays: 0,
         added: track.added,
         place: index as i64,
@@ -1502,7 +1591,7 @@ fn quality(track: &Track) -> (u8, u64) {
 /// The tracks as songs of the library, the newest first: copies of one
 /// song — the same NetEase song, or the same name, singer and length —
 /// shown once, by their best file.
-pub fn library_songs(tracks: &[Track]) -> Vec<Song> {
+pub fn library_songs(tracks: &[Track], downloaded: &crate::downloads::Index) -> Vec<Song> {
     let mut sorted: Vec<&Track> = tracks.iter().collect();
     sorted.sort_by(|a, b| b.added.cmp(&a.added).then_with(|| a.title.cmp(&b.title)));
     let mut kept: Vec<&Track> = Vec::new();
@@ -1543,7 +1632,7 @@ pub fn library_songs(tracks: &[Track]) -> Vec<Song> {
             }
         }
     }
-    let mut out: Vec<Song> = kept.iter().enumerate().map(|(i, track)| song(track, i)).collect();
+    let mut out: Vec<Song> = kept.iter().enumerate().map(|(i, track)| song(track, i, downloaded)).collect();
     out.shrink_to_fit();
     out
 }
@@ -1627,22 +1716,59 @@ mod tests {
 
     #[test]
     fn copies_of_one_song_are_shown_once_by_their_best_file() {
-        let songs = library_songs(&[
-            track("a.mp3", "Song", 200.0, 0, 5),
-            // The same name and length: one song, the lossless file kept.
-            track("a.flac", "song ", 201.0, 0, 30),
-            // The same name, another length: another recording.
-            track("b.mp3", "Song", 260.0, 0, 5),
-            track("c.mp3", "Other", 100.0, 7, 5),
-            // The same NetEase song under another name.
-            track("c.m4a", "Renamed", 100.0, 7, 9),
-            // A NetEase song with the name and length of a plain file.
-            track("d.mp3", "Song", 200.5, 8, 5),
-            // Two NetEase songs of one name are told apart by their ids.
-            track("e.mp3", "Other", 100.0, 9, 5),
-        ]);
+        let songs = library_songs(
+            &[
+                track("a.mp3", "Song", 200.0, 0, 5),
+                // The same name and length: one song, the lossless file kept.
+                track("a.flac", "song ", 201.0, 0, 30),
+                // The same name, another length: another recording.
+                track("b.mp3", "Song", 260.0, 0, 5),
+                track("c.mp3", "Other", 100.0, 7, 5),
+                // The same NetEase song under another name.
+                track("c.m4a", "Renamed", 100.0, 7, 9),
+                // A NetEase song with the name and length of a plain file.
+                track("d.mp3", "Song", 200.5, 8, 5),
+                // Two NetEase songs of one name are told apart by their ids.
+                track("e.mp3", "Other", 100.0, 9, 5),
+            ],
+            &crate::downloads::Index::default(),
+        );
         let files: Vec<&str> = songs.iter().map(|song| song.file.as_str()).collect();
         assert_eq!(files, ["c.m4a", "e.mp3", "a.flac", "b.mp3"]);
+    }
+
+    #[test]
+    fn library_relocate_updates_urls_covers_and_merges_duplicates() {
+        let old = "file:///old/Documents/Downloads/a.flac";
+        let new = "file:///new/Documents/Downloads/a.flac";
+        let mut old_track = track(old, "Song", 200.0, 42, 10);
+        old_track.folder = "file:///old/Documents".into();
+        old_track.lyrics = Some("file:///old/Documents/Downloads/a.lrc".into());
+        old_track.cover = Some(PathBuf::from("/old/Library/covers/thumbs/1.jpg"));
+        old_track.matched = "manual".into();
+        let mut rescanned_track = track(new, "Song", 200.0, 0, 10);
+        rescanned_track.folder = "file:///new/Documents".into();
+
+        let mut library = Library {
+            folders: vec![
+                Folder { url: "file:///old/Documents".into(), name: "Documents".into(), auto_scan: false },
+                Folder { url: "file:///new/Documents".into(), name: "Documents".into(), auto_scan: false },
+            ],
+            tracks: vec![old_track, rescanned_track],
+            default_music_seeded: false,
+        };
+        let changed = library.relocate_with(
+            |url| url.strip_prefix("file:///old/").map(|rest| format!("file:///new/{rest}")),
+            |path| path.strip_prefix("/old").ok().map(|rest| Path::new("/new").join(rest)),
+        );
+        assert!(changed);
+        assert_eq!(library.folders.len(), 1);
+        assert_eq!(library.folders[0].url, "file:///new/Documents");
+        assert_eq!(library.tracks.len(), 1);
+        assert_eq!(library.tracks[0].url, new);
+        assert_eq!(library.tracks[0].folder, "file:///new/Documents");
+        assert_eq!(library.tracks[0].netease_id, 42);
+        assert_eq!(library.tracks[0].matched, "manual");
     }
 
     #[test]

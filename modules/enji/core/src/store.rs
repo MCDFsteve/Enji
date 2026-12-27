@@ -1,7 +1,12 @@
 //! What Enji keeps on this computer: the account's cookie, readable only by
 //! the user, and the QR code shown while signing in.
 
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+#[cfg(any(target_os = "ios", target_os = "tvos", target_os = "watchos", test))]
+use std::path::Component;
 
 pub use enji_kit::store::{cookie, dir};
 
@@ -59,6 +64,121 @@ pub fn phone_music_dir() -> Option<PathBuf> {
     }
 }
 
+#[cfg(any(target_os = "ios", target_os = "tvos", target_os = "watchos", test))]
+fn is_container_uuid(segment: &str) -> bool {
+    let bytes = segment.as_bytes();
+    bytes.len() == 36
+        && bytes.iter().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => *b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        })
+}
+
+/// Split an Apple sandbox container path such as
+/// `/var/mobile/Containers/Data/Application/<UUID>/<rest>` (or a Simulator
+/// path `.../data/Containers/Data/Application/<UUID>/<rest>`) into
+/// `(container_root, relative_subpath)`.
+#[cfg(any(target_os = "ios", target_os = "tvos", target_os = "watchos", test))]
+fn split_apple_container(path: &Path) -> Option<(PathBuf, PathBuf)> {
+    let components: Vec<Component<'_>> = path.components().collect();
+    for i in 0..components.len().saturating_sub(3) {
+        let is_match = matches!(components[i], Component::Normal(s) if s == "Containers")
+            && matches!(components[i + 1], Component::Normal(s) if s == "Data")
+            && matches!(components[i + 2], Component::Normal(s) if s == "Application")
+            && matches!(components[i + 3], Component::Normal(s) if s.to_str().is_some_and(is_container_uuid));
+        if is_match {
+            let root: PathBuf = components[..=i + 3].iter().map(Component::as_os_str).collect();
+            let rel: PathBuf = components[i + 4..].iter().map(Component::as_os_str).collect();
+            return Some((root, rel));
+        }
+    }
+    None
+}
+
+/// Rebase a persisted Apple sandbox container path from an older container UUID
+/// onto the current container. `Documents/...` rebases onto `docs_dir` when
+/// available so it matches `phone_music_dir()` and `downloads::dir()` verbatim;
+/// other container subpaths (such as `Library/Application Support/...`) rebase
+/// onto `data_dir`'s container root so they match `store::dir()` and covers.
+#[cfg(any(target_os = "ios", target_os = "tvos", target_os = "watchos", test))]
+fn relocate_apple_container_path(
+    path: &Path,
+    docs_dir: Option<&Path>,
+    data_dir: &Path,
+    home_dir: Option<&Path>,
+) -> Option<PathBuf> {
+    let (_old_root, rel) = split_apple_container(path)?;
+    let data_root = split_apple_container(data_dir).map(|(root, _)| root);
+    let docs_root = docs_dir.and_then(|dir| split_apple_container(dir).map(|(root, _)| root));
+    let home_root = home_dir.and_then(|dir| split_apple_container(dir).map(|(root, _)| root));
+    if data_root.is_none() && docs_root.is_none() && home_root.is_none() {
+        return None;
+    }
+    let relocated = if let Some(docs) = docs_dir
+        && let Ok(under_docs) = rel.strip_prefix("Documents")
+    {
+        if under_docs.as_os_str().is_empty() {
+            docs.to_path_buf()
+        } else {
+            docs.join(under_docs)
+        }
+    } else {
+        let target_root = data_root.or(home_root).or(docs_root)?;
+        if rel.as_os_str().is_empty() {
+            target_root
+        } else {
+            target_root.join(&rel)
+        }
+    };
+    (relocated != path).then_some(relocated)
+}
+
+/// Relocate a persisted filesystem path after an iOS/tvOS/watchOS app update
+/// changes the sandbox container UUID.
+#[cfg(any(target_os = "ios", target_os = "tvos", target_os = "watchos"))]
+pub fn relocate_path(path: &Path) -> Option<PathBuf> {
+    let data = dir();
+    let docs = phone_music_dir();
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    relocate_apple_container_path(path, docs.as_deref(), &data, home.as_deref())
+}
+
+#[cfg(not(any(target_os = "ios", target_os = "tvos", target_os = "watchos")))]
+pub fn relocate_path(_path: &Path) -> Option<PathBuf> {
+    None
+}
+
+/// Relocate a persisted `file:` URL after an iOS/tvOS/watchOS app update
+/// changes the sandbox container UUID.
+pub fn relocate_file_url(url: &str) -> Option<String> {
+    if !url.starts_with("file:") {
+        return None;
+    }
+    let path = bern::files::file_path(url)?;
+    let relocated = relocate_path(&path)?;
+    let new_url = bern::resources::file_url(&relocated);
+    (new_url != url).then_some(new_url)
+}
+
+/// Relocate any persisted `file:` URLs inside `song` (`file`, `cover`,
+/// `artwork`) to the current sandbox container. Returns `true` if modified.
+pub fn relocate_song(song: &mut enji_protocol::enji::Song) -> bool {
+    let mut changed = false;
+    if let Some(new_file) = relocate_file_url(&song.file) {
+        song.file = new_file;
+        changed = true;
+    }
+    if let Some(new_cover) = relocate_file_url(&song.cover.url) {
+        song.cover.url = new_cover;
+        changed = true;
+    }
+    if let Some(new_artwork) = relocate_file_url(&song.artwork.url) {
+        song.artwork.url = new_artwork;
+        changed = true;
+    }
+    changed
+}
+
 pub fn forget_cookie() {
     let _ = fs::remove_file(cookie_path());
 }
@@ -106,4 +226,55 @@ pub fn qr_file() -> Option<PathBuf> {
         .flatten()
         .map(|entry| entry.path())
         .find(|path| path.file_name().is_some_and(|name| name.to_string_lossy().starts_with("qr-")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relocates_ios_documents_and_data_paths_across_container_uuids() {
+        let old_uuid = "11111111-2222-3333-4444-555555555555";
+        let new_uuid = "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE";
+        let docs = PathBuf::from(format!("/var/mobile/Containers/Data/Application/{new_uuid}/Documents"));
+        let data = PathBuf::from(format!(
+            "/private/var/mobile/Containers/Data/Application/{new_uuid}/Library/Application Support/Enji"
+        ));
+        let home = PathBuf::from(format!("/var/mobile/Containers/Data/Application/{new_uuid}"));
+
+        // Downloaded song in Documents/Downloads rebases onto docs_dir verbatim.
+        let old_song = PathBuf::from(format!(
+            "/private/var/mobile/Containers/Data/Application/{old_uuid}/Documents/Downloads/Artist - Song.flac"
+        ));
+        assert_eq!(
+            relocate_apple_container_path(&old_song, Some(&docs), &data, Some(&home)),
+            Some(docs.join("Downloads/Artist - Song.flac"))
+        );
+
+        // Library thumbnail in Library/Application Support rebases onto data_dir's container root.
+        let old_thumb = PathBuf::from(format!(
+            "/var/mobile/Containers/Data/Application/{old_uuid}/Library/Application Support/Enji/covers/thumbs/abc.jpg"
+        ));
+        assert_eq!(
+            relocate_apple_container_path(&old_thumb, Some(&docs), &data, Some(&home)),
+            Some(data.join("covers/thumbs/abc.jpg"))
+        );
+
+        // Already-current path is a no-op.
+        let current_song = docs.join("Downloads/Artist - Song.flac");
+        assert_eq!(relocate_apple_container_path(&current_song, Some(&docs), &data, Some(&home)), None);
+
+        // Simulator container paths are also relocated.
+        let sim_old = PathBuf::from(format!(
+            "/Users/dev/Library/Developer/CoreSimulator/Devices/00000000-1111-2222-3333-444444444444/data/Containers/Data/Application/{old_uuid}/Documents/Downloads/a.mp3"
+        ));
+        assert_eq!(
+            relocate_apple_container_path(&sim_old, Some(&docs), &data, Some(&home)),
+            Some(docs.join("Downloads/a.mp3"))
+        );
+
+        // Non-sandbox desktop environment is a no-op.
+        let desktop_data = PathBuf::from("/Users/dev/Library/Application Support/Enji");
+        assert_eq!(relocate_apple_container_path(&old_song, None, &desktop_data, None), None);
+    }
 }

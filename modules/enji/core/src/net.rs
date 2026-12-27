@@ -343,6 +343,7 @@ pub enum Job {
 /// disk files are read once and frame 0 already renders the full library
 /// without a `0 -> N` post-mount diff spike.
 static PRELOADED_LIBRARY: Mutex<Option<local::Library>> = Mutex::new(None);
+static PRELOADED_DOWNLOADS: Mutex<Option<downloads::Index>> = Mutex::new(None);
 static PRELOADED_ACCOUNTS: Mutex<Option<accounts::AccountVault>> = Mutex::new(None);
 
 /// Whether the desktop shell initially opens on the local music page (NetEase
@@ -375,8 +376,8 @@ fn build_library_folders(library: &local::Library) -> Vec<Folder> {
 }
 
 #[cfg(not(test))]
-fn apply_library_to_state(library: &local::Library, state: &mut State) {
-    let mut songs = local::library_songs(&library.tracks);
+fn apply_library_to_state(library: &local::Library, downloaded: &downloads::Index, state: &mut State) {
+    let mut songs = local::library_songs(&library.tracks, downloaded);
     enji_kit::copies::set_copies(&songs);
     let seconds: f64 = songs.iter().map(|song| song.seconds).sum();
     let minutes = (seconds / 60.0).round() as i64;
@@ -416,13 +417,18 @@ pub fn initial_state() -> State {
 
         if starts_on_local_page(state.netease) {
             let mut library = local::Library::load();
+            let downloaded = downloads::Index::load();
+            if downloaded.apply_origins(&mut library.tracks) {
+                library.save();
+            }
             if let Some(folder) = store::phone_music_dir() {
                 let _ = std::fs::create_dir_all(&folder);
                 library.folders = vec![local::Folder::new(local::file_url(&folder))];
                 state.phone_folder = folder.to_string_lossy().to_string();
             }
-            apply_library_to_state(&library, &mut state);
+            apply_library_to_state(&library, &downloaded, &mut state);
             *PRELOADED_LIBRARY.lock().unwrap_or_else(|e| e.into_inner()) = Some(library);
+            *PRELOADED_DOWNLOADS.lock().unwrap_or_else(|e| e.into_inner()) = Some(downloaded);
         }
     }
     state
@@ -1912,6 +1918,10 @@ pub async fn run(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .take();
+    let preloaded_downloaded = PRELOADED_DOWNLOADS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
     let cookie = if let Some(active) = accounts_vault.active() {
         if store::cookie().as_deref() != Some(active.cookie.as_str()) {
             let _ = store::save_cookie(&active.cookie);
@@ -1928,6 +1938,8 @@ pub async fn run(
     };
     let library_loaded = preloaded_library.is_some();
     let initial_library = preloaded_library.unwrap_or_default();
+    let downloaded_loaded = preloaded_downloaded.is_some();
+    let initial_downloaded = preloaded_downloaded.unwrap_or_default();
     let mut worker = Worker {
         http: OnceLock::new(),
         jobs,
@@ -1968,7 +1980,7 @@ pub async fn run(
         liked: Default::default(),
         unmuted: if volume >= 1.0 { volume } else { 80.0 },
         library: initial_library,
-        downloaded: downloads::Index::default(),
+        downloaded: initial_downloaded,
         now_artwork: None,
         speaker_shown: None,
         plugins: plugins::Plugins::default(),
@@ -2040,7 +2052,7 @@ pub async fn run(
         sleep_timer: SleepTimer::Off,
         library_loaded,
         initial_rescan_done: false,
-        downloaded_loaded: false,
+        downloaded_loaded,
         history_loaded: false,
         listens_loaded: false,
         now_playing_active: false,
@@ -4161,7 +4173,9 @@ impl Worker {
             Job::CancelDelete => self.shared.update(|s| s.deleting = None),
             Job::ConfirmDelete => self.delete_playlist(),
             Job::AskDeleteDownload { url, title } => {
-                if downloads::holds(&url) {
+                self.ensure_downloaded();
+                let url = store::relocate_file_url(&url).unwrap_or(url);
+                if self.downloaded.is_managed(&url) {
                     self.shared.update(|s| {
                         s.delete_download_url = url;
                         s.delete_download_title = title;
@@ -4644,7 +4658,10 @@ impl Worker {
     fn ensure_library(&mut self, scan: bool) {
         if !self.library_loaded {
             self.library_loaded = true;
+            self.ensure_downloaded();
             self.library = local::Library::load();
+            #[cfg_attr(any(target_os = "android", target_os = "ios", target_os = "tvos", target_os = "watchos"), allow(unused_mut))]
+            let mut library_dirty = self.downloaded.apply_origins(&mut self.library.tracks);
             if let Some(folder) = store::phone_music_dir() {
                 let _ = std::fs::create_dir_all(&folder);
                 self.library.folders = vec![local::Folder::new(local::file_url(&folder))];
@@ -4659,6 +4676,9 @@ impl Worker {
                         self.library.folders.push(local::Folder::new(url));
                     }
                 }
+                library_dirty = true;
+            }
+            if library_dirty {
                 self.library.save();
             }
             self.publish_library();
@@ -4970,14 +4990,20 @@ impl Worker {
         if url.is_empty() {
             return;
         }
-        if !downloads::holds(&url) {
+        self.ensure_downloaded();
+        let raw_url = url;
+        let url = store::relocate_file_url(&raw_url).unwrap_or_else(|| raw_url.clone());
+        if !self.downloaded.is_managed(&url) && !self.downloaded.is_managed(&raw_url) {
             return self.shared.fail("只能删除 Enji 下载的本地文件");
         }
         let (was_current, was_playing) = self.shared.read(|s| {
-            let current_hit = s.current.as_ref().is_some_and(|song| song.file == url);
+            let current_hit = s.current.as_ref().is_some_and(|song| song.file == url || song.file == raw_url);
             (current_hit, s.playing || s.buffering)
         });
-        let reader_hit = self.local_reader.as_ref().is_some_and(|reader| reader.url == url);
+        let reader_hit = self
+            .local_reader
+            .as_ref()
+            .is_some_and(|reader| reader.url == url || reader.url == raw_url);
         let saved_position = self.position;
         if was_current || reader_hit {
             self.finish_listening();
@@ -4987,6 +5013,9 @@ impl Worker {
                 stream.cancel();
             }
             self.release_local_reader(&url);
+            if raw_url != url {
+                self.release_local_reader(&raw_url);
+            }
             self.normalization.cancel_and_wait();
             self.paused = true;
             self.seeking = None;
@@ -5010,7 +5039,14 @@ impl Worker {
             }
             return self.shared.fail(message);
         }
-        if self.library.remove_track(&url) {
+        if raw_url != url {
+            self.downloaded.remove(&raw_url);
+        }
+        let mut track_removed = self.library.remove_track(&url);
+        if raw_url != url && self.library.remove_track(&raw_url) {
+            track_removed = true;
+        }
+        if track_removed {
             let library = self.library.clone();
             tokio::task::spawn_blocking(move || local::tidy_covers(&library));
         }
@@ -5603,24 +5639,52 @@ impl Worker {
     /// The downloaded files of `tracks` known as their NetEase songs, without
     /// searching.
     fn downloaded_origins(&self, tracks: &mut [local::Track]) {
-        for track in tracks.iter_mut().filter(|track| track.netease_id <= 0) {
-            if let Some(origin) = self.downloaded.get(&track.url) {
-                track.netease_id = origin.id;
-                track.netease_album = origin.album;
-                track.netease_artist = origin.artist;
-                track.matched = "manual".into();
-            }
+        self.downloaded.apply_origins(tracks);
+    }
+
+    /// Remove a cached local/downloaded track whose backing file no longer exists
+    /// on disk, keeping tracks on unmounted external folders intact.
+    fn prune_missing_local(&mut self, missing_url: &str) -> bool {
+        self.ensure_downloaded();
+        self.ensure_library(false);
+        let tracked_download = self.downloaded.is_managed(missing_url);
+        let folder_available = self
+            .library
+            .tracks
+            .iter()
+            .find(|track| track.url == missing_url)
+            .and_then(|track| bern::files::file_path(&track.folder))
+            .is_some_and(|dir| dir.is_dir());
+        let mut changed = false;
+        if tracked_download && self.downloaded.remove(missing_url) {
+            changed = true;
         }
+        if (tracked_download || folder_available) && self.library.remove_track(missing_url) {
+            changed = true;
+            let library = self.library.clone();
+            tokio::task::spawn_blocking(move || local::tidy_covers(&library));
+        }
+        if changed {
+            self.publish_library();
+        }
+        changed
     }
 
     /// Download `song` from NetEase, unless it is not a NetEase song, a copy
     /// is here already, or it is downloading.
-    fn download(&mut self, song: Song) {
+    fn download(&mut self, mut song: Song) {
         if song.id <= 0 {
             return self.shared.fail(format!("《{}》是本地歌曲，不用下载", song.name));
         }
         if !song.file.is_empty() {
-            return self.shared.tell(format!("《{}》已在本地", song.name));
+            if bern::files::file_path(&song.file).is_some_and(|path| !path.exists()) {
+                let missing_url = song.file.clone();
+                self.prune_missing_local(&missing_url);
+                song.file.clear();
+                song.downloaded = false;
+            } else {
+                return self.shared.tell(format!("《{}》已在本地", song.name));
+            }
         }
         let (netease, quality, busy) =
             self.shared.read(|s| (s.netease, s.quality.clone(), s.downloads.iter().any(|download| download.id == song.id)));
@@ -5656,7 +5720,8 @@ impl Worker {
 
     /// The library as the interface shows it: the newest songs first.
     fn publish_library(&mut self) {
-        let mut songs = local::library_songs(&self.library.tracks);
+        self.ensure_downloaded();
+        let mut songs = local::library_songs(&self.library.tracks, &self.downloaded);
         enji_kit::copies::set_copies(&songs);
         self.redress();
         let seconds: f64 = songs.iter().map(|song| song.seconds).sum();
@@ -5816,16 +5881,27 @@ impl Worker {
     }
 
     fn load_history(&mut self) {
+        let mut changed = false;
         self.history = store::history()
             .iter()
-            .map(|value| Entry {
-                song: convert::song_from_json(&value["song"], 0),
-                at: value["at"].as_i64().unwrap_or(0),
-                plays: value["plays"].as_i64().unwrap_or(1),
+            .map(|value| {
+                let mut song = convert::song_from_json(&value["song"], 0);
+                if store::relocate_song(&mut song) {
+                    changed = true;
+                }
+                Entry {
+                    song,
+                    at: value["at"].as_i64().unwrap_or(0),
+                    plays: value["plays"].as_i64().unwrap_or(1),
+                }
             })
             .filter(|entry| entry.song.id != 0)
             .collect();
-        self.publish_history();
+        if changed {
+            self.save_history();
+        } else {
+            self.publish_history();
+        }
     }
 
     fn save_history(&self) {
@@ -7685,10 +7761,14 @@ impl Worker {
         self.greet_plugins();
         self.fetch_now_artwork(&song);
         self.load_panel();
-        let (client, http, jobs, token) = (enji_kit::client(), self.http().clone(), self.jobs.clone(), self.token);
         if !song.file.is_empty() {
-            return self.start_local(song);
+            return self.start_local(song, quality);
         }
+        self.start_online(song, quality);
+    }
+
+    fn start_online(&mut self, song: Song, quality: Quality) {
+        let (client, http, jobs, token) = (enji_kit::client(), self.http().clone(), self.jobs.clone(), self.token);
         if !self.shared.read(|s| s.netease) {
             let _ = jobs.send(Job::Failed { token, message: "网易云音乐已在设置中关闭".into() });
             return;
@@ -7767,10 +7847,53 @@ impl Worker {
 
     /// A song from a local folder: read from its file, with the lyrics that
     /// come with it, or else those of the same song on NetEase.
-    fn start_local(&mut self, song: Song) {
+    fn start_local(&mut self, mut song: Song, quality: Quality) {
         let (jobs, token) = (self.jobs.clone(), self.token);
         let file = match local::open_audio(&song.file) {
             Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let missing_url = song.file.clone();
+                self.prune_missing_local(&missing_url);
+                song.file.clear();
+                song.downloaded = false;
+                enji_kit::copies::dress(&mut song);
+                if song.file == missing_url {
+                    song.file.clear();
+                    song.downloaded = false;
+                }
+                if let Some(queued) = self.queue.get_mut(self.at)
+                    && queued.file == missing_url
+                {
+                    *queued = song.clone();
+                }
+                self.shared.update(|s| {
+                    if let Some(current) = s.current.as_mut()
+                        && current.file == missing_url
+                    {
+                        current.file = song.file.clone();
+                        current.downloaded = song.downloaded;
+                    }
+                    downloads_changed(s);
+                });
+                self.publish_queue();
+                if !song.file.is_empty() {
+                    match local::open_audio(&song.file) {
+                        Ok(file) => file,
+                        Err(err) => {
+                            if song.id > 0 && self.shared.read(|s| s.netease) {
+                                return self.start_online(song, quality);
+                            }
+                            let _ = jobs.send(Job::Failed { token, message: format!("打不开《{}》：{err}", song.name) });
+                            return;
+                        }
+                    }
+                } else if song.id > 0 && self.shared.read(|s| s.netease) {
+                    return self.start_online(song, quality);
+                } else {
+                    let _ = jobs.send(Job::Failed { token, message: format!("打不开《{}》：{e}", song.name) });
+                    return;
+                }
+            }
             Err(e) => {
                 let _ = jobs.send(Job::Failed { token, message: format!("打不开《{}》：{e}", song.name) });
                 return;
