@@ -5,7 +5,7 @@
 use crate::store;
 use bern::media::MediaSource;
 use enji_kit::convert;
-use enji_protocol::enji::{Song, SongOrder};
+use enji_protocol::enji::{Song, SongArtist, SongOrder};
 use ncm_api_rs::{ApiClient, CryptoType};
 use serde_json::{Value, json};
 use std::{
@@ -205,6 +205,7 @@ fn plays_for_tracks(tracks: &[TrackEntry]) -> Vec<i64> {
             rank: 0,
             name: String::new(),
             artists: String::new(),
+            artist_list: Vec::new(),
             album: String::new(),
             cover: MediaSource::new(""),
             artwork: MediaSource::new(""),
@@ -399,10 +400,17 @@ fn cache_path(uid: i64, id: i64) -> PathBuf {
 }
 
 #[derive(serde::Serialize)]
+struct CachedArtistRef<'a> {
+    id: i64,
+    name: &'a str,
+}
+
+#[derive(serde::Serialize)]
 struct CachedSongRef<'a> {
     id: i64,
     name: &'a str,
     artists: &'a str,
+    artist_list: Vec<CachedArtistRef<'a>>,
     album: &'a str,
     cover: &'a str,
     artwork: &'a str,
@@ -430,6 +438,14 @@ fn write_cache(out: &mut impl Write, entry: &CachedPlaylist) -> io::Result<()> {
             id: song.id,
             name: &song.name,
             artists: &song.artists,
+            artist_list: song
+                .artist_list
+                .iter()
+                .map(|artist| CachedArtistRef {
+                    id: artist.id,
+                    name: &artist.name,
+                })
+                .collect(),
             album: &song.album,
             cover: &song.cover.url,
             artwork: &song.artwork.url,
@@ -446,6 +462,14 @@ fn write_cache(out: &mut impl Write, entry: &CachedPlaylist) -> io::Result<()> {
 }
 
 #[derive(serde::Deserialize)]
+struct CachedArtistRow {
+    #[serde(default)]
+    id: i64,
+    #[serde(default)]
+    name: String,
+}
+
+#[derive(serde::Deserialize)]
 struct CachedSongRow {
     #[serde(default)]
     id: i64,
@@ -453,6 +477,8 @@ struct CachedSongRow {
     name: String,
     #[serde(default)]
     artists: String,
+    #[serde(default)]
+    artist_list: Vec<CachedArtistRow>,
     #[serde(default)]
     album: String,
     #[serde(default)]
@@ -491,12 +517,30 @@ impl CachedSongRow {
             return None;
         }
         let place = self.place.unwrap_or(index as i64);
+        let artist_list: Vec<SongArtist> = self
+            .artist_list
+            .into_iter()
+            .filter(|artist| !artist.name.trim().is_empty())
+            .map(|artist| SongArtist {
+                id: artist.id,
+                name: artist.name,
+            })
+            .collect();
+        let artist_id = if self.artist_id > 0 {
+            self.artist_id
+        } else {
+            artist_list
+                .iter()
+                .find(|artist| artist.id > 0)
+                .map_or(0, |artist| artist.id)
+        };
         Some(Song {
             id: self.id,
             index: index as i64,
             rank: index as i64 + 1,
             name: self.name,
             artists: self.artists,
+            artist_list,
             album: self.album,
             cover: MediaSource::new(self.cover),
             artwork: MediaSource::new(self.artwork),
@@ -504,7 +548,7 @@ impl CachedSongRow {
             duration: convert::clock(self.seconds),
             unavailable: self.unavailable,
             album_id: self.album_id,
-            artist_id: self.artist_id,
+            artist_id,
             file: String::new(),
             plays: 0,
             added: self.added,
@@ -662,7 +706,11 @@ mod tests {
             index: 0,
             rank: 1,
             name: "Track".into(),
-            artists: "Singer".into(),
+            artists: "Singer A / Singer B".into(),
+            artist_list: vec![
+                SongArtist { id: 22, name: "Singer A".into() },
+                SongArtist { id: 33, name: "Singer B".into() },
+            ],
             album: "Disk".into(),
             cover: MediaSource::new("https://example.com/1.jpg"),
             artwork: MediaSource::new("https://example.com/1_big.jpg"),
@@ -691,6 +739,34 @@ mod tests {
         assert_eq!(restored.songs[0].id, 1);
         assert_eq!(restored.songs[0].added, 900);
         assert!(restored.songs[0].unavailable);
+        assert_eq!(restored.songs[0].artist_list.len(), 2);
+        assert_eq!(restored.songs[0].artist_list[1].id, 33);
+
+        // Legacy cache rows without `artist_list` must still parse cleanly.
+        let legacy_json = json!({
+            "version": CACHE_VERSION,
+            "changed": 123456,
+            "info": { "id": 1, "name": "Legacy" },
+            "songs": [{
+                "id": 9,
+                "name": "Old Track",
+                "artists": "Old Singer",
+                "album": "Old Disk",
+                "cover": "",
+                "artwork": "",
+                "seconds": 180.0,
+                "unavailable": false,
+                "album_id": 11,
+                "artist_id": 22,
+                "added": 100,
+                "place": 0
+            }]
+        });
+        let legacy_file: CachedPlaylistFile = serde_json::from_value(legacy_json).unwrap();
+        let legacy_restored = parse_cache_file(legacy_file).unwrap();
+        assert_eq!(legacy_restored.songs.len(), 1);
+        assert_eq!(legacy_restored.songs[0].artist_id, 22);
+        assert!(legacy_restored.songs[0].artist_list.is_empty());
     }
 
     #[test]
@@ -701,6 +777,7 @@ mod tests {
             rank: 1,
             name: "A".into(),
             artists: "B".into(),
+            artist_list: Vec::new(),
             album: "C".into(),
             cover: MediaSource::new(""),
             artwork: MediaSource::new(""),

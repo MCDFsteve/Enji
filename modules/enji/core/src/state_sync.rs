@@ -183,6 +183,9 @@ fn sync_fields(src: &State, dst: &mut State, check_vecs: bool, dirty: &mut Vec<u
         detail,
         overlay_detail,
         detail_overlay,
+        detail_nav_tick,
+        artist_picker_open,
+        artist_picker_items,
         album,
         album_scroll_key,
         album_songs,
@@ -190,6 +193,14 @@ fn sync_fields(src: &State, dst: &mut State, check_vecs: bool, dirty: &mut Vec<u
         album_artist,
         album_meta,
         album_loading,
+        album_subscribed,
+        album_sub_busy,
+        album_comments_open,
+        album_comments,
+        album_has_comments,
+        album_comments_total,
+        album_comments_loading,
+        album_comments_more,
         artist,
         artist_scroll_key,
         artist_songs,
@@ -502,12 +513,46 @@ fn sync_fields(src: &State, dst: &mut State, check_vecs: bool, dirty: &mut Vec<u
     sync_eq(detail, &src.detail, F::DETAIL, dirty);
     sync_eq(overlay_detail, &src.overlay_detail, F::OVERLAY_DETAIL, dirty);
     sync_copy(detail_overlay, src.detail_overlay, F::DETAIL_OVERLAY, dirty);
+    sync_copy(detail_nav_tick, src.detail_nav_tick, F::DETAIL_NAV_TICK, dirty);
+    sync_copy(artist_picker_open, src.artist_picker_open, F::ARTIST_PICKER_OPEN, dirty);
     sync_eq(album, &src.album, F::ALBUM, dirty);
     sync_eq(album_scroll_key, &src.album_scroll_key, F::ALBUM_SCROLL_KEY, dirty);
     sync_eq(album_description, &src.album_description, F::ALBUM_DESCRIPTION, dirty);
     sync_eq(album_artist, &src.album_artist, F::ALBUM_ARTIST, dirty);
     sync_eq(album_meta, &src.album_meta, F::ALBUM_META, dirty);
     sync_copy(album_loading, src.album_loading, F::ALBUM_LOADING, dirty);
+    sync_copy(album_subscribed, src.album_subscribed, F::ALBUM_SUBSCRIBED, dirty);
+    sync_copy(album_sub_busy, src.album_sub_busy, F::ALBUM_SUB_BUSY, dirty);
+    sync_copy(
+        album_comments_open,
+        src.album_comments_open,
+        F::ALBUM_COMMENTS_OPEN,
+        dirty,
+    );
+    sync_copy(
+        album_has_comments,
+        src.album_has_comments,
+        F::ALBUM_HAS_COMMENTS,
+        dirty,
+    );
+    sync_copy(
+        album_comments_total,
+        src.album_comments_total,
+        F::ALBUM_COMMENTS_TOTAL,
+        dirty,
+    );
+    sync_copy(
+        album_comments_loading,
+        src.album_comments_loading,
+        F::ALBUM_COMMENTS_LOADING,
+        dirty,
+    );
+    sync_copy(
+        album_comments_more,
+        src.album_comments_more,
+        F::ALBUM_COMMENTS_MORE,
+        dirty,
+    );
     sync_eq(artist, &src.artist, F::ARTIST, dirty);
     sync_eq(artist_scroll_key, &src.artist_scroll_key, F::ARTIST_SCROLL_KEY, dirty);
     sync_eq(artist_description, &src.artist_description, F::ARTIST_DESCRIPTION, dirty);
@@ -827,7 +872,14 @@ fn sync_fields(src: &State, dst: &mut State, check_vecs: bool, dirty: &mut Vec<u
         F::COLLECTED_ALBUMS,
         dirty,
     );
+    sync_eq(
+        artist_picker_items,
+        &src.artist_picker_items,
+        F::ARTIST_PICKER_ITEMS,
+        dirty,
+    );
     sync_eq(album_songs, &src.album_songs, F::ALBUM_SONGS, dirty);
+    sync_eq(album_comments, &src.album_comments, F::ALBUM_COMMENTS, dirty);
     sync_eq(artist_songs, &src.artist_songs, F::ARTIST_SONGS, dirty);
     sync_eq(artist_albums, &src.artist_albums, F::ARTIST_ALBUMS, dirty);
     sync_eq(
@@ -877,6 +929,7 @@ mod tests {
             rank: 1,
             name: format!("Song {id}"),
             artists: "Artist".into(),
+            artist_list: Vec::new(),
             album: "Album".into(),
             cover: MediaSource::new(""),
             artwork: MediaSource::new(""),

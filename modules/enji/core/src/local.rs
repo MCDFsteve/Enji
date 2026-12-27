@@ -1560,6 +1560,14 @@ pub fn song(track: &Track, index: usize, downloaded: &crate::downloads::Index) -
         rank: index as i64 + 1,
         name: track.title.clone(),
         artists: track.artists.clone(),
+        artist_list: if track.netease_artist > 0 && !track.artists.is_empty() {
+            vec![enji_protocol::enji::SongArtist {
+                id: track.netease_artist,
+                name: track.artists.clone(),
+            }]
+        } else {
+            Vec::new()
+        },
         album: track.album.clone(),
         cover,
         artwork,

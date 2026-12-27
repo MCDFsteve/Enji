@@ -40,8 +40,8 @@ use enji_protocol::enji::{
     Album, Appearance, CloseAction, CopyKind, CustomFont, DesktopLyricEffect, Detail, Download,
     Folder, GlobalKeyAction, KeyAction, ListenYear, Login, LowPowerMode, LyricAlign, LyricLine,
     LyricMetrics, LyricSize, Medal, MiniQueueRow, MiniWindowTheme, Offer, Panel, PlayMode, Played,
-    Playlist, Plugin, Profile, Quality, RuntimeLogLevel, ShortcutNotice, Song, SongOrder, Source,
-    State, TogetherUser, TopRange, User,
+    Playlist, Plugin, Profile, Quality, RuntimeLogLevel, ShortcutNotice, Song, SongArtist, SongOrder,
+    Source, State, TogetherUser, TopRange, User,
 };
 use ncm_api_rs::{ApiClient, ApiResponse, CryptoType, NcmError, util::config::choose_user_agent};
 use rand::Rng;
@@ -99,7 +99,16 @@ pub enum Job {
     SetCommentsEnabled(bool),
     SetDetailsEnabled(bool),
     CommentsLoaded { song: i64, generation: u64, page: u32, result: Result<Value, String> },
-    DetailsLoaded { song: i64, generation: u64, album: Value, artist: Value },
+    DetailsLoaded {
+        song: i64,
+        generation: u64,
+        album: Value,
+        artist: Value,
+        album_id: i64,
+        artist_id: i64,
+        song_artists: Vec<SongArtist>,
+        song_artists_text: String,
+    },
     SetQuality(Quality),
     SetOrder(SongOrder),
     SetOrderReversed(bool),
@@ -227,6 +236,16 @@ pub enum Job {
     Shuffle(Source),
     OpenAlbum(i64),
     OpenArtist(i64),
+    ToggleAlbumSubscribe,
+    AlbumSubFinished { id: i64, generation: u64, want: bool, ok: bool, message: Option<String> },
+    OpenAlbumComments,
+    CloseAlbumComments,
+    MoreAlbumComments,
+    AlbumCommentsLoaded { album: i64, generation: u64, page: u32, result: Result<Value, String> },
+    OpenCurrentArtists,
+    OpenDetailArtists,
+    PickArtist(i64),
+    CloseArtistPicker,
     OpenUser(i64),
     Back,
     SetDetailOverlay(bool),
@@ -481,6 +500,9 @@ fn state_from_settings(saved: &Value) -> State {
         detail: Detail::Page,
         overlay_detail: Detail::Page,
         detail_overlay: false,
+        detail_nav_tick: 0,
+        artist_picker_open: false,
+        artist_picker_items: Vec::new(),
         album: None,
         album_scroll_key: String::new(),
         album_songs: Vec::new(),
@@ -488,6 +510,14 @@ fn state_from_settings(saved: &Value) -> State {
         album_artist: String::new(),
         album_meta: String::new(),
         album_loading: false,
+        album_subscribed: false,
+        album_sub_busy: false,
+        album_comments_open: false,
+        album_comments: Vec::new(),
+        album_has_comments: false,
+        album_comments_total: 0,
+        album_comments_loading: false,
+        album_comments_more: false,
         artist: None,
         artist_scroll_key: String::new(),
         artist_songs: Vec::new(),
@@ -1470,6 +1500,11 @@ struct Worker {
     details_for: i64,
     comments_generation: u64,
     details_generation: u64,
+    /// Open album comments pagination and subscription request guards.
+    album_comments_for: i64,
+    album_comments_page: u32,
+    album_comments_generation: u64,
+    album_sub_generation: u64,
     /// The songs the account likes.
     liked: std::collections::HashSet<i64>,
     /// The volume before muting, to come back to.
@@ -1977,6 +2012,10 @@ pub async fn run(
         details_for: 0,
         comments_generation: 0,
         details_generation: 0,
+        album_comments_for: 0,
+        album_comments_page: 0,
+        album_comments_generation: 0,
+        album_sub_generation: 0,
         liked: Default::default(),
         unmuted: if volume >= 1.0 { volume } else { 80.0 },
         library: initial_library,
@@ -2487,17 +2526,136 @@ impl Worker {
                 self.open(list.id, Some(list));
             }
             Job::OpenAlbum(id) => {
+                if id <= 0 {
+                    return;
+                }
                 self.ensure_online();
                 self.cancel_open_for_leave();
                 self.push(Detail::Album, id);
+                self.shared.update(|s| {
+                    s.artist_picker_open = false;
+                    s.detail_nav_tick = s.detail_nav_tick.wrapping_add(1);
+                });
                 self.load_album(id);
             }
             Job::OpenArtist(id) => {
+                if id <= 0 {
+                    return;
+                }
                 self.ensure_online();
                 self.cancel_open_for_leave();
                 self.push(Detail::Artist, id);
+                self.shared.update(|s| {
+                    s.artist_picker_open = false;
+                    s.detail_nav_tick = s.detail_nav_tick.wrapping_add(1);
+                });
                 self.load_artist(id);
             }
+            Job::ToggleAlbumSubscribe => self.toggle_album_subscribe(),
+            Job::AlbumSubFinished { id, generation, want, ok, message } => {
+                let current_req = generation == self.album_sub_generation
+                    && self.shared.read(|s| s.album.as_ref().is_some_and(|a| a.id == id));
+                if ok {
+                    if current_req {
+                        self.shared.update(|s| {
+                            s.album_subscribed = want;
+                            s.album_sub_busy = false;
+                        });
+                    }
+                    self.refresh_albums();
+                    self.shared.tell(if want { "已收藏专辑" } else { "已取消收藏专辑" });
+                } else {
+                    if current_req {
+                        self.shared.update(|s| {
+                            s.album_subscribed = !want;
+                            s.album_sub_busy = false;
+                        });
+                    }
+                    self.shared.fail(message.unwrap_or_else(|| {
+                        if want { "收藏专辑失败" } else { "取消收藏专辑失败" }.to_string()
+                    }));
+                }
+            }
+            Job::OpenAlbumComments => self.open_album_comments(),
+            Job::CloseAlbumComments => self.shared.update(|s| s.album_comments_open = false),
+            Job::MoreAlbumComments => {
+                let album = self.shared.read(|s| {
+                    (s.netease
+                        && s.album_comments_open
+                        && !s.album_comments_loading
+                        && s.album_comments_more)
+                        .then(|| s.album.as_ref().map(|a| a.id))
+                        .flatten()
+                });
+                if let Some(album) = album.filter(|album| *album > 0 && *album == self.album_comments_for) {
+                    self.load_album_comments(album, self.album_comments_page + 1);
+                }
+            }
+            Job::AlbumCommentsLoaded { album, generation, page, result } => {
+                let current = generation == self.album_comments_generation
+                    && self.shared.read(|s| {
+                        s.netease && s.album.as_ref().is_some_and(|a| a.id == album)
+                    });
+                if !current {
+                    return;
+                }
+                match result {
+                    Ok(data) => {
+                        self.album_comments_page = page;
+                        self.shared.update(|s| {
+                            let more: Vec<_> = data["comments"]
+                                .as_array()
+                                .map(|all| all.iter().map(convert::comment).collect())
+                                .unwrap_or_default();
+                            if page == 1 {
+                                s.album_comments = more;
+                            } else {
+                                s.album_comments.extend(more);
+                            }
+                            s.album_has_comments = !s.album_comments.is_empty();
+                            s.album_comments_total = data["totalCount"]
+                                .as_i64()
+                                .unwrap_or(s.album_comments.len() as i64);
+                            s.album_comments_more = data["hasMore"].as_bool().unwrap_or(false);
+                            s.album_comments_loading = false;
+                        });
+                    }
+                    Err(message) => {
+                        if page == 1 {
+                            self.album_comments_for = 0;
+                        }
+                        self.shared.update(|s| s.album_comments_loading = false);
+                        self.shared.fail(format!("评论加载失败：{message}"));
+                    }
+                }
+            }
+            Job::OpenCurrentArtists => {
+                let artists = self.shared.read(|s| {
+                    s.current.as_ref().map(|song| {
+                        resolve_artists(&song.artist_list, song.artist_id, &song.artists)
+                    })
+                });
+                if let Some(artists) = artists {
+                    self.open_artists(artists);
+                }
+            }
+            Job::OpenDetailArtists => {
+                let artists = self.shared.read(|s| {
+                    s.details.as_ref().map(|details| {
+                        resolve_artists(&details.artists, details.artist_id, &details.artist)
+                    })
+                });
+                if let Some(artists) = artists {
+                    self.open_artists(artists);
+                }
+            }
+            Job::PickArtist(id) => {
+                self.shared.update(|s| s.artist_picker_open = false);
+                if id > 0 {
+                    self.handle(Job::OpenArtist(id));
+                }
+            }
+            Job::CloseArtistPicker => self.shared.update(|s| s.artist_picker_open = false),
             Job::OpenUser(id) => {
                 if id <= 0 {
                     return;
@@ -2539,6 +2697,7 @@ impl Worker {
                 self.default_library_bg_failed = None;
                 self.base_is_default_library = false;
                 self.clear_opened_locate_state();
+                self.reset_album_extras();
                 self.details.clear();
                 let overlay_active = self.details.overlay_active;
                 self.shared.update(|s| {
@@ -2799,10 +2958,41 @@ impl Worker {
                     }
                 }
             }
-            Job::DetailsLoaded { song, generation, album, artist } => {
+            Job::DetailsLoaded {
+                song,
+                generation,
+                album,
+                artist,
+                album_id,
+                artist_id,
+                song_artists,
+                song_artists_text,
+            } => {
                 self.shared.update(|s| {
                     if panel_response_current(s, &Panel::Details, song, generation, self.details_generation) {
-                        s.details = Some(convert::details(&album, &artist));
+                        let mut details = convert::details(&album, &artist);
+                        if details.album_id <= 0 {
+                            details.album_id = album_id;
+                        }
+                        let resolved = resolve_artists(
+                            &song_artists,
+                            if details.artist_id > 0 { details.artist_id } else { artist_id },
+                            if !song_artists_text.is_empty() {
+                                &song_artists_text
+                            } else {
+                                &details.artist
+                            },
+                        );
+                        if !song_artists_text.is_empty() {
+                            details.artist = song_artists_text;
+                        }
+                        if let Some(first) = resolved.first() {
+                            details.artist_id = first.id;
+                        } else if details.artist_id <= 0 {
+                            details.artist_id = artist_id;
+                        }
+                        details.artists = resolved;
+                        s.details = Some(details);
                         s.details_loading = false;
                     }
                 });
@@ -4383,6 +4573,8 @@ impl Worker {
                     if !on {
                         s.detail = base_detail;
                         s.detail_default_library = false;
+                        s.artist_picker_open = false;
+                        s.album_comments_open = false;
                         s.opened = None;
                         s.opened_scroll_key.clear();
                         s.opened_loading = false;
@@ -4397,6 +4589,7 @@ impl Worker {
                 let updated_for_keys = self.shared.read(|s| s.clone());
                 let _ = keys::sync_os_global_shortcuts(&updated_for_keys);
                 if !on {
+                    self.reset_album_extras();
                     if self.in_heart_mode() {
                         self.set_mode(PlayMode::RepeatAll);
                     }
@@ -6080,6 +6273,9 @@ impl Worker {
             s.detail = base;
             s.overlay_detail = overlay;
             s.detail_default_library = detail_default_library;
+            if kind != Detail::Album {
+                s.album_comments_open = false;
+            }
         });
     }
 
@@ -6095,6 +6291,7 @@ impl Worker {
             self.base_is_default_library = false;
             self.default_library_bg_failed = None;
             self.clear_opened_locate_state();
+            self.reset_album_extras();
             return self.shared.update(|s| {
                 s.detail = Detail::Page;
                 s.overlay_detail = Detail::Page;
@@ -6154,6 +6351,9 @@ impl Worker {
             s.overlay_detail = overlay;
             s.detail_overlay = overlay_active;
             s.detail_default_library = detail_default_library;
+            if kind != Detail::Album {
+                s.album_comments_open = false;
+            }
         });
         let reload_playlist = kind == Detail::Playlist && self.open_incomplete == Some(id);
         if shown != Some(id) || reload_playlist {
@@ -6244,9 +6444,142 @@ impl Worker {
         });
     }
 
-    fn load_album(&self, id: i64) {
+    fn reset_album_extras(&mut self) {
+        self.album_comments_generation += 1;
+        self.album_sub_generation += 1;
+        self.album_comments_for = 0;
+        self.album_comments_page = 0;
+        self.shared.update(|s| {
+            s.album_subscribed = false;
+            s.album_sub_busy = false;
+            s.album_comments_open = false;
+            s.album_comments.clear();
+            s.album_has_comments = false;
+            s.album_comments_total = 0;
+            s.album_comments_loading = false;
+            s.album_comments_more = false;
+        });
+    }
+
+    fn toggle_album_subscribe(&mut self) {
+        self.ensure_online();
+        let (netease, signed_in, album_id, subscribed, busy) = self.shared.read(|s| {
+            (
+                s.netease,
+                s.login == Login::In,
+                s.album.as_ref().map_or(0, |album| album.id),
+                s.album_subscribed,
+                s.album_sub_busy,
+            )
+        });
+        if !netease || album_id <= 0 || busy {
+            return;
+        }
+        if !signed_in {
+            self.shared.fail("登录后才能收藏专辑");
+            return;
+        }
+        let want = !subscribed;
+        self.album_sub_generation += 1;
+        let generation = self.album_sub_generation;
+        self.shared.update(|s| {
+            s.album_subscribed = want;
+            s.album_sub_busy = true;
+        });
+        let (client, jobs) = (enji_kit::client(), self.jobs.clone());
+        tokio::spawn(async move {
+            let query = enji_kit::query()
+                .param("id", &param(album_id))
+                .param("t", if want { "1" } else { "0" });
+            let fallback = if want { "收藏专辑失败" } else { "取消收藏专辑失败" };
+            let (ok, message) = match client.album_sub(&query).await {
+                Ok(r) if r.body["code"].as_i64() == Some(200) => (true, None),
+                Ok(r) => (false, Some(refusal(&r.body, fallback))),
+                Err(e) => (false, Some(format!("{fallback}：{e}"))),
+            };
+            let _ = jobs.send(Job::AlbumSubFinished {
+                id: album_id,
+                generation,
+                want,
+                ok,
+                message,
+            });
+        });
+    }
+
+    fn open_album_comments(&mut self) {
+        self.ensure_online();
+        let album_id = self.shared.read(|s| {
+            s.netease
+                .then(|| s.album.as_ref().map(|album| album.id))
+                .flatten()
+                .unwrap_or(0)
+        });
+        if album_id <= 0 {
+            return;
+        }
+        self.shared.update(|s| s.album_comments_open = true);
+        if self.album_comments_for != album_id {
+            self.album_comments_for = album_id;
+            self.album_comments_page = 0;
+            self.load_album_comments(album_id, 1);
+        }
+    }
+
+    fn load_album_comments(&mut self, album: i64, page: u32) {
+        let valid = self.shared.read(|s| {
+            s.netease && album > 0 && s.album.as_ref().is_some_and(|one| one.id == album)
+        });
+        if !valid {
+            return;
+        }
+        self.album_comments_generation += 1;
+        let generation = self.album_comments_generation;
+        let (client, jobs) = (enji_kit::client(), self.jobs.clone());
+        self.shared.update(|s| s.album_comments_loading = true);
+        tokio::spawn(async move {
+            let query = enji_kit::query()
+                .param("type", "3")
+                .param("id", &param(album))
+                .param("sortType", "2")
+                .param("pageNo", &param(page))
+                .param("pageSize", "30");
+            let result = client
+                .comment_new(&query)
+                .await
+                .map(|r| r.body["data"].clone())
+                .map_err(|e| e.to_string());
+            let _ = jobs.send(Job::AlbumCommentsLoaded {
+                album,
+                generation,
+                page,
+                result,
+            });
+        });
+    }
+
+    fn open_artists(&mut self, artists: Vec<SongArtist>) {
+        if !self.shared.read(|s| s.netease) {
+            return;
+        }
+        match artists.as_slice() {
+            [] => {}
+            [only] => self.handle(Job::OpenArtist(only.id)),
+            _ => self.shared.update(|s| {
+                s.artist_picker_items = artists;
+                s.artist_picker_open = true;
+            }),
+        }
+    }
+
+    fn load_album(&mut self, id: i64) {
+        self.album_comments_generation += 1;
+        self.album_sub_generation += 1;
+        self.album_comments_for = 0;
+        self.album_comments_page = 0;
         let (client, shared) = (enji_kit::client(), self.shared.clone());
         shared.update(|s| {
+            let fallback_sub = s.collected_albums.iter().any(|album| album.id == id);
             s.album = Some(enji_protocol::enji::Album {
                 id,
                 name: String::new(),
@@ -6260,9 +6593,30 @@ impl Worker {
             s.album_artist.clear();
             s.album_meta.clear();
             s.album_loading = true;
+            s.album_subscribed = fallback_sub;
+            s.album_sub_busy = false;
+            s.album_comments_open = false;
+            s.album_comments.clear();
+            s.album_has_comments = false;
+            s.album_comments_total = 0;
+            s.album_comments_loading = false;
+            s.album_comments_more = false;
         });
         tokio::spawn(async move {
-            let found = client.album(&enji_kit::query().param("id", &param(id))).await;
+            let query = enji_kit::query().param("id", &param(id));
+            let (found, dynamic) = tokio::join!(
+                client.album(&query),
+                client.album_detail_dynamic(&query),
+            );
+            let dyn_body = dynamic
+                .ok()
+                .filter(|r| r.body["code"].as_i64().unwrap_or(200) == 200)
+                .map(|r| r.body);
+            let dyn_sub = dyn_body.as_ref().and_then(|body| body["isSub"].as_bool());
+            let dyn_comments = dyn_body
+                .as_ref()
+                .and_then(|body| body["commentCount"].as_i64())
+                .filter(|&count| count >= 0);
             let still_open = |s: &State| s.album.as_ref().is_some_and(|album| album.id == id);
             match found {
                 Ok(r) => shared.update(|s| {
@@ -6293,6 +6647,13 @@ impl Worker {
                     s.album_description = info["description"].as_str().unwrap_or("").trim().to_string();
                     s.album_songs = convert::songs(&r.body["songs"], &Value::Null);
                     enji_kit::dress_all(&mut s.album_songs);
+                    if !s.album_sub_busy {
+                        s.album_subscribed = dyn_sub
+                            .unwrap_or_else(|| s.collected_albums.iter().any(|album| album.id == id));
+                    }
+                    if let Some(count) = dyn_comments && !s.album_has_comments {
+                        s.album_comments_total = count;
+                    }
                     s.album_loading = false;
                 }),
                 Err(e) => {
@@ -7252,8 +7613,11 @@ impl Worker {
         self.profile_birthday = -1;
         self.profile_province = 110000;
         self.profile_city = 110101;
+        self.album_sub_generation += 1;
         self.shared.update(|s| {
             s.current_liked = false;
+            s.album_subscribed = false;
+            s.album_sub_busy = false;
             s.profile = None;
             s.profile_edit_open = false;
             s.profile_gender = 0;
@@ -8857,7 +9221,10 @@ impl Worker {
         self.details_generation += 1;
         let generation = self.details_generation;
         let (client, jobs) = (enji_kit::client(), self.jobs.clone());
-        let (id, album, artist) = (song.id, param(song.album_id), param(song.artist_id));
+        let (id, album_id, artist_id) = (song.id, song.album_id, song.artist_id);
+        let (album, artist) = (param(album_id), param(artist_id));
+        let song_artists = song.artist_list.clone();
+        let song_artists_text = song.artists.clone();
         self.shared.update(|s| s.details_loading = true);
         tokio::spawn(async move {
             let album_query = enji_kit::query().param("id", &album);
@@ -8865,7 +9232,16 @@ impl Worker {
             let (album, artist) = tokio::join!(client.album(&album_query), client.artists(&artist_query));
             let album = album.map(|r| r.body["album"].clone()).unwrap_or(Value::Null);
             let artist = artist.map(|r| r.body["artist"].clone()).unwrap_or(Value::Null);
-            let _ = jobs.send(Job::DetailsLoaded { song: id, generation, album, artist });
+            let _ = jobs.send(Job::DetailsLoaded {
+                song: id,
+                generation,
+                album,
+                artist,
+                album_id,
+                artist_id,
+                song_artists,
+                song_artists_text,
+            });
         });
     }
 
@@ -9649,6 +10025,30 @@ fn downloaded_copy(song: &mut Song, id: i64, url: &str) {
     }
 }
 
+/// Resolve deduplicated navigable artists (`id > 0`) from a structured list,
+/// falling back to the legacy single `artist_id` + display string when empty.
+fn resolve_artists(list: &[SongArtist], fallback_id: i64, fallback_name: &str) -> Vec<SongArtist> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for artist in list {
+        if artist.id > 0 && seen.insert(artist.id) {
+            let name = if artist.name.trim().is_empty() {
+                fallback_name.trim().to_string()
+            } else {
+                artist.name.trim().to_string()
+            };
+            out.push(SongArtist { id: artist.id, name });
+        }
+    }
+    if out.is_empty() && fallback_id > 0 {
+        out.push(SongArtist {
+            id: fallback_id,
+            name: fallback_name.trim().to_string(),
+        });
+    }
+    out
+}
+
 fn panel_allowed(s: &State, panel: &Panel) -> bool {
     match panel {
         Panel::Lyrics => true,
@@ -9850,6 +10250,7 @@ mod tests {
             rank: place + 1,
             name: name.into(),
             artists: artists.into(),
+            artist_list: Vec::new(),
             album: String::new(),
             cover: MediaSource::new(""),
             artwork: MediaSource::new(""),
@@ -10293,6 +10694,7 @@ mod mini_window_tests {
             rank: index + 1,
             name: name.into(),
             artists: "Artist".into(),
+            artist_list: Vec::new(),
             album: String::new(),
             cover: bern::media::MediaSource::new(""),
             artwork: bern::media::MediaSource::new(""),
@@ -10595,6 +10997,7 @@ mod seek_sync_tests {
             rank: 1,
             name: "Track".into(),
             artists: "Artist".into(),
+            artist_list: Vec::new(),
             album: String::new(),
             cover: MediaSource::new(""),
             artwork: MediaSource::new(""),
@@ -10665,6 +11068,10 @@ mod seek_sync_tests {
             details_for: 0,
             comments_generation: 0,
             details_generation: 0,
+            album_comments_for: 0,
+            album_comments_page: 0,
+            album_comments_generation: 0,
+            album_sub_generation: 0,
             liked: HashSet::new(),
             unmuted: 80.0,
             library: local::Library::default(),
@@ -11075,5 +11482,224 @@ mod seek_sync_tests {
             albums: vec![sample],
         });
         assert!(worker.shared.read(|s| !s.has_collected_albums && s.collected_albums.is_empty()));
+    }
+
+    #[test]
+    fn album_subscribe_guards_login_and_rolls_back_on_failure() {
+        let _live = LiveResetGuard::lock();
+        let (mut worker, _probe, _rx) = make_worker(0, 200.0, Vec::new(), true, 0.0, None);
+        worker.uid = 7;
+        worker.shared.update(|s| {
+            s.netease = true;
+            s.login = Login::Out;
+            s.album = Some(Album {
+                id: 500,
+                name: "Test Album".into(),
+                cover: MediaSource::new(""),
+                detail: String::new(),
+                artist_id: 10,
+            });
+        });
+
+        // Signed-out toggle is rejected with an error toast.
+        worker.handle(Job::ToggleAlbumSubscribe);
+        assert!(worker.shared.read(|s| !s.album_subscribed && !s.album_sub_busy && s.has_error));
+
+        // Signed-in failure rolls back optimistic state for matching generation.
+        worker.shared.update(|s| {
+            s.login = Login::In;
+            s.has_error = false;
+            s.album_subscribed = true;
+            s.album_sub_busy = true;
+        });
+        worker.album_sub_generation = 3;
+        worker.handle(Job::AlbumSubFinished {
+            id: 500,
+            generation: 2,
+            want: true,
+            ok: false,
+            message: Some("stale".into()),
+        });
+        assert!(worker.shared.read(|s| s.album_subscribed && s.album_sub_busy));
+
+        worker.handle(Job::AlbumSubFinished {
+            id: 500,
+            generation: 3,
+            want: true,
+            ok: false,
+            message: Some("network error".into()),
+        });
+        assert!(worker.shared.read(|s| !s.album_subscribed && !s.album_sub_busy && s.has_error));
+    }
+
+    #[test]
+    fn album_comments_paginate_stay_isolated_and_close_on_leave() {
+        let _live = LiveResetGuard::lock();
+        let (mut worker, _probe, _rx) = make_worker(100, 200.0, Vec::new(), true, 0.0, None);
+        worker.shared.update(|s| {
+            s.netease = true;
+            s.comments = vec![enji_protocol::enji::Comment {
+                id: 1,
+                user: "Track User".into(),
+                avatar: MediaSource::new(""),
+                content: "Song comment".into(),
+                likes: "5".into(),
+                time: "2026-01-01".into(),
+            }];
+            s.comments_total = 1;
+            s.album = Some(Album {
+                id: 777,
+                name: "Album".into(),
+                cover: MediaSource::new(""),
+                detail: String::new(),
+                artist_id: 10,
+            });
+            s.album_comments_open = true;
+            s.album_comments_loading = true;
+        });
+        worker.album_comments_for = 777;
+        worker.album_comments_generation = 4;
+
+        // Stale generation is ignored.
+        worker.handle(Job::AlbumCommentsLoaded {
+            album: 777,
+            generation: 3,
+            page: 1,
+            result: Ok(json!({
+                "totalCount": 1,
+                "hasMore": false,
+                "comments": [{ "commentId": 99, "content": "stale", "user": { "nickname": "X" } }]
+            })),
+        });
+        assert!(worker.shared.read(|s| s.album_comments.is_empty() && s.album_comments_loading));
+
+        // Page 1 and page 2 append cleanly without touching song comments.
+        worker.handle(Job::AlbumCommentsLoaded {
+            album: 777,
+            generation: 4,
+            page: 1,
+            result: Ok(json!({
+                "totalCount": 2,
+                "hasMore": true,
+                "comments": [{ "commentId": 10, "content": "First", "user": { "nickname": "A" }, "likedCount": 3, "timeStr": "昨天" }]
+            })),
+        });
+        worker.handle(Job::AlbumCommentsLoaded {
+            album: 777,
+            generation: 4,
+            page: 2,
+            result: Ok(json!({
+                "totalCount": 2,
+                "hasMore": false,
+                "comments": [{ "commentId": 11, "content": "Second", "user": { "nickname": "B" }, "likedCount": 1, "timeStr": "今天" }]
+            })),
+        });
+        assert!(worker.shared.read(|s| {
+            s.album_comments.len() == 2
+                && s.album_has_comments
+                && s.album_comments_total == 2
+                && !s.album_comments_more
+                && !s.album_comments_loading
+                && s.comments.len() == 1
+                && s.comments[0].id == 1
+        }));
+
+        // Navigating away from the album closes the comments modal.
+        worker.push(Detail::Artist, 42);
+        assert!(worker.shared.read(|s| !s.album_comments_open));
+    }
+
+    #[test]
+    fn artist_navigation_opens_single_directly_and_picker_for_multiple() {
+        let _live = LiveResetGuard::lock();
+        let (mut worker, _probe, _rx) = make_worker(100, 200.0, Vec::new(), true, 0.0, None);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+
+        worker.shared.update(|s| s.netease = true);
+
+        // Non-positive ids are ignored without bumping navigation tick.
+        worker.handle(Job::OpenAlbum(0));
+        worker.handle(Job::OpenArtist(-5));
+        assert_eq!(worker.shared.read(|s| (s.detail.clone(), s.detail_nav_tick)), (Detail::Page, 0));
+
+        // Legacy song with empty `artist_list` falls back to `artist_id` and opens directly.
+        worker.shared.update(|s| {
+            if let Some(song) = s.current.as_mut() {
+                song.artists = "Solo".into();
+                song.artist_id = 88;
+                song.artist_list.clear();
+            }
+        });
+        worker.handle(Job::OpenCurrentArtists);
+        assert_eq!(
+            worker.shared.read(|s| (
+                s.detail.clone(),
+                s.artist.as_ref().map(|a| a.id),
+                s.artist_picker_open,
+                s.detail_nav_tick,
+            )),
+            (Detail::Artist, Some(88), false, 1),
+        );
+
+        // Multi-artist song opens the picker modal with deduplicated entries.
+        worker.shared.update(|s| {
+            if let Some(song) = s.current.as_mut() {
+                song.artists = "A / B".into();
+                song.artist_id = 101;
+                song.artist_list = vec![
+                    SongArtist { id: 101, name: "A".into() },
+                    SongArtist { id: 0, name: "Unknown".into() },
+                    SongArtist { id: 101, name: "A dup".into() },
+                    SongArtist { id: 202, name: "B".into() },
+                ];
+            }
+        });
+        worker.handle(Job::OpenCurrentArtists);
+        assert!(worker.shared.read(|s| {
+            s.artist_picker_open
+                && s.artist_picker_items.len() == 2
+                && s.artist_picker_items[0].id == 101
+                && s.artist_picker_items[1].id == 202
+                && s.detail_nav_tick == 1
+        }));
+
+        // Picking an artist closes the picker, opens their page and bumps `detail_nav_tick`.
+        worker.handle(Job::PickArtist(202));
+        assert_eq!(
+            worker.shared.read(|s| (
+                s.artist_picker_open,
+                s.artist.as_ref().map(|a| a.id),
+                s.detail_nav_tick,
+            )),
+            (false, Some(202), 2),
+        );
+
+        // DetailsLoaded preserves full multi-artist display text and navigable ids.
+        worker.shared.update(|s| {
+            s.panel = Panel::Details;
+            s.details_enabled = true;
+            s.current_id = 100;
+        });
+        worker.details_generation = 1;
+        worker.handle(Job::DetailsLoaded {
+            song: 100,
+            generation: 1,
+            album: json!({ "id": 303, "name": "Disk" }),
+            artist: json!({ "id": 101, "name": "A" }),
+            album_id: 303,
+            artist_id: 101,
+            song_artists: vec![
+                SongArtist { id: 101, name: "A".into() },
+                SongArtist { id: 202, name: "B".into() },
+            ],
+            song_artists_text: "A / B".into(),
+        });
+        assert!(worker.shared.read(|s| {
+            let d = s.details.as_ref().unwrap();
+            d.album_id == 303 && d.artist_id == 101 && d.artist == "A / B" && d.artists.len() == 2
+        }));
+        worker.handle(Job::OpenDetailArtists);
+        assert!(worker.shared.read(|s| s.artist_picker_open && s.artist_picker_items.len() == 2));
     }
 }

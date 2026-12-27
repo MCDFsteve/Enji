@@ -1561,7 +1561,7 @@ pub fn album_page(app: enji::Client, album: enji::Album, active: bool) -> impl V
                         Text(content: album.name, style: headline, bold: true, lines: 2)
                         album_singer(app: app, album: album)
                         Text(content: app.album_meta, style: caption, emphasis: secondary)
-                        album_actions(app: app)
+                        album_actions(app: app, album: album)
                     }
                     Column(gap: 2, skeleton: app.album_loading) {
                         ForEach(items: app.album_songs, key: index) |song| {
@@ -1586,7 +1586,7 @@ pub fn album_page(app: enji::Client, album: enji::Album, active: bool) -> impl V
                                     album_singer(app: app, album: album)
                                     Text(content: app.album_meta, style: caption, emphasis: secondary)
                                 }
-                                album_actions(app: app)
+                                album_actions(app: app, album: album)
                             }
                             Spacer
                         }
@@ -1605,7 +1605,7 @@ pub fn album_page(app: enji::Client, album: enji::Album, active: bool) -> impl V
                                     Text(content: app.album_description, style: footnote, emphasis: secondary, lines: 2)
                                 }
                                 Column(padding_y: 6) {
-                                    album_actions(app: app)
+                                    album_actions(app: app, album: album)
                                 }
                             }
                             Spacer
@@ -1634,29 +1634,76 @@ pub fn album_singer(app: enji::Client, album: enji::Album) -> impl View {
 }
 
 #[component]
-pub fn album_actions(app: enji::Client) -> impl View {
+pub fn album_actions(app: enji::Client, album: enji::Album) -> impl View {
     ui! {
         if window.watch {
-            watch_album_actions(app: app)
+            watch_album_actions(app: app, album: album)
+        } else if window.compact {
+            Column(gap: 10, align: center) {
+                Row(gap: 10, align: center) {
+                    Button(id: play_album_compact, label: tr! { "zh-Hans" => "播放全部", "en" => "Play All" }, icon: "play.fill", prominence: prominent, shape: capsule, height: 36, enabled: !app.album_loading) => app.play(Source::Album, 0)
+                    Button(id: shuffle_album_compact, label: tr! { "zh-Hans" => "随机播放", "en" => "Shuffle" }, icon: "shuffle", shape: capsule, height: 36, enabled: !app.album_loading) => app.shuffle(Source::Album)
+                }
+                if app.netease && album.id > 0 {
+                    Row(gap: 10, align: center) {
+                        if app.login == Login::In {
+                            if app.album_subscribed {
+                                Button(id: unsub_album_compact, label: tr! { "zh-Hans" => "已收藏", "en" => "Saved" }, icon: "star.fill", shape: capsule, height: 36, enabled: !app.album_loading && !app.album_sub_busy) => app.toggle_album_subscribe()
+                            } else {
+                                Button(id: sub_album_compact, label: tr! { "zh-Hans" => "收藏", "en" => "Save" }, icon: "star", shape: capsule, height: 36, enabled: !app.album_loading && !app.album_sub_busy) => app.toggle_album_subscribe()
+                            }
+                        }
+                        if app.album_comments_total > 0 {
+                            Button(id: album_comments_compact, label: tr! { "zh-Hans" => "评论 {count}", "en" => "Comments {count}"; count: app.album_comments_total }, icon: "text.bubble", shape: capsule, height: 36, enabled: !app.album_loading) => app.open_album_comments()
+                        } else {
+                            Button(id: album_comments_compact_empty, label: tr! { "zh-Hans" => "评论", "en" => "Comments" }, icon: "text.bubble", shape: capsule, height: 36, enabled: !app.album_loading) => app.open_album_comments()
+                        }
+                    }
+                }
+            }
         } else {
-            Row(gap: 10) {
+            Row(gap: 10, align: center) {
                 if window.tv {
                     Button(id: tv_play_album, label: tr! { "zh-Hans" => "播放全部", "en" => "Play All" }, icon: "play.fill", prominence: prominent, shape: capsule, height: 36, enabled: !app.album_loading, default_focus: true) => app.play(Source::Album, 0)
                 } else {
                     Button(id: play_album, label: tr! { "zh-Hans" => "播放全部", "en" => "Play All" }, icon: "play.fill", prominence: prominent, shape: capsule, height: 36, enabled: !app.album_loading) => app.play(Source::Album, 0)
                 }
                 Button(id: shuffle_album, label: tr! { "zh-Hans" => "随机播放", "en" => "Shuffle" }, icon: "shuffle", shape: capsule, height: 36, enabled: !app.album_loading) => app.shuffle(Source::Album)
+                if app.netease && album.id > 0 {
+                    if app.login == Login::In {
+                        if app.album_subscribed {
+                            Button(id: unsub_album, label: tr! { "zh-Hans" => "已收藏", "en" => "Saved" }, icon: "star.fill", shape: capsule, height: 36, enabled: !app.album_loading && !app.album_sub_busy) => app.toggle_album_subscribe()
+                        } else {
+                            Button(id: sub_album, label: tr! { "zh-Hans" => "收藏", "en" => "Save" }, icon: "star", shape: capsule, height: 36, enabled: !app.album_loading && !app.album_sub_busy) => app.toggle_album_subscribe()
+                        }
+                    }
+                    if app.album_comments_total > 0 {
+                        Button(id: open_album_comments, label: tr! { "zh-Hans" => "评论 {count}", "en" => "Comments {count}"; count: app.album_comments_total }, icon: "text.bubble", shape: capsule, height: 36, enabled: !app.album_loading) => app.open_album_comments()
+                    } else {
+                        Button(id: open_album_comments_empty, label: tr! { "zh-Hans" => "评论", "en" => "Comments" }, icon: "text.bubble", shape: capsule, height: 36, enabled: !app.album_loading) => app.open_album_comments()
+                    }
+                }
             }
         }
     }
 }
 
 #[component]
-pub fn watch_album_actions(app: enji::Client) -> impl View {
+pub fn watch_album_actions(app: enji::Client, album: enji::Album) -> impl View {
     ui! {
         Column(gap: 6) {
             Button(id: play_album, label: tr! { "zh-Hans" => "播放全部", "en" => "Play All" }, icon: "play.fill", prominence: prominent, width: fill, enabled: !app.album_loading) => app.play(Source::Album, 0)
             Button(id: shuffle_album, label: tr! { "zh-Hans" => "随机播放", "en" => "Shuffle" }, icon: "shuffle", width: fill, enabled: !app.album_loading) => app.shuffle(Source::Album)
+            if app.netease && album.id > 0 {
+                if app.login == Login::In {
+                    if app.album_subscribed {
+                        Button(id: watch_unsub_album, label: tr! { "zh-Hans" => "已收藏", "en" => "Saved" }, icon: "star.fill", width: fill, enabled: !app.album_loading && !app.album_sub_busy) => app.toggle_album_subscribe()
+                    } else {
+                        Button(id: watch_sub_album, label: tr! { "zh-Hans" => "收藏", "en" => "Save" }, icon: "star", width: fill, enabled: !app.album_loading && !app.album_sub_busy) => app.toggle_album_subscribe()
+                    }
+                }
+                Button(id: watch_album_comments, label: tr! { "zh-Hans" => "评论", "en" => "Comments" }, icon: "text.bubble", width: fill, enabled: !app.album_loading) => app.open_album_comments()
+            }
         }
     }
 }
@@ -2774,7 +2821,13 @@ pub fn player_bar(app: enji::Client, #[session] draft: MainDraft) -> impl View {
                         if let Some(song) = app.current {
                             Row(gap: 8, align: center) {
                                 Text(content: song.name, style: callout, bold: true, lines: 1, font_family: app.track_font)
-                                Text(content: song.artists, style: callout, emphasis: secondary, lines: 1, font_family: app.track_font)
+                                if app.netease && song.artist_id > 0 && song.artists != "" {
+                                    Button(id: bar_artists, label: song.artists, variant: bare, cursor: pointer) {
+                                        Text(content: song.artists, style: callout, emphasis: secondary, lines: 1, font_family: app.track_font)
+                                    } => app.open_current_artists()
+                                } else {
+                                    Text(content: song.artists, style: callout, emphasis: secondary, lines: 1, font_family: app.track_font)
+                                }
                                 if app.preview {
                                     Text(content: tr! { "zh-Hans" => "试听", "en" => "Preview" }, style: caption2, color: accent)
                                 }
@@ -2981,7 +3034,13 @@ pub fn side_now_playing(
                         Row(gap: 10, padding_x: 28, padding_y: 8, align: center) {
                             Column(gap: 2, align: leading) {
                                 Text(content: song.name, style: headline, lines: 1, font_family: app.track_font)
-                                Text(content: song.artists, style: subheadline, emphasis: secondary, lines: 1, font_family: app.track_font)
+                                if app.netease && song.artist_id > 0 && song.artists != "" {
+                                    Button(id: side_artists, label: song.artists, variant: bare, cursor: pointer) {
+                                        Text(content: song.artists, style: subheadline, emphasis: secondary, lines: 1, font_family: app.track_font)
+                                    } => app.open_current_artists()
+                                } else {
+                                    Text(content: song.artists, style: subheadline, emphasis: secondary, lines: 1, font_family: app.track_font)
+                                }
                             }
                             Spacer
                             like_button(app: app)
@@ -3142,7 +3201,13 @@ pub fn phone_now_playing(
                             } => app.toggle_panel(app.panel)
                             Column(gap: 2, align: leading) {
                                 Text(content: song.name, style: headline, lines: 1, font_family: app.track_font)
-                                Text(content: song.artists, style: subheadline, emphasis: secondary, lines: 1, font_family: app.track_font)
+                                if app.netease && song.artist_id > 0 && song.artists != "" {
+                                    Button(id: phone_panel_artists, label: song.artists, variant: bare, cursor: pointer) {
+                                        Text(content: song.artists, style: subheadline, emphasis: secondary, lines: 1, font_family: app.track_font)
+                                    } => app.open_current_artists()
+                                } else {
+                                    Text(content: song.artists, style: subheadline, emphasis: secondary, lines: 1, font_family: app.track_font)
+                                }
                             }
                             Spacer
                             like_button(app: app)
@@ -3181,7 +3246,13 @@ pub fn phone_now_playing(
                                 Spacer
                                 like_button(app: app)
                             }
-                            Text(content: song.artists, style: headline, emphasis: secondary, lines: 1, font_family: app.track_font)
+                            if app.netease && song.artist_id > 0 && song.artists != "" {
+                                Button(id: phone_cover_artists, label: song.artists, variant: bare, cursor: pointer) {
+                                    Text(content: song.artists, style: headline, emphasis: secondary, lines: 1, font_family: app.track_font)
+                                } => app.open_current_artists()
+                            } else {
+                                Text(content: song.artists, style: headline, emphasis: secondary, lines: 1, font_family: app.track_font)
+                            }
                             song_note(app: app)
                             // Two rows only: the current line and its translation,
                             // or the next line when no translation is shown.
@@ -3267,7 +3338,13 @@ pub fn now_playing(
                                 Spacer
                                 like_button(app: app)
                             }
-                            Text(content: song.artists, style: headline, emphasis: secondary, lines: 1, font_family: app.track_font)
+                            if app.netease && song.artist_id > 0 && song.artists != "" {
+                                Button(id: now_artists, label: song.artists, variant: bare, cursor: pointer) {
+                                    Text(content: song.artists, style: headline, emphasis: secondary, lines: 1, font_family: app.track_font)
+                                } => app.open_current_artists()
+                            } else {
+                                Text(content: song.artists, style: headline, emphasis: secondary, lines: 1, font_family: app.track_font)
+                            }
                             song_note(app: app)
                         }
                         now_progress(app: app)
@@ -5011,6 +5088,25 @@ pub fn watch_update_dialog(app: enji::Client) -> impl View {
     }
 }
 
+/// One comment item shared by the playing song's panel and the album comments modal.
+#[component]
+pub fn comment_row(comment: enji::Comment) -> impl View {
+    ui! {
+        Row(gap: 12, align: top) {
+            Image(source: comment.avatar, width: 36, height: 36, fit: cover, corner: 18)
+            Column(gap: 4, align: leading) {
+                Row(gap: 8, align: center) {
+                    Text(content: comment.user, style: subheadline, emphasis: secondary, lines: 1)
+                    Spacer
+                    Label(title: comment.likes, icon: "heart", style: caption)
+                }
+                Text(content: comment.content)
+                Text(content: comment.time, style: caption, emphasis: tertiary)
+            }
+        }
+    }
+}
+
 /// The playing song's comments, the most liked first.
 #[component]
 pub fn comments_panel(app: enji::Client) -> impl View {
@@ -5020,18 +5116,7 @@ pub fn comments_panel(app: enji::Client) -> impl View {
                 Text(content: tr! { "zh-Hans" => "评论 {count}", "en" => "Comments {count}"; count: app.comments_total }, style: title2, bold: true)
                 Column(gap: 20, skeleton: app.comments_loading && app.comments_total == 0, skeleton_count: 5) {
                     ForEach(items: app.comments, key: id) |comment| {
-                        Row(gap: 12, align: top) {
-                            Image(source: comment.avatar, width: 36, height: 36, fit: cover, corner: 18)
-                            Column(gap: 4, align: leading) {
-                                Row(gap: 8, align: center) {
-                                    Text(content: comment.user, style: subheadline, emphasis: secondary, lines: 1)
-                                    Spacer
-                                    Label(title: comment.likes, icon: "heart", style: caption)
-                                }
-                                Text(content: comment.content)
-                                Text(content: comment.time, style: caption, emphasis: tertiary)
-                            }
-                        }
+                        comment_row(comment: comment)
                     }
                 }
                 if app.comments_loading && app.comments_total > 0 {
@@ -5044,6 +5129,144 @@ pub fn comments_panel(app: enji::Client) -> impl View {
     }
 }
 
+/// The open album's comments in a modal sheet.
+#[component]
+pub fn album_comments_dialog(app: enji::Client) -> impl View {
+    ui! {
+        if window.watch {
+            watch_album_comments_dialog(app: app)
+        } else {
+            Modal(width: if window.tv { 860 } else if window.compact { 360 } else { 520 }) {
+                Column(gap: 14, padding: 22) {
+                    Row(gap: 10, align: center) {
+                        if app.album_comments_total > 0 {
+                            Text(content: tr! { "zh-Hans" => "评论 {count}", "en" => "Comments {count}"; count: app.album_comments_total }, style: title3, bold: true)
+                        } else {
+                            Text(content: tr! { "zh-Hans" => "评论", "en" => "Comments" }, style: title3, bold: true)
+                        }
+                        Spacer
+                        IconButton(id: close_album_comments, icon: "xmark", prominence: plain, label: tr! { "zh-Hans" => "关闭", "en" => "Close" }) => app.close_album_comments()
+                    }
+                    Column(height: if window.short { 240 } else if window.compact { 420 } else { 480 }) {
+                        if !app.album_comments_loading && !app.album_has_comments {
+                            Column(padding_y: 80, align: center) {
+                                Text(content: tr! { "zh-Hans" => "暂无评论", "en" => "No Comments Yet" }, emphasis: secondary)
+                            }
+                        } else {
+                            ScrollView {
+                                Column(gap: 18, padding_y: 4) {
+                                    Column(gap: 18, skeleton: app.album_comments_loading && !app.album_has_comments, skeleton_count: 5) {
+                                        ForEach(items: app.album_comments, key: id) |comment| {
+                                            comment_row(comment: comment)
+                                        }
+                                    }
+                                    if app.album_comments_loading && app.album_has_comments {
+                                        Progress(label: tr! { "zh-Hans" => "正在加载评论", "en" => "Loading comments" })
+                                    } else if app.album_comments_more {
+                                        Button(id: more_album_comments, label: tr! { "zh-Hans" => "更多评论", "en" => "More Comments" }) => app.more_album_comments()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Shortcut(key: "escape") => app.close_album_comments()
+            }
+        }
+    }
+}
+
+#[component]
+pub fn watch_album_comments_dialog(app: enji::Client) -> impl View {
+    ui! {
+        Modal(width: 220) {
+            ScrollView {
+                Column(gap: 10, variant: watch_modal) {
+                    Text(content: tr! { "zh-Hans" => "评论", "en" => "Comments" }, style: headline, bold: true)
+                    if !app.album_comments_loading && !app.album_has_comments {
+                        Text(content: tr! { "zh-Hans" => "暂无评论", "en" => "No Comments Yet" }, style: caption, emphasis: secondary)
+                    } else {
+                        Column(gap: 12, skeleton: app.album_comments_loading && !app.album_has_comments, skeleton_count: 3) {
+                            ForEach(items: app.album_comments, key: id) |comment| {
+                                Column(gap: 2, align: leading) {
+                                    Text(content: comment.user, style: caption, emphasis: secondary, lines: 1)
+                                    Text(content: comment.content, style: caption)
+                                }
+                            }
+                        }
+                        if app.album_comments_loading && app.album_has_comments {
+                            Progress(label: tr! { "zh-Hans" => "正在加载评论", "en" => "Loading comments" })
+                        } else if app.album_comments_more {
+                            Button(id: watch_more_album_comments, label: tr! { "zh-Hans" => "更多评论", "en" => "More Comments" }, width: fill) => app.more_album_comments()
+                        }
+                    }
+                    Button(id: watch_close_album_comments, label: tr! { "zh-Hans" => "关闭", "en" => "Close" }, width: fill) => app.close_album_comments()
+                }
+            }
+            Shortcut(key: "escape") => app.close_album_comments()
+        }
+    }
+}
+
+/// Choose one artist from a multi-artist song to open their page.
+#[component]
+pub fn artist_picker_dialog(app: enji::Client) -> impl View {
+    ui! {
+        if window.watch {
+            watch_artist_picker_dialog(app: app)
+        } else {
+            Modal(width: if window.tv { 520 } else { 360 }) {
+                Column(gap: 14, padding: 22) {
+                    Text(content: tr! { "zh-Hans" => "选择歌手", "en" => "Choose Artist" }, style: title3, bold: true)
+                    ScrollView {
+                        Column(gap: 2) {
+                            ForEach(items: app.artist_picker_items, key: id) |artist| {
+                                Button(id: pick_artist, label: artist.name, variant: row, width: fill) {
+                                    Row(gap: 10, padding_x: 10, padding_y: 10, align: center) {
+                                        Text(content: artist.name, lines: 1)
+                                        Spacer
+                                        Stack(variant: quiet) {
+                                            Label(title: artist.name, icon: "chevron.right", display: icon, font_size: 12)
+                                        }
+                                    }
+                                } => app.pick_artist(artist.id)
+                            }
+                        }
+                    }
+                    Row {
+                        Spacer
+                        Button(id: close_artist_picker, label: tr! { "zh-Hans" => "取消", "en" => "Cancel" }, role: cancel) => app.close_artist_picker()
+                    }
+                }
+                Shortcut(key: "escape") => app.close_artist_picker()
+            }
+        }
+    }
+}
+
+#[component]
+pub fn watch_artist_picker_dialog(app: enji::Client) -> impl View {
+    ui! {
+        Modal(width: 220) {
+            ScrollView {
+                Column(gap: 8, variant: watch_modal) {
+                    Text(content: tr! { "zh-Hans" => "选择歌手", "en" => "Choose Artist" }, style: headline, bold: true)
+                    ForEach(items: app.artist_picker_items, key: id) |artist| {
+                        Button(id: watch_pick_artist, label: artist.name, variant: row, width: fill) {
+                            Row(gap: 8, padding_x: 8, padding_y: 6, align: center) {
+                                Text(content: artist.name, lines: 1)
+                                Spacer
+                            }
+                        } => app.pick_artist(artist.id)
+                    }
+                    Button(id: watch_close_artist_picker, label: tr! { "zh-Hans" => "取消", "en" => "Cancel" }, width: fill) => app.close_artist_picker()
+                }
+            }
+            Shortcut(key: "escape") => app.close_artist_picker()
+        }
+    }
+}
+
 /// The playing song's album and singer.
 #[component]
 pub fn details_panel(app: enji::Client) -> impl View {
@@ -5051,20 +5274,42 @@ pub fn details_panel(app: enji::Client) -> impl View {
         ScrollView(indicators: hidden) {
             Column(gap: 22, padding_x: 14, padding_y: 88, skeleton: app.details_loading) {
                 if let Some(details) = app.details {
-                    Row(gap: 16, align: center) {
-                        Image(source: details.album_cover, width: 96, height: 96, fit: cover, corner: 10)
-                        Column(gap: 4, align: leading) {
-                            Text(content: details.album, style: title3, bold: true, lines: 2)
-                            Text(content: details.released, style: caption, emphasis: secondary)
-                            Text(content: details.company, style: caption, emphasis: secondary)
+                    if app.netease && details.album_id > 0 {
+                        Button(id: details_album, label: details.album, variant: bare, cursor: pointer) {
+                            Row(gap: 16, align: center) {
+                                Image(source: details.album_cover, width: 96, height: 96, fit: cover, corner: 10)
+                                Column(gap: 4, align: leading) {
+                                    Text(content: details.album, style: title3, bold: true, lines: 2)
+                                    Text(content: details.released, style: caption, emphasis: secondary)
+                                    Text(content: details.company, style: caption, emphasis: secondary)
+                                }
+                            }
+                        } => app.open_album(details.album_id)
+                    } else {
+                        Row(gap: 16, align: center) {
+                            Image(source: details.album_cover, width: 96, height: 96, fit: cover, corner: 10)
+                            Column(gap: 4, align: leading) {
+                                Text(content: details.album, style: title3, bold: true, lines: 2)
+                                Text(content: details.released, style: caption, emphasis: secondary)
+                                Text(content: details.company, style: caption, emphasis: secondary)
+                            }
                         }
                     }
                     if details.album_description != "" {
                         Text(content: details.album_description, style: callout, emphasis: secondary)
                     }
-                    Row(gap: 16, align: center) {
-                        Image(source: details.artist_picture, width: 64, height: 64, fit: cover, corner: 32)
-                        Text(content: details.artist, style: title3, bold: true)
+                    if app.netease && details.artist_id > 0 {
+                        Button(id: details_artist, label: details.artist, variant: bare, cursor: pointer) {
+                            Row(gap: 16, align: center) {
+                                Image(source: details.artist_picture, width: 64, height: 64, fit: cover, corner: 32)
+                                Text(content: details.artist, style: title3, bold: true)
+                            }
+                        } => app.open_detail_artists()
+                    } else {
+                        Row(gap: 16, align: center) {
+                            Image(source: details.artist_picture, width: 64, height: 64, fit: cover, corner: 32)
+                            Text(content: details.artist, style: title3, bold: true)
+                        }
                     }
                     if details.artist_description != "" {
                         Text(content: details.artist_description, style: callout, emphasis: secondary)

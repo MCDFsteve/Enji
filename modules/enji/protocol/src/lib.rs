@@ -5,6 +5,14 @@
 pub mod enji {
     use bern::prelude::*;
 
+    /// One singer of a song, with their NetEase id when known.
+    #[value]
+    pub struct SongArtist {
+        pub id: i64,
+        #[content]
+        pub name: String,
+    }
+
     /// A song in a list, and its place there, to play the list from it.
     #[value]
     pub struct Song {
@@ -16,6 +24,7 @@ pub mod enji {
         pub name: String,
         #[content]
         pub artists: String,
+        pub artist_list: Vec<SongArtist>,
         #[content]
         pub album: String,
         pub cover: MediaSource,
@@ -148,6 +157,7 @@ pub mod enji {
     /// About the playing song: its album and its singer.
     #[value]
     pub struct Details {
+        pub album_id: i64,
         #[content]
         pub album: String,
         pub album_cover: MediaSource,
@@ -157,8 +167,10 @@ pub mod enji {
         pub company: String,
         #[content]
         pub album_description: String,
+        pub artist_id: i64,
         #[content]
         pub artist: String,
+        pub artists: Vec<SongArtist>,
         pub artist_picture: MediaSource,
         #[content]
         pub artist_description: String,
@@ -866,6 +878,12 @@ pub mod enji {
         pub overlay_detail: Detail,
         /// A full-screen overlay currently owns detail navigation over the pages.
         pub detail_overlay: bool,
+        /// Incremented when navigating to an album or artist so the playing sheet collapses.
+        pub detail_nav_tick: i64,
+        /// Picker modal shown when tapping a multi-artist song to choose which artist to open.
+        pub artist_picker_open: bool,
+        #[keyed(id)]
+        pub artist_picker_items: Vec<SongArtist>,
         /// An open album: its songs, what it says about itself, who sang it.
         pub album: Option<Album>,
         /// Scroll restore key (`"album:{id}"`), empty when no album is open.
@@ -880,6 +898,19 @@ pub mod enji {
         #[content]
         pub album_meta: String,
         pub album_loading: bool,
+        /// The account has saved the open album.
+        pub album_subscribed: bool,
+        /// A save / unsave request for the open album is in flight.
+        pub album_sub_busy: bool,
+        /// The open album's comments modal is shown.
+        pub album_comments_open: bool,
+        #[keyed(id)]
+        pub album_comments: Vec<Comment>,
+        pub album_has_comments: bool,
+        pub album_comments_total: i64,
+        pub album_comments_loading: bool,
+        /// More album comments can be loaded.
+        pub album_comments_more: bool,
         /// An open singer: about them, their top songs and their albums.
         pub artist: Option<Artist>,
         /// Scroll restore key (`"artist:{id}"`), empty when no artist is open.
@@ -1445,6 +1476,20 @@ pub mod enji {
         fn locate_current_in_playlist(&mut self) -> Result<(), CommandError>;
         fn open_album(&mut self, id: i64) -> Result<(), CommandError>;
         fn open_artist(&mut self, id: i64) -> Result<(), CommandError>;
+        /// Save or unsave the currently open album.
+        fn toggle_album_subscribe(&mut self) -> Result<(), CommandError>;
+        /// Open the comments modal for the currently open album.
+        fn open_album_comments(&mut self) -> Result<(), CommandError>;
+        fn close_album_comments(&mut self) -> Result<(), CommandError>;
+        /// Load the next page of comments for the currently open album.
+        fn more_album_comments(&mut self) -> Result<(), CommandError>;
+        /// Open the currently playing song's artist, or choose among multiple artists.
+        fn open_current_artists(&mut self) -> Result<(), CommandError>;
+        /// Open the details panel's artist, or choose among multiple artists.
+        fn open_detail_artists(&mut self) -> Result<(), CommandError>;
+        /// Choose an artist from the multi-artist picker and open their page.
+        fn pick_artist(&mut self, id: i64) -> Result<(), CommandError>;
+        fn close_artist_picker(&mut self) -> Result<(), CommandError>;
         fn open_user(&mut self, id: i64) -> Result<(), CommandError>;
         /// Close what was opened last, showing what was under it.
         fn back(&mut self) -> Result<(), CommandError>;

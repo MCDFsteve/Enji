@@ -610,6 +610,7 @@ mod tests {
             rank: 1,
             name: name.into(),
             artists: artists.into(),
+            artist_list: Vec::new(),
             album: album.into(),
             cover: MediaSource::new(""),
             artwork: MediaSource::new(""),

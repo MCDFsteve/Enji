@@ -478,6 +478,12 @@ pub fn main_window(
                     plugin_actions_dialog(app: app, song: song, player: app.plugin_action_player, token: app.plugin_action_token)
                 }
             }
+            if app.album_comments_open {
+                album_comments_dialog(app: app)
+            }
+            if app.artist_picker_open {
+                artist_picker_dialog(app: app)
+            }
             // On a phone, over the small player and the tabs.
             if app.has_notice {
                 Column(padding_x: if window.watch { 16 } else { 24 }, padding_y: if window.watch { 16 } else if window.compact || window.short && !window.tv { 124 } else { 24 }) {
@@ -497,6 +503,10 @@ pub fn main_window(
             // The native queue popover gives way to the chooser for its song.
             Watch(value: app.plugin_action_token) => draft.bar_queue_open.set(false)
             Watch(value: app.plugin_action_token) => draft.now_queue_open.set(false)
+            // Navigating to an album or artist collapses the full-screen player sheet.
+            Watch(value: app.detail_nav_tick) => draft.now.set(false)
+            Watch(value: app.detail_nav_tick) => draft.now_queue_open.set(false)
+            Watch(value: app.detail_nav_tick) => draft.bar_queue_open.set(false)
             // Roaming that started with the app plays on the playing page. A
             // watch also runs once as it appears, before that has happened.
             Watch(value: app.fm_opened) => draft.now.set(app.fm_opened > 0)

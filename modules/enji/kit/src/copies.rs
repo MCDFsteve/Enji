@@ -144,6 +144,7 @@ mod tests {
             rank: 1,
             name: name.into(),
             artists: "Artist".into(),
+            artist_list: Vec::new(),
             album: "Album".into(),
             cover: MediaSource::new(""),
             artwork: MediaSource::new(""),

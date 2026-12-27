@@ -849,6 +849,30 @@ impl enji::Commands for EnjiEngine {
     fn open_artist(&mut self, id: i64) -> Result<(), CommandError> {
         self.submit(Job::OpenArtist(id))
     }
+    fn toggle_album_subscribe(&mut self) -> Result<(), CommandError> {
+        self.submit(Job::ToggleAlbumSubscribe)
+    }
+    fn open_album_comments(&mut self) -> Result<(), CommandError> {
+        self.submit(Job::OpenAlbumComments)
+    }
+    fn close_album_comments(&mut self) -> Result<(), CommandError> {
+        self.submit(Job::CloseAlbumComments)
+    }
+    fn more_album_comments(&mut self) -> Result<(), CommandError> {
+        self.submit(Job::MoreAlbumComments)
+    }
+    fn open_current_artists(&mut self) -> Result<(), CommandError> {
+        self.submit(Job::OpenCurrentArtists)
+    }
+    fn open_detail_artists(&mut self) -> Result<(), CommandError> {
+        self.submit(Job::OpenDetailArtists)
+    }
+    fn pick_artist(&mut self, id: i64) -> Result<(), CommandError> {
+        self.submit(Job::PickArtist(id))
+    }
+    fn close_artist_picker(&mut self) -> Result<(), CommandError> {
+        self.submit(Job::CloseArtistPicker)
+    }
     fn open_user(&mut self, id: i64) -> Result<(), CommandError> {
         self.submit(Job::OpenUser(id))
     }

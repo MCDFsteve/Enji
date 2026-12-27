@@ -87,8 +87,8 @@ fn split_apple_container(path: &Path) -> Option<(PathBuf, PathBuf)> {
             && matches!(components[i + 2], Component::Normal(s) if s == "Application")
             && matches!(components[i + 3], Component::Normal(s) if s.to_str().is_some_and(is_container_uuid));
         if is_match {
-            let root: PathBuf = components[..=i + 3].iter().map(Component::as_os_str).collect();
-            let rel: PathBuf = components[i + 4..].iter().map(Component::as_os_str).collect();
+            let root: PathBuf = components[..=i + 3].iter().copied().map(Component::as_os_str).collect();
+            let rel: PathBuf = components[i + 4..].iter().copied().map(Component::as_os_str).collect();
             return Some((root, rel));
         }
     }

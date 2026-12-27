@@ -1,7 +1,7 @@
 //! NetEase's JSON into the protocol's values.
 
 use bern::media::MediaSource;
-use enji_protocol::enji::{Album, Artist, Comment, Details, Playlist, Song, User};
+use enji_protocol::enji::{Album, Artist, Comment, Details, Playlist, Song, SongArtist, User};
 use serde_json::{json, Value};
 
 /// A NetEase picture at `size` points square, over HTTPS.
@@ -32,11 +32,39 @@ fn names(list: &Value) -> String {
         .unwrap_or_default()
 }
 
+fn artist_entries(list: &Value) -> Vec<SongArtist> {
+    let mut seen = std::collections::HashSet::new();
+    list.as_array()
+        .map(|all| {
+            all.iter()
+                .filter_map(|one| {
+                    let id = one["id"].as_i64().unwrap_or(0);
+                    let name = one["name"].as_str().unwrap_or("").trim().to_string();
+                    if name.is_empty() {
+                        return None;
+                    }
+                    if id > 0 && !seen.insert(id) {
+                        return None;
+                    }
+                    Some(SongArtist { id, name })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// A song from a playlist, a search or the daily recommendation; `privilege`
 /// tells whether it can be played.
 pub fn song(value: &Value, index: usize, privilege: Option<&Value>) -> Song {
     let album = if value["al"].is_object() { &value["al"] } else { &value["album"] };
     let artists = if value["ar"].is_array() { &value["ar"] } else { &value["artists"] };
+    let artist_list = artist_entries(artists);
+    let artist_id = artist_list
+        .iter()
+        .find(|one| one.id > 0)
+        .map(|one| one.id)
+        .or_else(|| artists[0]["id"].as_i64())
+        .unwrap_or(0);
     let millis = value["dt"].as_f64().or(value["duration"].as_f64()).unwrap_or(0.0);
     let privilege = privilege.unwrap_or(&value["privilege"]);
     Song {
@@ -45,6 +73,7 @@ pub fn song(value: &Value, index: usize, privilege: Option<&Value>) -> Song {
         rank: index as i64 + 1,
         name: value["name"].as_str().unwrap_or("").to_string(),
         artists: names(artists),
+        artist_list,
         album: album["name"].as_str().unwrap_or("").to_string(),
         cover: cover(album["picUrl"].as_str().unwrap_or(""), 200),
         // Twice the 400 points it is shown at, for a sharp picture on Retina.
@@ -53,7 +82,7 @@ pub fn song(value: &Value, index: usize, privilege: Option<&Value>) -> Song {
         duration: clock(millis / 1000.0),
         unavailable: privilege["st"].as_i64().is_some_and(|st| st < 0),
         album_id: album["id"].as_i64().unwrap_or(0),
-        artist_id: artists[0]["id"].as_i64().unwrap_or(0),
+        artist_id,
         file: String::new(),
         downloaded: false,
         plays: 0,
@@ -64,10 +93,16 @@ pub fn song(value: &Value, index: usize, privilege: Option<&Value>) -> Song {
 
 /// A song as the play history keeps it.
 pub fn song_json(song: &Song) -> Value {
+    let artist_list: Vec<Value> = song
+        .artist_list
+        .iter()
+        .map(|one| json!({ "id": one.id, "name": one.name }))
+        .collect();
     json!({
         "id": song.id,
         "name": song.name,
         "artists": song.artists,
+        "artist_list": artist_list,
         "album": song.album,
         "cover": song.cover.url,
         "artwork": song.artwork.url,
@@ -82,12 +117,19 @@ pub fn song_json(song: &Song) -> Value {
 pub fn song_from_json(value: &Value, index: usize) -> Song {
     let text = |key: &str| value[key].as_str().unwrap_or("").to_string();
     let seconds = value["seconds"].as_f64().unwrap_or(0.0);
+    let artist_list = artist_entries(&value["artist_list"]);
+    let artist_id = value["artist_id"]
+        .as_i64()
+        .filter(|&id| id > 0)
+        .or_else(|| artist_list.iter().find(|one| one.id > 0).map(|one| one.id))
+        .unwrap_or(0);
     Song {
         id: value["id"].as_i64().unwrap_or(0),
         index: index as i64,
         rank: index as i64 + 1,
         name: text("name"),
         artists: text("artists"),
+        artist_list,
         album: text("album"),
         cover: MediaSource::new(text("cover")),
         artwork: MediaSource::new(text("artwork")),
@@ -95,7 +137,7 @@ pub fn song_from_json(value: &Value, index: usize) -> Song {
         duration: clock(seconds),
         unavailable: false,
         album_id: value["album_id"].as_i64().unwrap_or(0),
-        artist_id: value["artist_id"].as_i64().unwrap_or(0),
+        artist_id,
         file: match value["file"].as_str() {
             Some(file) => file.to_string(),
             // Kept by its path before files were kept by URL.
@@ -149,13 +191,26 @@ pub fn comment(value: &Value) -> Comment {
 
 /// The album of `album` and the singer of `artist`, as their pages send them.
 pub fn details(album: &Value, artist: &Value) -> Details {
+    let artist_id = artist["id"].as_i64().unwrap_or(0);
+    let artist_name = artist["name"].as_str().unwrap_or("").to_string();
+    let artists = if artist_id > 0 && !artist_name.is_empty() {
+        vec![SongArtist {
+            id: artist_id,
+            name: artist_name.clone(),
+        }]
+    } else {
+        Vec::new()
+    };
     Details {
+        album_id: album["id"].as_i64().unwrap_or(0),
         album: album["name"].as_str().unwrap_or("").to_string(),
         album_cover: cover(album["picUrl"].as_str().unwrap_or(""), 300),
         released: album["publishTime"].as_i64().filter(|&t| t > 0).map(date).unwrap_or_default(),
         company: album["company"].as_str().unwrap_or("").to_string(),
         album_description: album["description"].as_str().unwrap_or("").trim().to_string(),
-        artist: artist["name"].as_str().unwrap_or("").to_string(),
+        artist_id,
+        artist: artist_name,
+        artists,
         artist_picture: cover(artist["picUrl"].as_str().or(artist["img1v1Url"].as_str()).unwrap_or(""), 300),
         artist_description: artist["briefDesc"].as_str().unwrap_or("").trim().to_string(),
     }
@@ -322,14 +377,43 @@ mod tests {
 
     #[test]
     fn songs_read_their_artists_album_length_and_rights() {
-        let list = json!([{ "id": 7, "name": "夏", "ar": [{ "name": "A" }, { "name": "B" }],
-            "al": { "name": "潮騒", "picUrl": "http://p1.music.126.net/x.jpg" }, "dt": 245000 }]);
+        let list = json!([{ "id": 7, "name": "夏", "ar": [{ "id": 101, "name": "A" }, { "id": 202, "name": "B" }],
+            "al": { "id": 303, "name": "潮騒", "picUrl": "http://p1.music.126.net/x.jpg" }, "dt": 245000 }]);
         let privileges = json!([{ "id": 7, "st": -200 }]);
         let songs = songs(&list, &privileges);
         assert_eq!(songs[0].artists, "A / B");
+        assert_eq!(songs[0].artist_id, 101);
+        assert_eq!(songs[0].album_id, 303);
+        assert_eq!(songs[0].artist_list.len(), 2);
+        assert_eq!(songs[0].artist_list[0].id, 101);
+        assert_eq!(songs[0].artist_list[0].name, "A");
+        assert_eq!(songs[0].artist_list[1].id, 202);
+        assert_eq!(songs[0].artist_list[1].name, "B");
         assert_eq!(songs[0].duration, "4:05");
         assert!(songs[0].unavailable);
         assert_eq!(songs[0].cover.url, "https://p1.music.126.net/x.jpg?param=200y200");
+
+        let roundtrip = song_from_json(&song_json(&songs[0]), 0);
+        assert_eq!(roundtrip.artist_list, songs[0].artist_list);
+        assert_eq!(roundtrip.artist_id, 101);
+
+        // Legacy JSON without `artist_list` still deserializes cleanly.
+        let legacy = json!({
+            "id": 9,
+            "name": "Legacy",
+            "artists": "Solo",
+            "album": "Old",
+            "cover": "",
+            "artwork": "",
+            "seconds": 120.0,
+            "album_id": 12,
+            "artist_id": 34,
+            "file": ""
+        });
+        let restored = song_from_json(&legacy, 0);
+        assert!(restored.artist_list.is_empty());
+        assert_eq!(restored.artist_id, 34);
+        assert_eq!(restored.album_id, 12);
     }
 
     #[test]
