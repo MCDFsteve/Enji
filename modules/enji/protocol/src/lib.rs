@@ -218,7 +218,9 @@ pub mod enji {
         Added,
     }
 
-    /// The quality songs are fetched in; above 320k only for members.
+    /// The quality songs are fetched in; above 320k only for members. Not
+    /// every tier exists for every song, and the service may serve a lower
+    /// one than asked for: the playing song's format says what was served.
     #[value]
     pub enum Quality {
         #[label(tr! { "zh-Hans" => "标准", "en" => "Standard" })]
@@ -231,6 +233,12 @@ pub mod enji {
         Lossless,
         #[label(tr! { "zh-Hans" => "Hi-Res", "en" => "Hi-Res" })]
         Hires,
+        #[label(tr! { "zh-Hans" => "高清臻音", "en" => "HD Audio" })]
+        Jyeffect,
+        #[label(tr! { "zh-Hans" => "超清母带", "en" => "Ultra Master" })]
+        Jymaster,
+        #[label(tr! { "zh-Hans" => "沉浸环绕声", "en" => "Immersive" })]
+        Sky,
     }
 
     /// What closing the window does, where the system has a place to stay.

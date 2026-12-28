@@ -1487,7 +1487,7 @@ pub fn format(url: &str, name: &str) -> String {
 }
 
 /// A sample rate in kilohertz as players write it: `44.1 kHz`, `48 kHz`.
-fn kilohertz(rate: u32) -> String {
+pub(crate) fn kilohertz(rate: u32) -> String {
     let khz = rate as f64 / 1000.0;
     if khz.fract() == 0.0 { format!("{khz:.0} kHz") } else { format!("{:.1} kHz", khz) }
 }
