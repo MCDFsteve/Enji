@@ -4,7 +4,7 @@
 
 #[path = "loudness.rs"]
 pub(crate) mod loudness;
-mod av3a;
+pub(crate) mod av3a;
 
 use crate::beats::{Beat, Beats};
 #[cfg(target_os = "android")]
@@ -1120,6 +1120,10 @@ impl Stream {
         self.inner.0.lock().unwrap_or_else(|e| e.into_inner()).cancelled
     }
 
+    pub(super) fn is_complete(&self) -> bool {
+        self.inner.0.lock().unwrap_or_else(|e| e.into_inner()).receipt == Receipt::Complete
+    }
+
     fn reader(&self) -> Reader {
         Reader { window: None, stream: self.clone(), at: 0 }
     }
@@ -1330,6 +1334,50 @@ impl TrackDecoder {
     }
 }
 
+/// Shared loudness and beat meter fed by both symphonia and AV3A sources.
+#[derive(Default)]
+pub(super) struct AudioMeter {
+    /// The low-pass filter of the low end, as it was after the last sample.
+    low: f32,
+    /// What follows the beat, while something listens for it.
+    beats: Option<Beats>,
+}
+
+impl AudioMeter {
+    pub(super) fn reset(&mut self) {
+        self.low = 0.0;
+        self.beats = None;
+    }
+
+    pub(super) fn feed(&mut self, samples: &[f32], channels: u16, rate: u32) {
+        let channels = channels.max(1) as usize;
+        let frames = samples.len() / channels;
+        if frames == 0 {
+            return;
+        }
+        let alpha = 1.0 - (-2.0 * std::f32::consts::PI * 150.0 / rate.max(1) as f32).exp();
+        if !FOLLOW_BEAT.load(Ordering::Relaxed) {
+            self.beats = None;
+        } else if self.beats.is_none() {
+            self.beats = Some(Beats::new(rate, BEAT_LEAD));
+        }
+        let (mut all, mut low) = (0.0f32, 0.0f32);
+        for frame in samples.chunks_exact(channels) {
+            let mono = frame.iter().sum::<f32>() / channels as f32;
+            self.low += alpha * (mono - self.low);
+            all += mono * mono;
+            low += self.low * self.low;
+            if let Some(beat) = self.beats.as_mut().and_then(|beats| beats.hear(mono)) {
+                BEAT_STRENGTH.store(beat.strength.to_bits(), Ordering::Relaxed);
+                BEAT_BPM.store(beat.bpm.to_bits(), Ordering::Relaxed);
+                BEATS.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        LEVEL.store((all / frames as f32).sqrt().to_bits(), Ordering::Relaxed);
+        BASS.store((low / frames as f32).sqrt().to_bits(), Ordering::Relaxed);
+    }
+}
+
 /// A song's samples as symphonia decodes them, for the output. A packet
 /// that does not decode is skipped; past a few in a row the song ends.
 struct Decoded {
@@ -1341,10 +1389,7 @@ struct Decoded {
     at: usize,
     /// Samples to drop after a seek, to land where it was asked.
     skip: usize,
-    /// The low-pass filter of the low end, as it was after the last sample.
-    low: f32,
-    /// What follows the beat, while something listens for it.
-    beats: Option<Beats>,
+    meter: AudioMeter,
 }
 
 impl Decoded {
@@ -1361,8 +1406,7 @@ impl Decoded {
             samples: Vec::new(),
             at: 0,
             skip: 0,
-            low: 0.0,
-            beats: None,
+            meter: AudioMeter::default(),
         };
         // The first packet tells the real layout, which a stream may not
         // have said in its header.
@@ -1373,31 +1417,7 @@ impl Decoded {
     /// The next packet of the track decoded; false at the end.
     /// The loudness of the samples just decoded, and of their low end.
     fn meter(&mut self) {
-        let channels = self.channels.max(1) as usize;
-        let frames = self.samples.len() / channels;
-        if frames == 0 {
-            return;
-        }
-        let alpha = 1.0 - (-2.0 * std::f32::consts::PI * 150.0 / self.rate.max(1) as f32).exp();
-        if !FOLLOW_BEAT.load(Ordering::Relaxed) {
-            self.beats = None;
-        } else if self.beats.is_none() {
-            self.beats = Some(Beats::new(self.rate, BEAT_LEAD));
-        }
-        let (mut all, mut low) = (0.0f32, 0.0f32);
-        for frame in self.samples.chunks_exact(channels) {
-            let mono = frame.iter().sum::<f32>() / channels as f32;
-            self.low += alpha * (mono - self.low);
-            all += mono * mono;
-            low += self.low * self.low;
-            if let Some(beat) = self.beats.as_mut().and_then(|beats| beats.hear(mono)) {
-                BEAT_STRENGTH.store(beat.strength.to_bits(), Ordering::Relaxed);
-                BEAT_BPM.store(beat.bpm.to_bits(), Ordering::Relaxed);
-                BEATS.fetch_add(1, Ordering::Relaxed);
-            }
-        }
-        LEVEL.store((all / frames as f32).sqrt().to_bits(), Ordering::Relaxed);
-        BASS.store((low / frames as f32).sqrt().to_bits(), Ordering::Relaxed);
+        self.meter.feed(&self.samples, self.channels, self.rate);
     }
 
     fn refill(&mut self) -> bool {
@@ -1474,7 +1494,7 @@ impl Source for Decoded {
         self.input.codec.reset();
         self.samples.clear();
         // The beat is found again from where it lands.
-        self.beats = None;
+        self.meter.reset();
         self.at = 0;
         self.skip = seeked.required_ts.saturating_sub(seeked.actual_ts) as usize * usize::from(self.channels);
         Ok(())
@@ -1923,8 +1943,8 @@ enum TrackSource {
 /// downloaded file) goes to the AV3A decoder; everything else (including
 /// ordinary MP4/M4A audio) stays with symphonia.
 fn open_track(stream: &Stream) -> Result<TrackSource, String> {
-    if av3a::is_av3a(stream) {
-        return av3a::Av3a::open(stream).map(TrackSource::Av3a);
+    if let Some(track) = av3a::probe_track(stream) {
+        return av3a::Av3a::open_with_track(stream, track).map(TrackSource::Av3a);
     }
     Decoded::open(stream).map(|decoded| TrackSource::Symphonia(Box::new(decoded)))
 }
@@ -2716,6 +2736,11 @@ mod tests {
         use rodio::Source;
         use std::time::Duration;
         let Ok(path) = std::env::var("ENJI_AV3A_FILE") else { return };
+        let assets_dir = std::env::var("ENJI_AV3A_ASSETS_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|_| super::av3a::assets_dir());
+        super::av3a::load_assets_from_dir(&assets_dir).expect("load AV3A normative assets");
+        super::av3a::set_enabled(true);
         let len = std::fs::metadata(&path).unwrap().len();
         let stream = Stream::from_local(std::path::PathBuf::from(&path), len);
         assert!(super::av3a::is_av3a(&stream));

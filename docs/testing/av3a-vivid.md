@@ -60,4 +60,6 @@ AV3A progressive stream: opened before the file was pushed, first second and a s
 
 ## 第三方与许可
 
-`avs3a` 的 Rust 代码为 MIT；其内置规范资产（`avs3a_hyper_model.bin` 等）按 UWA Code Sharing Policy 许可，注释已注明；仓库未复制这些资产，只以固定 Git 提交作为 Cargo 依赖引入。分发二进制前需核对 UWA 资产的许可条件。
+Enji 仅以 `default-features = false` 引入纯 MIT 许可的 `avs3a` Rust 解码代码，不在 Enji 源码仓库和任何平台的发行二进制中内置 UWA 规范数据文件。
+
+用户在插件商店安装并启用「臻音全景声」（`enji.av3a`）插件后，Enji 自动联网从上游拉取 4 份规范数据文件（总计约 145 KiB：`avs3a_hyper_model.bin`、`avs3a_fd_tables.bin`、`avs3a_mcr_rotations.bin`、`avs3a_hoa_spatial_tables.bin`），逐一校验精确长度与 SHA-256 哈希后存入插件目录并在运行时装载；卸载插件时自动一并清理。

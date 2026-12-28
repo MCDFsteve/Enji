@@ -239,7 +239,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 [[package]]
 name = "avs3a"
 version = "0.1.0"
-source = "git+https://github.com/1254qwer/avs3a-rust.git?rev=c3dee09e746ce35fef288ce185007f69f9aec14d#c3dee09e746ce35fef288ce185007f69f9aec14d"
+source = "git+https://github.com/MCDFsteve/avs3a-rust.git?rev=f9077c632104c15b1bbff0140339e0751a7ec27d#f9077c632104c15b1bbff0140339e0751a7ec27d"
 dependencies = [
  "rayon",
  "rustfft",

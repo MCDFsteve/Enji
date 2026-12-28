@@ -1459,6 +1459,14 @@ fn tags_of(url: &str, name: &str) -> Option<lofty::file::TaggedFile> {
 pub fn format(url: &str, name: &str) -> String {
     use lofty::file::FileType;
     if extension(name) == "av3a" {
+        if let Ok(mut file) = bern::files::open(url)
+            && let Ok(track) = avs3a::Av3aTrack::read_from(&mut file)
+        {
+            let rate = track.declared_sample_rate();
+            if rate > 0 {
+                return format!("AV3A · {}", kilohertz(rate));
+            }
+        }
         return "AV3A".to_string();
     }
     let Some(file) = tags_of(url, name) else {

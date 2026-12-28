@@ -212,6 +212,8 @@ pub enum Job {
     ImportPlugin(String),
     /// A plugin package was unpacked, or why it was not.
     PluginInstalled(Result<plugins::Pack, String>),
+    /// Background fetch of the AV3A normative data files finished.
+    Av3aAssetsReady(Result<(), String>),
     DownloadFailed { id: i64, message: String },
     SetAppearance(Appearance),
     SetRealIpEnabled(bool),
@@ -3215,10 +3217,16 @@ impl Worker {
                     s.library_page_active = library;
                 });
             }
-            Job::SetQuality(quality) => self.shared.update(|s| {
-                s.quality = quality;
-                save_settings(s);
-            }),
+            Job::SetQuality(quality) => {
+                let vivid_notice = matches!(quality, Quality::Vivid) && !audio::av3a::is_ready();
+                self.shared.update(|s| {
+                    s.quality = quality;
+                    save_settings(s);
+                });
+                if vivid_notice {
+                    self.shared.tell(audio::av3a::unavailable_reason());
+                }
+            }
             Job::SetTranslation(shown) => self.shared.update(|s| {
                 s.show_translation = shown;
                 save_settings(s);
@@ -4118,12 +4126,18 @@ impl Worker {
                     self.hide_plugin_overlays(&id);
                 }
                 self.publish_plugins();
+                if id == audio::av3a::PLUGIN_ID {
+                    self.sync_av3a_plugin(on);
+                }
                 self.shared.update(|s| save_settings(s));
             }
             Job::RemovePlugin(id) => {
                 let _ = self.plugins.set_running(&id, false);
                 self.hide_plugin_overlays(&id);
                 self.enabled_plugins.retain(|enabled| *enabled != id);
+                if id == audio::av3a::PLUGIN_ID {
+                    audio::av3a::set_enabled(false);
+                }
                 plugins::remove(&id);
                 self.publish_plugins();
                 self.shared.update(|s| save_settings(s));
@@ -4306,10 +4320,30 @@ impl Worker {
                         self.greet_plugins();
                     }
                     self.shared.tell(format!("已安装插件「{}」{}", pack.name, pack.version));
+                    if pack.id == audio::av3a::PLUGIN_ID {
+                        self.fetch_av3a_assets(true);
+                    }
                     self.publish_plugins();
                 }
                 Err(message) => self.shared.fail(message),
             },
+            Job::Av3aAssetsReady(result) => {
+                audio::av3a::set_downloading(false);
+                match result {
+                    Ok(()) => {
+                        audio::av3a::set_last_error(None);
+                        if audio::av3a::is_enabled() {
+                            self.shared.tell("臻音全景声（AV3A）解码数据已就绪");
+                        } else {
+                            self.shared.tell("臻音全景声（AV3A）解码数据已下载，开启插件后即可使用");
+                        }
+                    }
+                    Err(message) => {
+                        audio::av3a::set_last_error(Some(message.clone()));
+                        self.shared.fail(format!("下载臻音全景声解码数据失败：{message}"));
+                    }
+                }
+            }
             Job::BeginMatching(source, index) => self.begin_matching(source, index),
             Job::CancelMatching => self.shared.update(|s| s.matching = None),
             Job::SearchMatching(text) => {
@@ -5678,7 +5712,50 @@ impl Worker {
             self.shared.fail(message);
         }
         self.publish_plugins();
+        self.sync_av3a_plugin(false);
         self.greet_plugins();
+    }
+
+    /// Synchronize AV3A decoder activation with the `enji.av3a` plugin state.
+    fn sync_av3a_plugin(&mut self, notify_download: bool) {
+        let enabled = self.plugins.is_running(audio::av3a::PLUGIN_ID);
+        audio::av3a::set_enabled(enabled);
+        if !enabled {
+            return;
+        }
+        if avs3a::runtime_assets_ready() {
+            audio::av3a::set_last_error(None);
+            return;
+        }
+        let dir = audio::av3a::assets_dir();
+        if audio::av3a::assets_present_on_disk(&dir) && audio::av3a::load_assets_from_dir(&dir).is_ok() {
+            return;
+        }
+        self.fetch_av3a_assets(notify_download);
+    }
+
+    fn fetch_av3a_assets(&mut self, notify: bool) {
+        if avs3a::runtime_assets_ready() {
+            return;
+        }
+        let dir = audio::av3a::assets_dir();
+        if audio::av3a::assets_present_on_disk(&dir) && audio::av3a::load_assets_from_dir(&dir).is_ok() {
+            return;
+        }
+        if audio::av3a::is_downloading() {
+            return;
+        }
+        audio::av3a::set_downloading(true);
+        audio::av3a::set_last_error(None);
+        if notify {
+            self.shared.tell("正在联网下载臻音全景声解码数据…");
+        }
+        let http = self.http().clone();
+        let jobs = self.jobs.clone();
+        tokio::spawn(async move {
+            let result = audio::av3a::ensure_assets(&http, dir).await;
+            let _ = jobs.send(Job::Av3aAssetsReady(result));
+        });
     }
 
     /// The installed plugins, and the market's with what is installed and
@@ -5967,6 +6044,9 @@ impl Worker {
             self.shared.read(|s| (s.netease, s.quality.clone(), s.downloads.iter().any(|download| download.id == song.id)));
         if !netease {
             return self.shared.fail("网易云音乐已在设置中关闭");
+        }
+        if matches!(quality, Quality::Vivid) && !audio::av3a::is_ready() {
+            return self.shared.fail(audio::av3a::unavailable_reason());
         }
         if busy {
             return self.shared.tell(format!("《{}》正在下载", song.name));
@@ -8219,6 +8299,10 @@ impl Worker {
         let (client, http, jobs, token) = (enji_kit::client(), self.http().clone(), self.jobs.clone(), self.token);
         if !self.shared.read(|s| s.netease) {
             let _ = jobs.send(Job::Failed { token, message: "网易云音乐已在设置中关闭".into() });
+            return;
+        }
+        if matches!(quality, Quality::Vivid) && !audio::av3a::is_ready() {
+            let _ = jobs.send(Job::Failed { token, message: audio::av3a::unavailable_reason() });
             return;
         }
         let by_word = self.shared.read(|s| s.word_lyrics);
