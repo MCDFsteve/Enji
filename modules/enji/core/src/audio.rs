@@ -1035,6 +1035,23 @@ impl Stream {
         Self { inner: Arc::new((Mutex::new(buffer), Condvar::new())) }
     }
 
+    /// Create a streaming buffer that writes to `path` and keeps the file
+    /// afterwards: an online song on its way into the persistent song cache.
+    /// Unlike `new`, nothing deletes the file when the stream drops; the
+    /// caller commits it or removes it.
+    pub(crate) fn new_at(path: PathBuf, total: Option<u64>) -> io::Result<Self> {
+        let writer = OpenOptions::new().create_new(true).write(true).read(true).open(&path)?;
+        let buffer = Buffer {
+            writer: Some(writer),
+            backing: Some(Backing::Local(Arc::new(path))),
+            written: 0,
+            total,
+            receipt: Receipt::Receiving,
+            cancelled: false,
+        };
+        Ok(Self { inner: Arc::new((Mutex::new(buffer), Condvar::new())) })
+    }
+
     fn change(&self, change: impl FnOnce(&mut Buffer)) {
         change(&mut self.inner.0.lock().unwrap_or_else(|e| e.into_inner()));
         self.inner.1.notify_all();
@@ -1120,7 +1137,7 @@ impl Stream {
         self.inner.0.lock().unwrap_or_else(|e| e.into_inner()).cancelled
     }
 
-    pub(super) fn is_complete(&self) -> bool {
+    pub(crate) fn is_complete(&self) -> bool {
         self.inner.0.lock().unwrap_or_else(|e| e.into_inner()).receipt == Receipt::Complete
     }
 

@@ -1,0 +1,59 @@
+# 在线歌曲持久缓存
+
+日期：2026-12-28。基于 `bccef10`（PR #73/#74 合入后的 main）。
+
+## 为什么这样做
+
+需求（issue #72）：未下载的在线歌曲重复播放时，不再每次重新下载。
+
+参考了本地另一个网易云客户端（mygo-music / 春日影）在 `internal/player/cache.go`、`stream.go`、`docs/audio-quality.md` 与 CHANGELOG 里记下的踩坑：
+
+- **缓存键是「歌曲 id + 服务端实际返回的 level + 实际 type」**，不是请求的档位。请求 Hi-Res 被风控/降档成 320k MP3 时，不能把它当无损缓存；反过来选了标准也不能偷用缓存里更高档的文件。Enji 里只有 `level`/`type` 匹配已知档位表（mp3 只配 standard/higher/exhigh，flac 配 lossless/hires/jyeffect/jymaster/sky，av3a 只配 vivid）才会缓存或复用。
+- **不缓存签名 URL**：地址会过期/轮换。只存字节 + 一份 `<id>-<level>.json` 旁注（`level/type/br/sr/size/file`），回放时格式行仍用本次接口返回的实际档位。
+- **半截文件不能变成缓存**：下载写进本次独有的数据文件，完整收到后**最后写旁注**（原子 rename）；旁注是唯一提交标记。未完成、取消、失败、试听片段、非整包响应都不提交，数据文件由 `Pending` 的 Drop 删除。
+- **文件名来自接口也不能当路径用**：数据文件名只由本模块生成，读取旁注里的 `file` 之前逐字符校验（无 `/`、`\`、`..`，不以点开头，且必须以 `<id>-<level>-` 开头并以 `.<kind>` 结尾）。另一客户端曾因接口返回的异常音质名把文件写出缓存目录。
+- **LRU 只看实际播放**：命中播放时用写方式打开数据文件更新 mtime（只读句柄在 macOS 上改不了 mtime），检查/预取不 touch；`pending.commit` 新建的文件自然最新。
+- **目录扫描/淘汰不在播放路径**：提交后在内存里累加已用字节，超过总量才起 `enji-song-cache` 线程扫描并把缓存清到 3/4；启动时清一次上一轮残留的孤儿数据（没有旁注的）并统计，首次提交前测一次目录。后台线程不会把正在下载的数据文件当孤儿（`in_flight` 集合登记），也不删 1 小时内的 `.tmp`（旁注可能正在写）。
+- **大文件**：单曲超过总量 1/4 不缓存（按普通临时流播）；内存流上限保持原有 16 MiB 语义，缓存始终落盘，AV3A 需要完整 MP4 索引，缓存收益最大，下载完的 `.av3a` 也能直接按本地文件打开。
+- **缓存 ≠ 下载**：缓存放在 `song-cache/`，与 `Music/Enji` 的下载库、下载索引无关；文件存在不代表当前账号能播放，缓存命中仍先走 `song_url` 取服务端现在实际给的 `level/type/size` 并严格匹配（大小变了就视为过期，走网络刷新）。
+- 旁注覆盖写是「写临时 JSON → 原子 rename」；Windows 上目标文件被占用导致 rename 失败时先删旧文件再 rename 一次。
+
+## 实现
+
+- `modules/enji/core/src/song_cache.rs`：`Cache::{lookup, begin, prune}`、`Pending::{commit, Drop}`、`served(data)`、`keepable`/`safe_data_name`、总量常量 `LIMIT_BYTES = 2 GiB`（单曲上限 `limit/4`，淘汰到 `limit/4*3`），全局预算与 `cleanup_at_startup()`。
+- `audio.rs`：`Stream::new_at(path, total)`——写入指定文件的流，结束后不自动删除（由 `Pending` 决定提交或删除）；`Stream::is_complete` 放宽到 `pub(crate)`。
+- `net.rs::start_online`：拿到 `song_url` 响应后先看缓存（`!preview && served` 命中则直接 `Job::Ready` + `Job::SourceComplete`，不再 GET 音频地址）；未命中才 GET 音频并按 `whole` 创建缓存流，完整 EOF 后 `commit`，失败/取消由 Drop 清理。音频下载仍可边下边播（数据文件在加入缓存目录后即可顺序读）。
+- 文档：README 中英文新增「在线歌曲缓存」一条。
+
+## 验证
+
+单元测试（`cargo test -p enji-core --lib`，233 passed，4 ignored）：
+
+- `only_known_levels_with_matching_extensions_are_kept`、`served_takes_the_answer_and_rejects_unknown_answers`：未知/错配档位与类型不缓存（如 `hires+mp3`、`vivid+flac`、空 level）。
+- `file_names_from_an_answer_are_never_paths`：`../`、绝对路径、点文件、空格等全部拒绝。
+- `a_committed_song_is_looked_up_and_read_back`：commit → lookup → 读回字节；档位/类型/期望大小/歌曲 id 任一不符都 miss。
+- `an_incomplete_or_mismatched_download_is_never_kept`：长度不符的流 commit 失败、Drop 删数据文件、磁盘大小与旁注不符不命中。
+- `prune_drops_orphans_and_the_least_recently_played`：清理无旁注孤儿与坏旁注；5×10 字节在 40 字节上限下按 mtime 淘汰最旧两条，剩 30。
+- `a_lookup_touches_mtime_only_when_played`：查命中才更新 mtime。
+- `a_song_bigger_than_a_quarter_of_the_cache_is_not_kept`（单曲上限边界）。
+- `av3a` 之前的测试仍通过；`cargo check --workspace` 通过。
+
+线上实测（忽略测试，使用本机已登录 cookie，临时目录不碰正式缓存）：
+
+```
+ENJI_LIVE_CACHE=1 ENJI_SONG=16431842 ENJI_LIVE_CACHE_LEVEL=jyeffect \
+  cargo test -p enji-core --lib live_cache -- --ignored --nocapture
+```
+
+```
+cached jyeffect flac (91446157 bytes, downloaded in 9.01s) and read 16 bytes back
+```
+
+即：请求 `jyeffect` 拿到 91,446,157 字节的 96 kHz FLAC → 写入缓存数据文件并提交旁注 → 再以相同的 served level/type/size 查找命中并从缓存读到字节；换档（`standard`）不会误中这条。
+
+## 限制与未覆盖
+
+- 缓存总量暂时固定 2 GiB，没有 UI 设置项（后续可加设置）；`song-cache/` 目录可在系统中手动删。
+- 命中时仍调用一次 `song_url`（接口小请求）来确定这次服务端实际给的档位/类型与 size，不探测离线；音频流量为 0。
+- 缓存内容是明文音频文件，未加密；目录在应用私有数据目录内。
+- 未在 Windows 实机验证「打开中的文件改名/删除」分支（代码按平台做了重试与跳过，Linux/macOS 的单测覆盖了主路径）；未覆盖真实 App UI 内的两次播放（核心里由 `start_online` 串起，已用线上缓存测试覆盖同逻辑的数据路径）。
