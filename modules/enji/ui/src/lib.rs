@@ -2837,6 +2837,7 @@ pub fn player_bar(app: enji::Client, #[session] draft: MainDraft) -> impl View {
                         }
                         Spacer
                         if app.current_id != 0 {
+                            fm_dislike_button(app: app)
                             like_button(app: app)
                         }
                         bar_time(app: app)
@@ -3043,6 +3044,7 @@ pub fn side_now_playing(
                                 }
                             }
                             Spacer
+                            fm_dislike_button(app: app)
                             like_button(app: app)
                             sleep_timer_button(app: app)
                             if app.panel_open && app.panel == Panel::Lyrics {
@@ -3210,6 +3212,7 @@ pub fn phone_now_playing(
                                 }
                             }
                             Spacer
+                            fm_dislike_button(app: app)
                             like_button(app: app)
                         }
                         // The rest of the height, between the song and the
@@ -3244,6 +3247,7 @@ pub fn phone_now_playing(
                             Row(gap: 10, align: center) {
                                 Text(content: song.name, style: title2, bold: true, lines: 1, font_family: app.track_font)
                                 Spacer
+                                fm_dislike_button(app: app)
                                 like_button(app: app)
                             }
                             if app.netease && song.artist_id > 0 && song.artists != "" {
@@ -3336,6 +3340,7 @@ pub fn now_playing(
                             Row(gap: 10, align: center) {
                                 Text(content: song.name, style: title, lines: 2, font_family: app.track_font)
                                 Spacer
+                                fm_dislike_button(app: app)
                                 like_button(app: app)
                             }
                             if app.netease && song.artist_id > 0 && song.artists != "" {
@@ -3857,10 +3862,17 @@ pub fn like_button(app: enji::Client) -> impl View {
         if app.login == Login::In && app.current_id > 0 {
             if window.watch {
                 watch_like_button(app: app)
-            } else if app.current_liked {
-                IconButton(id: unlike, icon: "heart.fill", prominence: plain, label: tr! { "zh-Hans" => "取消喜欢", "en" => "Unlike" }, nudge: app.current_liked) => app.toggle_like()
             } else {
-                IconButton(id: like, icon: "heart", prominence: plain, label: tr! { "zh-Hans" => "喜欢", "en" => "Like" }) => app.toggle_like()
+                Stack {
+                    if app.current_liked {
+                        IconButton(id: unlike, icon: "heart.fill", prominence: plain, label: tr! { "zh-Hans" => "取消喜欢", "en" => "Unlike" }, nudge: app.current_liked) => app.toggle_like()
+                    } else {
+                        IconButton(id: like, icon: "heart", prominence: plain, label: tr! { "zh-Hans" => "喜欢", "en" => "Like" }) => app.toggle_like()
+                    }
+                    ContextMenu {
+                        MenuItem(id: like_add_to_playlist, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus") => app.choose_current_playlist()
+                    }
+                }
             }
         }
     }
@@ -3869,10 +3881,29 @@ pub fn like_button(app: enji::Client) -> impl View {
 #[component]
 pub fn watch_like_button(app: enji::Client) -> impl View {
     ui! {
-        if app.current_liked {
-            IconButton(id: unlike, icon: "heart.fill", height: 32, font_size: 15, prominence: plain, label: tr! { "zh-Hans" => "取消喜欢", "en" => "Unlike" }, nudge: app.current_liked) => app.toggle_like()
-        } else {
-            IconButton(id: like, icon: "heart", height: 32, font_size: 15, prominence: plain, label: tr! { "zh-Hans" => "喜欢", "en" => "Like" }) => app.toggle_like()
+        Stack {
+            if app.current_liked {
+                IconButton(id: unlike, icon: "heart.fill", height: 32, font_size: 15, prominence: plain, label: tr! { "zh-Hans" => "取消喜欢", "en" => "Unlike" }, nudge: app.current_liked) => app.toggle_like()
+            } else {
+                IconButton(id: like, icon: "heart", height: 32, font_size: 15, prominence: plain, label: tr! { "zh-Hans" => "喜欢", "en" => "Like" }) => app.toggle_like()
+            }
+            ContextMenu {
+                MenuItem(id: watch_like_add_to_playlist, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus") => app.choose_current_playlist()
+            }
+        }
+    }
+}
+
+/// Dislike the current roaming track and move to the next one.
+#[component]
+pub fn fm_dislike_button(app: enji::Client) -> impl View {
+    ui! {
+        if app.fm && app.current_id > 0 {
+            if window.watch {
+                IconButton(id: fm_dislike, icon: "trash", height: 32, font_size: 15, prominence: plain, label: tr! { "zh-Hans" => "不喜欢", "en" => "Dislike" }) => app.fm_dislike()
+            } else {
+                IconButton(id: fm_dislike, icon: "trash", prominence: plain, label: tr! { "zh-Hans" => "不喜欢", "en" => "Dislike" }) => app.fm_dislike()
+            }
         }
     }
 }
@@ -3898,8 +3929,6 @@ pub fn mode_button(app: enji::Client) -> impl View {
     ui! {
         if window.watch {
             watch_mode_button(app: app)
-        } else if app.fm {
-            IconButton(id: fm_dislike, icon: "trash", height: if app.android { 48 } else if app.windows { 36 } else { 32 }, font_size: 16, prominence: plain, label: tr! { "zh-Hans" => "不喜欢", "en" => "Dislike" }) => app.fm_dislike()
         } else {
             mode_choice(app: app)
         }
@@ -3910,7 +3939,11 @@ pub fn mode_button(app: enji::Client) -> impl View {
 pub fn watch_mode_button(app: enji::Client) -> impl View {
     ui! {
         if app.fm {
-            IconButton(id: fm_dislike, icon: "trash", height: 32, font_size: 15, prominence: plain, label: tr! { "zh-Hans" => "不喜欢", "en" => "Dislike" }) => app.fm_dislike()
+            if app.mode == PlayMode::RepeatOne {
+                IconButton(id: repeat_one, icon: "repeat.1", height: 32, font_size: 15, prominence: plain, label: tr! { "zh-Hans" => "单曲循环", "en" => "Repeat One" }) => app.next_mode()
+            } else {
+                IconButton(id: repeat_all, icon: "repeat", height: 32, font_size: 15, prominence: plain, label: tr! { "zh-Hans" => "顺序漫游", "en" => "Roaming" }) => app.next_mode()
+            }
         } else {
             match app.mode {
                 PlayMode::RepeatAll => {
@@ -3936,19 +3969,27 @@ pub fn watch_mode_button(app: enji::Client) -> impl View {
 #[component]
 pub fn mode_choice(app: enji::Client) -> impl View {
     ui! {
-        match app.mode {
-            PlayMode::RepeatAll => {
-                IconButton(id: repeat_all, icon: "repeat", height: if app.android { 48 } else if app.windows { 36 } else { 32 }, font_size: 16, prominence: plain, label: tr! { "zh-Hans" => "列表循环", "en" => "Repeat All" }) => app.next_mode()
-            }
-            PlayMode::RepeatOne => {
+        if app.fm {
+            if app.mode == PlayMode::RepeatOne {
                 IconButton(id: repeat_one, icon: "repeat.1", height: if app.android { 48 } else if app.windows { 36 } else { 32 }, font_size: 16, prominence: plain, label: tr! { "zh-Hans" => "单曲循环", "en" => "Repeat One" }) => app.next_mode()
+            } else {
+                IconButton(id: repeat_all, icon: "repeat", height: if app.android { 48 } else if app.windows { 36 } else { 32 }, font_size: 16, prominence: plain, label: tr! { "zh-Hans" => "顺序漫游", "en" => "Roaming" }) => app.next_mode()
             }
-            PlayMode::Shuffle => {
-                IconButton(id: shuffle, icon: "shuffle", height: if app.android { 48 } else if app.windows { 36 } else { 32 }, font_size: 16, prominence: plain, label: tr! { "zh-Hans" => "随机播放", "en" => "Shuffle" }) => app.next_mode()
-            }
-            PlayMode::Heart => {
-                Stack(variant: tint) {
-                    IconButton(id: heart, icon: "heart.fill", height: if app.android { 48 } else if app.windows { 36 } else { 32 }, font_size: 16, prominence: plain, label: tr! { "zh-Hans" => "心动模式", "en" => "Heart Mode" }) => app.next_mode()
+        } else {
+            match app.mode {
+                PlayMode::RepeatAll => {
+                    IconButton(id: repeat_all, icon: "repeat", height: if app.android { 48 } else if app.windows { 36 } else { 32 }, font_size: 16, prominence: plain, label: tr! { "zh-Hans" => "列表循环", "en" => "Repeat All" }) => app.next_mode()
+                }
+                PlayMode::RepeatOne => {
+                    IconButton(id: repeat_one, icon: "repeat.1", height: if app.android { 48 } else if app.windows { 36 } else { 32 }, font_size: 16, prominence: plain, label: tr! { "zh-Hans" => "单曲循环", "en" => "Repeat One" }) => app.next_mode()
+                }
+                PlayMode::Shuffle => {
+                    IconButton(id: shuffle, icon: "shuffle", height: if app.android { 48 } else if app.windows { 36 } else { 32 }, font_size: 16, prominence: plain, label: tr! { "zh-Hans" => "随机播放", "en" => "Shuffle" }) => app.next_mode()
+                }
+                PlayMode::Heart => {
+                    Stack(variant: tint) {
+                        IconButton(id: heart, icon: "heart.fill", height: if app.android { 48 } else if app.windows { 36 } else { 32 }, font_size: 16, prominence: plain, label: tr! { "zh-Hans" => "心动模式", "en" => "Heart Mode" }) => app.next_mode()
+                    }
                 }
             }
         }
@@ -3959,11 +4000,7 @@ pub fn mode_choice(app: enji::Client) -> impl View {
 #[component]
 pub fn tv_mode_button(app: enji::Client) -> impl View {
     ui! {
-        if app.fm {
-            IconButton(id: tv_fm_dislike, icon: "trash", font_size: 30, height: 84, label: tr! { "zh-Hans" => "不喜欢", "en" => "Dislike" }) => app.fm_dislike()
-        } else {
-            tv_mode_choice(app: app)
-        }
+        tv_mode_choice(app: app)
     }
 }
 
@@ -3971,19 +4008,27 @@ pub fn tv_mode_button(app: enji::Client) -> impl View {
 #[component]
 pub fn tv_mode_choice(app: enji::Client) -> impl View {
     ui! {
-        match app.mode {
-            PlayMode::RepeatAll => {
-                IconButton(id: tv_repeat_all, icon: "repeat", font_size: 30, height: 84, label: tr! { "zh-Hans" => "列表循环", "en" => "Repeat All" }) => app.next_mode()
-            }
-            PlayMode::RepeatOne => {
+        if app.fm {
+            if app.mode == PlayMode::RepeatOne {
                 IconButton(id: tv_repeat_one, icon: "repeat.1", font_size: 30, height: 84, label: tr! { "zh-Hans" => "单曲循环", "en" => "Repeat One" }) => app.next_mode()
+            } else {
+                IconButton(id: tv_repeat_all, icon: "repeat", font_size: 30, height: 84, label: tr! { "zh-Hans" => "顺序漫游", "en" => "Roaming" }) => app.next_mode()
             }
-            PlayMode::Shuffle => {
-                IconButton(id: tv_shuffle, icon: "shuffle", font_size: 30, height: 84, label: tr! { "zh-Hans" => "随机播放", "en" => "Shuffle" }) => app.next_mode()
-            }
-            PlayMode::Heart => {
-                Stack(variant: tint) {
-                    IconButton(id: tv_heart, icon: "heart.fill", font_size: 30, height: 84, label: tr! { "zh-Hans" => "心动模式", "en" => "Heart Mode" }) => app.next_mode()
+        } else {
+            match app.mode {
+                PlayMode::RepeatAll => {
+                    IconButton(id: tv_repeat_all, icon: "repeat", font_size: 30, height: 84, label: tr! { "zh-Hans" => "列表循环", "en" => "Repeat All" }) => app.next_mode()
+                }
+                PlayMode::RepeatOne => {
+                    IconButton(id: tv_repeat_one, icon: "repeat.1", font_size: 30, height: 84, label: tr! { "zh-Hans" => "单曲循环", "en" => "Repeat One" }) => app.next_mode()
+                }
+                PlayMode::Shuffle => {
+                    IconButton(id: tv_shuffle, icon: "shuffle", font_size: 30, height: 84, label: tr! { "zh-Hans" => "随机播放", "en" => "Shuffle" }) => app.next_mode()
+                }
+                PlayMode::Heart => {
+                    Stack(variant: tint) {
+                        IconButton(id: tv_heart, icon: "heart.fill", font_size: 30, height: 84, label: tr! { "zh-Hans" => "心动模式", "en" => "Heart Mode" }) => app.next_mode()
+                    }
                 }
             }
         }
@@ -3994,11 +4039,7 @@ pub fn tv_mode_choice(app: enji::Client) -> impl View {
 #[component]
 pub fn tv_small_mode_button(app: enji::Client) -> impl View {
     ui! {
-        if app.fm {
-            IconButton(id: tv_fm_dislike_small, icon: "trash", font_size: 18, height: 44, label: tr! { "zh-Hans" => "不喜欢", "en" => "Dislike" }) => app.fm_dislike()
-        } else {
-            tv_small_mode_choice(app: app)
-        }
+        tv_small_mode_choice(app: app)
     }
 }
 
@@ -4006,19 +4047,27 @@ pub fn tv_small_mode_button(app: enji::Client) -> impl View {
 #[component]
 pub fn tv_small_mode_choice(app: enji::Client) -> impl View {
     ui! {
-        match app.mode {
-            PlayMode::RepeatAll => {
-                IconButton(id: tv_repeat_all_small, icon: "repeat", font_size: 18, height: 44, label: tr! { "zh-Hans" => "列表循环", "en" => "Repeat All" }) => app.next_mode()
-            }
-            PlayMode::RepeatOne => {
+        if app.fm {
+            if app.mode == PlayMode::RepeatOne {
                 IconButton(id: tv_repeat_one_small, icon: "repeat.1", font_size: 18, height: 44, label: tr! { "zh-Hans" => "单曲循环", "en" => "Repeat One" }) => app.next_mode()
+            } else {
+                IconButton(id: tv_repeat_all_small, icon: "repeat", font_size: 18, height: 44, label: tr! { "zh-Hans" => "顺序漫游", "en" => "Roaming" }) => app.next_mode()
             }
-            PlayMode::Shuffle => {
-                IconButton(id: tv_shuffle_small, icon: "shuffle", font_size: 18, height: 44, label: tr! { "zh-Hans" => "随机播放", "en" => "Shuffle" }) => app.next_mode()
-            }
-            PlayMode::Heart => {
-                Stack(variant: tint) {
-                    IconButton(id: tv_heart_small, icon: "heart.fill", font_size: 18, height: 44, label: tr! { "zh-Hans" => "心动模式", "en" => "Heart Mode" }) => app.next_mode()
+        } else {
+            match app.mode {
+                PlayMode::RepeatAll => {
+                    IconButton(id: tv_repeat_all_small, icon: "repeat", font_size: 18, height: 44, label: tr! { "zh-Hans" => "列表循环", "en" => "Repeat All" }) => app.next_mode()
+                }
+                PlayMode::RepeatOne => {
+                    IconButton(id: tv_repeat_one_small, icon: "repeat.1", font_size: 18, height: 44, label: tr! { "zh-Hans" => "单曲循环", "en" => "Repeat One" }) => app.next_mode()
+                }
+                PlayMode::Shuffle => {
+                    IconButton(id: tv_shuffle_small, icon: "shuffle", font_size: 18, height: 44, label: tr! { "zh-Hans" => "随机播放", "en" => "Shuffle" }) => app.next_mode()
+                }
+                PlayMode::Heart => {
+                    Stack(variant: tint) {
+                        IconButton(id: tv_heart_small, icon: "heart.fill", font_size: 18, height: 44, label: tr! { "zh-Hans" => "心动模式", "en" => "Heart Mode" }) => app.next_mode()
+                    }
                 }
             }
         }
@@ -4038,13 +4087,21 @@ pub fn tv_controls(app: enji::Client) -> impl View {
                 IconButton(id: tv_play, icon: "play.fill", font_size: 30, height: 84, label: tr! { "zh-Hans" => "播放", "en" => "Play" }, default_focus: true) => app.toggle()
             }
             IconButton(id: tv_next, icon: "forward.end.fill", font_size: 30, height: 84, label: tr! { "zh-Hans" => "下一首", "en" => "Next" }) => app.next_song()
+            if app.fm && app.current_id > 0 {
+                IconButton(id: tv_fm_dislike, icon: "trash", font_size: 30, height: 84, label: tr! { "zh-Hans" => "不喜欢", "en" => "Dislike" }) => app.fm_dislike()
+            }
             if app.login == Login::In {
-                if app.current_liked {
-                    Stack(variant: tint) {
-                        IconButton(id: tv_unlike, icon: "heart.fill", font_size: 30, height: 84, label: tr! { "zh-Hans" => "取消喜欢", "en" => "Unlike" }) => app.toggle_like()
+                Stack {
+                    if app.current_liked {
+                        Stack(variant: tint) {
+                            IconButton(id: tv_unlike, icon: "heart.fill", font_size: 30, height: 84, label: tr! { "zh-Hans" => "取消喜欢", "en" => "Unlike" }) => app.toggle_like()
+                        }
+                    } else {
+                        IconButton(id: tv_like, icon: "heart", font_size: 30, height: 84, label: tr! { "zh-Hans" => "喜欢", "en" => "Like" }) => app.toggle_like()
                     }
-                } else {
-                    IconButton(id: tv_like, icon: "heart", font_size: 30, height: 84, label: tr! { "zh-Hans" => "喜欢", "en" => "Like" }) => app.toggle_like()
+                    ContextMenu {
+                        MenuItem(id: tv_like_add_to_playlist, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus", enabled: app.current_id > 0) => app.choose_current_playlist()
+                    }
                 }
                 if app.together {
                     IconButton(id: tv_together, icon: "headphones", font_size: 30, height: 84, label: tr! { "zh-Hans" => "一起听", "en" => "Listen Together" }) => app.open_together()
@@ -4066,13 +4123,21 @@ pub fn tv_small_controls(app: enji::Client) -> impl View {
                 IconButton(id: tv_play_small, icon: "play.fill", font_size: 18, height: 44, label: tr! { "zh-Hans" => "播放", "en" => "Play" }, default_focus: true) => app.toggle()
             }
             IconButton(id: tv_next_small, icon: "forward.end.fill", font_size: 18, height: 44, label: tr! { "zh-Hans" => "下一首", "en" => "Next" }) => app.next_song()
+            if app.fm && app.current_id > 0 {
+                IconButton(id: tv_fm_dislike_small, icon: "trash", font_size: 18, height: 44, label: tr! { "zh-Hans" => "不喜欢", "en" => "Dislike" }) => app.fm_dislike()
+            }
             if app.login == Login::In {
-                if app.current_liked {
-                    Stack(variant: tint) {
-                        IconButton(id: tv_unlike_small, icon: "heart.fill", font_size: 18, height: 44, label: tr! { "zh-Hans" => "取消喜欢", "en" => "Unlike" }) => app.toggle_like()
+                Stack {
+                    if app.current_liked {
+                        Stack(variant: tint) {
+                            IconButton(id: tv_unlike_small, icon: "heart.fill", font_size: 18, height: 44, label: tr! { "zh-Hans" => "取消喜欢", "en" => "Unlike" }) => app.toggle_like()
+                        }
+                    } else {
+                        IconButton(id: tv_like_small, icon: "heart", font_size: 18, height: 44, label: tr! { "zh-Hans" => "喜欢", "en" => "Like" }) => app.toggle_like()
                     }
-                } else {
-                    IconButton(id: tv_like_small, icon: "heart", font_size: 18, height: 44, label: tr! { "zh-Hans" => "喜欢", "en" => "Like" }) => app.toggle_like()
+                    ContextMenu {
+                        MenuItem(id: tv_small_like_add_to_playlist, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus", enabled: app.current_id > 0) => app.choose_current_playlist()
+                    }
                 }
                 if app.together {
                     IconButton(id: tv_together_small, icon: "headphones", font_size: 18, height: 44, label: tr! { "zh-Hans" => "一起听", "en" => "Listen Together" }) => app.open_together()
@@ -4221,7 +4286,8 @@ pub fn watch_now_playing(
                             IconButton(id: watch_next, icon: "forward.fill", height: 36, font_size: 16, label: tr! { "zh-Hans" => "下一首", "en" => "Next" }) => app.next_song()
                         }
                         Spacer
-                        Row(gap: 6, padding_y: 2, align: center) {
+                        Row(gap: if app.fm { 2 } else { 6 }, padding_y: 2, align: center) {
+                            fm_dislike_button(app: app)
                             like_button(app: app)
                             IconButton(id: watch_lyrics, icon: "quote.bubble", height: 32, font_size: 15, prominence: plain, label: tr! { "zh-Hans" => "歌词", "en" => "Lyrics" }) => app.toggle_panel(Panel::Lyrics)
                             PopoverButton(id: watch_queue, presented: draft.now_queue_open, label: tr! { "zh-Hans" => "播放列表", "en" => "Queue" }, icon: "music.note.list", font_size: 15, prominence: plain) {
@@ -5090,7 +5156,7 @@ pub fn watch_update_dialog(app: enji::Client) -> impl View {
 
 /// One comment item shared by the playing song's panel and the album comments modal.
 #[component]
-pub fn comment_row(comment: enji::Comment) -> impl View {
+pub fn comment_row(app: enji::Client, comment: enji::Comment) -> impl View {
     ui! {
         Row(gap: 12, align: top) {
             Image(source: comment.avatar, width: 36, height: 36, fit: cover, corner: 18)
@@ -5100,8 +5166,23 @@ pub fn comment_row(comment: enji::Comment) -> impl View {
                     Spacer
                     Label(title: comment.likes, icon: "heart", style: caption)
                 }
-                Text(content: comment.content)
-                Text(content: comment.time, style: caption, emphasis: tertiary)
+                Text(content: comment.content, selectable: true)
+                Row(gap: 8, align: center) {
+                    Text(content: comment.time, style: caption, emphasis: tertiary)
+                    Spacer
+                    if !window.tv && !window.watch {
+                        Stack(variant: quiet) {
+                            IconButton(
+                                id: copy_comment,
+                                icon: "square.on.square",
+                                height: 24,
+                                font_size: 12,
+                                prominence: plain,
+                                label: tr! { "zh-Hans" => "复制评论", "en" => "Copy Comment" }
+                            ) => app.copy_text(CopyKind::Comment, comment.content)
+                        }
+                    }
+                }
             }
         }
     }
@@ -5116,7 +5197,7 @@ pub fn comments_panel(app: enji::Client) -> impl View {
                 Text(content: tr! { "zh-Hans" => "评论 {count}", "en" => "Comments {count}"; count: app.comments_total }, style: title2, bold: true)
                 Column(gap: 20, skeleton: app.comments_loading && app.comments_total == 0, skeleton_count: 5) {
                     ForEach(items: app.comments, key: id) |comment| {
-                        comment_row(comment: comment)
+                        comment_row(app: app, comment: comment)
                     }
                 }
                 if app.comments_loading && app.comments_total > 0 {
@@ -5157,7 +5238,7 @@ pub fn album_comments_dialog(app: enji::Client) -> impl View {
                                 Column(gap: 18, padding_y: 4) {
                                     Column(gap: 18, skeleton: app.album_comments_loading && !app.album_has_comments, skeleton_count: 5) {
                                         ForEach(items: app.album_comments, key: id) |comment| {
-                                            comment_row(comment: comment)
+                                            comment_row(app: app, comment: comment)
                                         }
                                     }
                                     if app.album_comments_loading && app.album_has_comments {
@@ -5414,7 +5495,7 @@ pub fn settings_page(app: enji::Client, #[session] draft: MainDraft) -> impl Vie
         } else {
             Navigation(id: settings_navigation, path: draft.settings_path) {
                 ScrollView(restore_key: "settings") {
-                    Column(gap: 20, padding_x: if window.compact { 16 } else { 32 }, padding_y: if window.compact { 12 } else { 24 }) {
+                    Column(gap: 20, padding: if window.compact { 18 } else { 32 }) {
                         Text(content: tr! { "zh-Hans" => "设置", "en" => "Settings" }, style: large_title)
                         if app.netease {
                             Stack(variant: card) {
@@ -7382,6 +7463,9 @@ pub fn mini_window(app: enji::Client, #[session] draft: MiniDraft) -> impl View 
                                 IconButton(id: mini_win_unlike, icon: "heart.fill", font_size: 13, height: 26, prominence: plain, variant: mini_btn_on, enabled: app.login == Login::In && app.current_id > 0, label: tr! { "zh-Hans" => "取消喜欢", "en" => "Unlike" }, nudge: app.current_liked) => app.toggle_like()
                             } else {
                                 IconButton(id: mini_win_like, icon: "heart", font_size: 13, height: 26, prominence: plain, variant: mini_btn, enabled: app.login == Login::In && app.current_id > 0, label: tr! { "zh-Hans" => "喜欢", "en" => "Like" }) => app.toggle_like()
+                            }
+                            ContextMenu {
+                                MenuItem(id: mini_like_add_to_playlist, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus", enabled: app.login == Login::In && app.current_id > 0) => app.choose_current_playlist()
                             }
                         }
                         mini_volume_button(app: app)

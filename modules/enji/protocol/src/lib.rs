@@ -409,6 +409,7 @@ pub mod enji {
         ArtistName,
         LyricText,
         LyricTranslation,
+        Comment,
     }
 
     /// Horizontal alignment of lyrics in the player.
@@ -1534,6 +1535,8 @@ pub mod enji {
         /// Choose one of the account's playlists for the song at `index` of
         /// a list.
         fn choose_playlist(&mut self, source: Source, index: i64) -> Result<(), CommandError>;
+        /// Choose one of the account's playlists for the currently playing song.
+        fn choose_current_playlist(&mut self) -> Result<(), CommandError>;
         fn cancel_choosing(&mut self) -> Result<(), CommandError>;
         /// Add the song being chosen for to the playlist `id`.
         fn add_to_playlist(&mut self, id: i64) -> Result<(), CommandError>;

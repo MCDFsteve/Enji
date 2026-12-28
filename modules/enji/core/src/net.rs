@@ -277,6 +277,7 @@ pub enum Job {
     RemoveHistory(usize),
     ClearHistory,
     ChoosePlaylist(Source, usize),
+    ChooseCurrentPlaylist,
     CancelChoosing,
     AddToPlaylist(i64),
     RemoveFromPlaylist(usize),
@@ -2827,8 +2828,14 @@ impl Worker {
                     self.start(index);
                 }
             }
-            // Roaming has no modes: it goes on from song to song.
-            Job::NextMode if self.in_fm() => {}
+            // Roaming switches between continuing song by song and repeating the current track.
+            Job::NextMode if self.in_fm() => {
+                let mode = self.shared.read(|s| match s.mode {
+                    PlayMode::RepeatOne => PlayMode::RepeatAll,
+                    _ => PlayMode::RepeatOne,
+                });
+                self.set_mode(mode);
+            }
             Job::NextMode => {
                 let heart = self.can_heart();
                 let mode = self.shared.read(|s| match s.mode {
@@ -3652,6 +3659,7 @@ impl Worker {
                         CopyKind::ArtistName => ("已复制歌手名", "无法复制歌手名"),
                         CopyKind::LyricText => ("已复制歌词原文", "无法复制歌词原文"),
                         CopyKind::LyricTranslation => ("已复制歌词翻译", "无法复制歌词翻译"),
+                        CopyKind::Comment => ("已复制评论", "无法复制评论"),
                     };
                     match bern::platform::copy_text(text) {
                         Ok(()) => self.shared.tell(ok_msg),
@@ -4469,6 +4477,17 @@ impl Worker {
                 self.ensure_source(&source);
                 self.ensure_playlists();
                 let Some(song) = self.song_at(&source, index) else { return };
+                if song.id <= 0 {
+                    return self.shared.fail("本地歌曲还不能加入网易云歌单");
+                }
+                if self.uid == 0 {
+                    return self.shared.fail("登录后才能把歌曲加入歌单");
+                }
+                self.shared.update(|s| s.adding = Some(song));
+            }
+            Job::ChooseCurrentPlaylist => {
+                self.ensure_playlists();
+                let Some(song) = self.shared.read(|s| s.current.clone()) else { return };
                 if song.id <= 0 {
                     return self.shared.fail("本地歌曲还不能加入网易云歌单");
                 }
@@ -8610,12 +8629,15 @@ impl Worker {
             return;
         }
         let roaming = self.in_fm();
-        if roaming && forward && self.at + 1 >= count {
-            self.fm_waiting = true;
-            return self.ask_fm();
-        }
-        // Roaming goes from song to song, whatever the mode was.
-        let mode = if roaming { PlayMode::RepeatAll } else { self.shared.read(|s| s.mode.clone()) };
+        // Roaming goes from song to song, unless repeat one is on.
+        let mode = if roaming {
+            match self.shared.read(|s| s.mode.clone()) {
+                PlayMode::RepeatOne => PlayMode::RepeatOne,
+                _ => PlayMode::RepeatAll,
+            }
+        } else {
+            self.shared.read(|s| s.mode.clone())
+        };
         if forward && self.play_next_count > 0 {
             let index = self.at + 1;
             if mode == PlayMode::Shuffle && count > 1 {
@@ -8625,6 +8647,10 @@ impl Worker {
         }
         if by_itself && mode == PlayMode::RepeatOne {
             return self.start(self.at);
+        }
+        if roaming && forward && self.at + 1 >= count {
+            self.fm_waiting = true;
+            return self.ask_fm();
         }
         let next = match (mode, forward) {
             (PlayMode::Shuffle, true) => self.shuffle.next(count, self.at),
@@ -8719,7 +8745,7 @@ impl Worker {
             if songs.is_empty() {
                 return self.shared.fail("私人漫游暂时没有可播放的歌曲");
             }
-            if self.in_heart_mode() {
+            if self.shared.read(|s| s.mode != PlayMode::RepeatAll) {
                 self.set_mode(PlayMode::RepeatAll);
             }
             self.queue_list = 0;

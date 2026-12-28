@@ -415,6 +415,9 @@ impl enji::Commands for EnjiEngine {
     fn choose_playlist(&mut self, source: Source, index: i64) -> Result<(), CommandError> {
         self.submit(Job::ChoosePlaylist(source, place(index)?))
     }
+    fn choose_current_playlist(&mut self) -> Result<(), CommandError> {
+        self.submit(Job::ChooseCurrentPlaylist)
+    }
     fn cancel_choosing(&mut self) -> Result<(), CommandError> {
         self.submit(Job::CancelChoosing)
     }
