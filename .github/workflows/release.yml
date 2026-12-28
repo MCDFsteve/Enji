@@ -68,7 +68,21 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libdbus-1-dev libasound2-dev pkg-config
           if [ "${{ matrix.target }}" = linux ]; then
-            sudo apt-get install -y libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev
+            sudo apt-get install -y \
+              libgtk-4-dev \
+              libadwaita-1-dev \
+              libwebkitgtk-6.0-dev \
+              libasound2-plugins \
+              libpulse0 \
+              libglib2.0-bin \
+              librsvg2-common \
+              bubblewrap \
+              xdg-dbus-proxy \
+              dbus-x11 \
+              patchelf \
+              xvfb \
+              strace \
+              file
           fi
 
       # Targets that embed the WebUI compile the browser page to WebAssembly.
@@ -123,6 +137,10 @@ jobs:
         env:
           BERN_ANDROID_KEYSTORE_PASSWORD: ${{ (matrix.target == 'android' || matrix.target == 'wearos') && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
         run: bern package --target ${{ matrix.target }}
+
+      - name: Package AppImage
+        if: matrix.target == 'linux'
+        run: sh .github/scripts/package-appimage.sh
 
       # From cmd, so the build fetches the Windows App SDK with Windows' own
       # tar: Git's, first on the bash path, reads "D:" as a host name. The
