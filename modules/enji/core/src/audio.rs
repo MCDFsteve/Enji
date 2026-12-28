@@ -4,6 +4,7 @@
 
 #[path = "loudness.rs"]
 pub(crate) mod loudness;
+pub(crate) mod av3a;
 
 use crate::beats::{Beat, Beats};
 #[cfg(target_os = "android")]
@@ -1119,6 +1120,10 @@ impl Stream {
         self.inner.0.lock().unwrap_or_else(|e| e.into_inner()).cancelled
     }
 
+    pub(super) fn is_complete(&self) -> bool {
+        self.inner.0.lock().unwrap_or_else(|e| e.into_inner()).receipt == Receipt::Complete
+    }
+
     fn reader(&self) -> Reader {
         Reader { window: None, stream: self.clone(), at: 0 }
     }
@@ -1329,6 +1334,50 @@ impl TrackDecoder {
     }
 }
 
+/// Shared loudness and beat meter fed by both symphonia and AV3A sources.
+#[derive(Default)]
+pub(super) struct AudioMeter {
+    /// The low-pass filter of the low end, as it was after the last sample.
+    low: f32,
+    /// What follows the beat, while something listens for it.
+    beats: Option<Beats>,
+}
+
+impl AudioMeter {
+    pub(super) fn reset(&mut self) {
+        self.low = 0.0;
+        self.beats = None;
+    }
+
+    pub(super) fn feed(&mut self, samples: &[f32], channels: u16, rate: u32) {
+        let channels = channels.max(1) as usize;
+        let frames = samples.len() / channels;
+        if frames == 0 {
+            return;
+        }
+        let alpha = 1.0 - (-2.0 * std::f32::consts::PI * 150.0 / rate.max(1) as f32).exp();
+        if !FOLLOW_BEAT.load(Ordering::Relaxed) {
+            self.beats = None;
+        } else if self.beats.is_none() {
+            self.beats = Some(Beats::new(rate, BEAT_LEAD));
+        }
+        let (mut all, mut low) = (0.0f32, 0.0f32);
+        for frame in samples.chunks_exact(channels) {
+            let mono = frame.iter().sum::<f32>() / channels as f32;
+            self.low += alpha * (mono - self.low);
+            all += mono * mono;
+            low += self.low * self.low;
+            if let Some(beat) = self.beats.as_mut().and_then(|beats| beats.hear(mono)) {
+                BEAT_STRENGTH.store(beat.strength.to_bits(), Ordering::Relaxed);
+                BEAT_BPM.store(beat.bpm.to_bits(), Ordering::Relaxed);
+                BEATS.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        LEVEL.store((all / frames as f32).sqrt().to_bits(), Ordering::Relaxed);
+        BASS.store((low / frames as f32).sqrt().to_bits(), Ordering::Relaxed);
+    }
+}
+
 /// A song's samples as symphonia decodes them, for the output. A packet
 /// that does not decode is skipped; past a few in a row the song ends.
 struct Decoded {
@@ -1340,10 +1389,7 @@ struct Decoded {
     at: usize,
     /// Samples to drop after a seek, to land where it was asked.
     skip: usize,
-    /// The low-pass filter of the low end, as it was after the last sample.
-    low: f32,
-    /// What follows the beat, while something listens for it.
-    beats: Option<Beats>,
+    meter: AudioMeter,
 }
 
 impl Decoded {
@@ -1360,8 +1406,7 @@ impl Decoded {
             samples: Vec::new(),
             at: 0,
             skip: 0,
-            low: 0.0,
-            beats: None,
+            meter: AudioMeter::default(),
         };
         // The first packet tells the real layout, which a stream may not
         // have said in its header.
@@ -1372,31 +1417,7 @@ impl Decoded {
     /// The next packet of the track decoded; false at the end.
     /// The loudness of the samples just decoded, and of their low end.
     fn meter(&mut self) {
-        let channels = self.channels.max(1) as usize;
-        let frames = self.samples.len() / channels;
-        if frames == 0 {
-            return;
-        }
-        let alpha = 1.0 - (-2.0 * std::f32::consts::PI * 150.0 / self.rate.max(1) as f32).exp();
-        if !FOLLOW_BEAT.load(Ordering::Relaxed) {
-            self.beats = None;
-        } else if self.beats.is_none() {
-            self.beats = Some(Beats::new(self.rate, BEAT_LEAD));
-        }
-        let (mut all, mut low) = (0.0f32, 0.0f32);
-        for frame in self.samples.chunks_exact(channels) {
-            let mono = frame.iter().sum::<f32>() / channels as f32;
-            self.low += alpha * (mono - self.low);
-            all += mono * mono;
-            low += self.low * self.low;
-            if let Some(beat) = self.beats.as_mut().and_then(|beats| beats.hear(mono)) {
-                BEAT_STRENGTH.store(beat.strength.to_bits(), Ordering::Relaxed);
-                BEAT_BPM.store(beat.bpm.to_bits(), Ordering::Relaxed);
-                BEATS.fetch_add(1, Ordering::Relaxed);
-            }
-        }
-        LEVEL.store((all / frames as f32).sqrt().to_bits(), Ordering::Relaxed);
-        BASS.store((low / frames as f32).sqrt().to_bits(), Ordering::Relaxed);
+        self.meter.feed(&self.samples, self.channels, self.rate);
     }
 
     fn refill(&mut self) -> bool {
@@ -1473,7 +1494,7 @@ impl Source for Decoded {
         self.input.codec.reset();
         self.samples.clear();
         // The beat is found again from where it lands.
-        self.beats = None;
+        self.meter.reset();
         self.at = 0;
         self.skip = seeked.required_ts.saturating_sub(seeked.actual_ts) as usize * usize::from(self.channels);
         Ok(())
@@ -1911,7 +1932,72 @@ impl Source for TrackQueue {
     }
 }
 
-fn append_track(sink: &Sink, source: Decoded, volume: f32, gain_db: f32, start_paused: bool) {
+/// What a playing source decodes with: the ordinary symphonia decoder, or
+/// the AV3A decoder for 臻音全景声.
+enum TrackSource {
+    Symphonia(Box<Decoded>),
+    Av3a(av3a::Av3a),
+}
+
+/// Open the source for `stream`. An MP4 carrying an AV3A track (online or a
+/// downloaded file) goes to the AV3A decoder; everything else (including
+/// ordinary MP4/M4A audio) stays with symphonia.
+fn open_track(stream: &Stream) -> Result<TrackSource, String> {
+    if let Some(track) = av3a::probe_track(stream) {
+        return av3a::Av3a::open_with_track(stream, track).map(TrackSource::Av3a);
+    }
+    Decoded::open(stream).map(|decoded| TrackSource::Symphonia(Box::new(decoded)))
+}
+
+impl Iterator for TrackSource {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        match self {
+            Self::Symphonia(source) => source.next(),
+            Self::Av3a(source) => source.next(),
+        }
+    }
+}
+
+impl Source for TrackSource {
+    fn current_frame_len(&self) -> Option<usize> {
+        None
+    }
+
+    fn channels(&self) -> u16 {
+        match self {
+            Self::Symphonia(source) => source.channels(),
+            Self::Av3a(source) => source.channels(),
+        }
+    }
+
+    fn sample_rate(&self) -> u32 {
+        match self {
+            Self::Symphonia(source) => source.sample_rate(),
+            Self::Av3a(source) => source.sample_rate(),
+        }
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        match self {
+            Self::Symphonia(source) => source.total_duration(),
+            Self::Av3a(source) => source.total_duration(),
+        }
+    }
+
+    fn try_seek(&mut self, at: Duration) -> Result<(), rodio::source::SeekError> {
+        match self {
+            Self::Symphonia(source) => source.try_seek(at),
+            Self::Av3a(source) => source.try_seek(at),
+        }
+    }
+}
+
+fn append_track<S>(sink: &Sink, source: S, volume: f32, gain_db: f32, start_paused: bool)
+where
+    S: Source<Item = f32> + Send + 'static,
+{
     sink.set_volume(volume);
     if start_paused {
         sink.pause();
@@ -1936,10 +2022,10 @@ fn start_with_pause(
     gain_db: f32,
     start_paused: bool,
 ) -> Result<Sink, StartError> {
-    let source = Decoded::open(stream)
+    let source = open_track(stream)
         .map_err(|e| StartError::Decode(format!("无法解码这首歌：{e}")))?;
-    let channels = source.channels;
-    let rate = source.rate;
+    let channels = source.channels();
+    let rate = source.sample_rate();
     output
         .attach_track(channels, rate, |sink, bit_perfect| {
             let effective_gain = routed_gain(gain_db, bit_perfect);
@@ -2639,5 +2725,71 @@ mod tests {
         assert!(!inner.exclusive);
         assert!(!audio.playing());
         assert_eq!(audio.position(), 0.0);
+    }
+
+    /// Decodes a real AV3A file named by `ENJI_AV3A_FILE`: configuration,
+    /// samples, a seek into the track and a seek past its end. Ignored so the
+    /// suite needs no fixture; run with `--ignored --nocapture`.
+    #[test]
+    #[ignore = "needs ENJI_AV3A_FILE pointing to a real AV3A file"]
+    fn decodes_a_local_av3a_file() {
+        use rodio::Source;
+        use std::time::Duration;
+        let Ok(path) = std::env::var("ENJI_AV3A_FILE") else { return };
+        let assets_dir = std::env::var("ENJI_AV3A_ASSETS_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|_| super::av3a::assets_dir());
+        super::av3a::load_assets_from_dir(&assets_dir).expect("load AV3A normative assets");
+        super::av3a::set_enabled(true);
+        let len = std::fs::metadata(&path).unwrap().len();
+        let stream = Stream::from_local(std::path::PathBuf::from(&path), len);
+        assert!(super::av3a::is_av3a(&stream));
+        let mut source = super::open_track(&stream).unwrap();
+        let (rate, channels) = (source.sample_rate(), source.channels());
+        let total = source.total_duration().unwrap();
+        let want = rate as usize * usize::from(channels) * 2;
+        let mut square = 0.0f64;
+        for _ in 0..want {
+            let sample = source.next().unwrap();
+            assert!((-1.0..=1.0).contains(&sample));
+            square += f64::from(sample) * f64::from(sample);
+        }
+        let rms = (square / want as f64).sqrt();
+        assert!(rms > 0.0001, "silent AV3A output");
+        // A seek lands on the target frame and keeps producing samples.
+        source.try_seek(Duration::from_secs(100)).unwrap();
+        let after: Vec<f32> = (0..rate as usize * usize::from(channels)).map(|_| source.next().unwrap()).collect();
+        assert!(after.iter().any(|sample| *sample != 0.0));
+        let peak = after.iter().fold(0.0f32, |peak, sample| peak.max(sample.abs()));
+        let square = after.iter().map(|s| f64::from(*s) * f64::from(*s)).sum::<f64>() / after.len() as f64;
+        println!(
+            "AV3A: {rate} Hz {channels}ch total {total:?}, first 2 s rms {rms:.4}, at 100 s rms {:.4} peak {peak:.4}",
+            square.sqrt()
+        );
+        source.try_seek(Duration::from_secs_f64(total.as_secs_f64() + 5.0)).unwrap();
+        assert!(source.next().is_none());
+
+        // The same file through the progressive stream an online song uses,
+        // pushed by another thread while the source opens.
+        let progressive = Stream::new(Some(len));
+        let feeder_stream = progressive.clone();
+        let feeder_path = path.clone();
+        let feeder = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            let bytes = std::fs::read(&feeder_path).unwrap();
+            for chunk in bytes.chunks(64 * 1024) {
+                feeder_stream.push(chunk);
+            }
+            feeder_stream.finish();
+        });
+        let mut live = super::open_track(&progressive).unwrap();
+        let first: Vec<f32> = (0..rate as usize * usize::from(channels)).map(|_| live.next().unwrap()).collect();
+        assert!(first.iter().any(|sample| *sample != 0.0));
+        live.try_seek(Duration::from_secs(200)).unwrap();
+        let later: Vec<f32> = (0..rate as usize * usize::from(channels)).map(|_| live.next().unwrap()).collect();
+        assert!(later.iter().any(|sample| *sample != 0.0));
+        println!("AV3A progressive stream: opened before the file was pushed, first second and a seek to 200 s decoded");
+        drop(live);
+        feeder.join().unwrap();
     }
 }

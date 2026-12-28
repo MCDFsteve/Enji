@@ -239,6 +239,8 @@ pub mod enji {
         Jymaster,
         #[label(tr! { "zh-Hans" => "沉浸环绕声", "en" => "Immersive" })]
         Sky,
+        #[label(tr! { "zh-Hans" => "臻音全景声", "en" => "Audio Vivid" })]
+        Vivid,
     }
 
     /// What closing the window does, where the system has a place to stay.
