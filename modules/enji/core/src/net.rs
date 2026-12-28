@@ -1950,10 +1950,14 @@ const SEEK_ARRIVED: f64 = 3.0;
 const SEEK_WAIT: Duration = Duration::from_secs(20);
 /// How long after a song ended the side that follows waits to be moved on.
 const ROOM_MOVES_ON: Duration = Duration::from_secs(3);
-/// Where NetEase's web player sends what it played, and the page it says
-/// it comes from: from anywhere else the log is taken and then ignored.
-const LOG_URL: &str = "https://clientlogusf.music.163.com/weapi/feedback/weblog";
-const LOG_PAGE: &str = "https://music.163.com";
+/// Where NetEase's macOS desktop client reports playback logs: the legacy web
+/// `weapi/feedback/weblog` channel returns HTTP 200 while silently dropping
+/// play counts and listening duration. Sending desktop `eapi` logs with an
+/// `os=osx` identity updates recent plays, rankings and listening duration.
+const LOG_DOMAIN: &str = "https://clientlog.music.163.com";
+const LOG_PATH: &str = "/api/feedback/weblog";
+const LOG_PROFILE: &str = "os=osx; appver=2.3.18.1000; osver=15.0; channel=netease; versioncode=1000";
+const LOG_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) NeteaseMusic/2.3.18";
 /// How soon listening reports that could not be sent are tried again.
 const REPORT_AGAIN: Duration = Duration::from_secs(300);
 
@@ -5319,7 +5323,7 @@ impl Worker {
             .is_some_and(|reader| reader.url == url || reader.url == raw_url);
         let saved_position = self.position;
         if was_current || reader_hit {
-            self.finish_listening();
+            self.finish_listening(false);
             self.token += 1;
             self.audio.stop_sync();
             if let Some(stream) = self.stream.take() {
@@ -8209,7 +8213,7 @@ impl Worker {
         if song.id > 0 {
             self.ensure_online();
         }
-        self.finish_listening();
+        self.finish_listening(false);
         self.begin_listening(&song);
         self.room_song_ended = None;
         self.at = index;
@@ -9247,8 +9251,8 @@ impl Worker {
         }
     }
 
-    fn finish_listening(&mut self) {
-        if self.listens_loaded && self.listens.finish() {
+    fn finish_listening(&mut self, ended: bool) {
+        if self.listens_loaded && self.listens.finish(ended) {
             self.report_listens();
         }
     }
@@ -9259,12 +9263,12 @@ impl Worker {
         if self.account_sync_pending || self.uid <= 0 || !self.shared.read(|s| s.netease && s.report_listening) {
             return;
         }
-        let Some(cookie) = store::cookie() else { return };
+        let Some(cookie) = enji_kit::cookie().or_else(store::cookie) else { return };
         self.ensure_listens();
         let Some(logs) = self.listens.next_batch() else { return };
-        let (http, jobs) = (self.http().clone(), self.jobs.clone());
+        let (client, jobs) = (enji_kit::client(), self.jobs.clone());
         tokio::spawn(async move {
-            let taken = send_listens(&http, &cookie, logs).await;
+            let taken = send_listens(&client, &cookie, logs).await;
             let _ = jobs.send(Job::Reported(taken));
         });
     }
@@ -9718,13 +9722,13 @@ impl Worker {
         }
         if self.tick_sleep_timer() {
             if status.ended == Some(self.token) {
-                self.finish_listening();
+                self.finish_listening(true);
                 self.stop_at_track_end();
             }
             return;
         }
         if status.ended == Some(self.token) {
-            self.finish_listening();
+            self.finish_listening(true);
             if matches!(self.sleep_timer, SleepTimer::EndOfTrack) {
                 self.clear_sleep_timer();
                 self.stop_at_track_end();
@@ -10081,26 +10085,36 @@ fn medals_of(medals: &Value) -> Vec<Medal> {
         .collect()
 }
 
-/// Send `logs` as the web player does: whether NetEase took them.
-async fn send_listens(http: &reqwest::Client, cookie: &str, logs: Vec<Value>) -> bool {
-    let csrf = cookie.split(';').find_map(|part| part.trim().strip_prefix("__csrf=")).unwrap_or("");
-    let form = ncm_api_rs::crypto::weapi(&json!({ "logs": Value::Array(logs).to_string(), "csrf_token": csrf }));
-    let mut req = http
-        .post(format!("{LOG_URL}?csrf_token={csrf}"))
-        .header("Cookie", cookie)
-        .header("Referer", format!("{LOG_PAGE}/"))
-        .header("Origin", LOG_PAGE)
-        .header("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36");
-    if let Some(ip) = enji_kit::real_ip_header() {
-        req = req.header("X-Real-IP", &ip).header("X-Forwarded-For", &ip);
+/// The cookie header for listening reports: the signed-in account's cookie
+/// with the macOS desktop client profile appended so `clientlog.music.163.com`
+/// accepts `eapi/feedback/weblog` on every platform.
+fn listen_cookie(cookie: &str) -> String {
+    let cookie = cookie.trim().trim_end_matches(';').trim_end();
+    if cookie.is_empty() {
+        LOG_PROFILE.to_string()
+    } else {
+        format!("{cookie}; {LOG_PROFILE}")
     }
-    let answer = req
-        .form(&form)
-        .send()
-        .await;
-    let Ok(answer) = answer else { return false };
-    let text = answer.text().await.unwrap_or_default();
-    serde_json::from_str::<Value>(&text).is_ok_and(|said| said["code"].as_i64() == Some(200))
+}
+
+fn listen_options(cookie: &str) -> RequestOption {
+    let mut options = enji_kit::request_option(CryptoType::Eapi);
+    options.domain = Some(LOG_DOMAIN.to_string());
+    options.ua = Some(LOG_AGENT.to_string());
+    options.cookie = Some(listen_cookie(cookie));
+    options.e_r = Some(false);
+    options
+}
+
+/// Send `logs` via NetEase's desktop `eapi` feedback channel: whether NetEase
+/// took them.
+async fn send_listens(client: &ApiClient, cookie: &str, logs: Vec<Value>) -> bool {
+    let body = json!({ "logs": Value::Array(logs).to_string() });
+    let options = listen_options(cookie);
+    matches!(
+        client.request(LOG_PATH, body, options).await,
+        Ok(r) if r.body["code"].as_i64() == Some(200)
+    )
 }
 
 /// A call to the room's service: what it answered in `data`, or its code
@@ -10717,6 +10731,26 @@ mod song_url_tests {
     }
 
     #[test]
+    fn listening_reports_use_the_desktop_eapi_profile() {
+        use super::{LOG_AGENT, LOG_DOMAIN, LOG_PROFILE, listen_cookie, listen_options};
+        use ncm_api_rs::CryptoType;
+
+        assert_eq!(listen_cookie("MUSIC_U=abc"), format!("MUSIC_U=abc; {LOG_PROFILE}"));
+        assert_eq!(listen_cookie("  MUSIC_U=abc; "), format!("MUSIC_U=abc; {LOG_PROFILE}"));
+        assert_eq!(listen_cookie("  ; "), LOG_PROFILE);
+
+        let options = listen_options("MUSIC_U=abc; __csrf=xyz");
+        assert_eq!(options.crypto, CryptoType::Eapi);
+        assert_eq!(options.domain.as_deref(), Some(LOG_DOMAIN));
+        assert_eq!(options.ua.as_deref(), Some(LOG_AGENT));
+        assert_eq!(options.e_r, Some(false));
+        let cookie = options.cookie.as_deref().unwrap_or("");
+        assert!(cookie.contains("MUSIC_U=abc"));
+        assert!(cookie.contains("__csrf=xyz"));
+        assert!(cookie.contains("os=osx"));
+    }
+
+    #[test]
     fn the_shown_format_is_the_encode_served_with_its_sample_rate() {
         assert_eq!(
             streamed(&json!({"type": "flac", "br": 3139782, "sr": 96000, "level": "jyeffect"})),
@@ -10854,6 +10888,68 @@ mod live_quality_tests {
         if streak > 0 {
             println!("streak: {answered}/{streak} enhanced-tier requests answered with an address");
         }
+    }
+}
+
+/// Sends a real `startplay` + `play` pair through `send_listens` and checks
+/// that NetEase records it in both recent plays and `user_record` (`playCount`).
+/// Ignored so the test suite stays offline; run with:
+/// `ENJI_LIVE_LISTENS=1 ENJI_SONG=<id> cargo test -p enji-core --lib live_listens -- --ignored --nocapture`
+#[cfg(test)]
+mod live_listens_tests {
+    use super::send_listens;
+    use crate::listens::{played, started};
+    use enji_kit::store;
+    use std::time::Duration;
+
+    #[tokio::test]
+    #[ignore = "reports a real listening event to the signed-in NetEase account"]
+    async fn reports_startplay_and_play_into_recent_and_rankings() {
+        if std::env::var("ENJI_LIVE_LISTENS").as_deref() != Ok("1") {
+            return;
+        }
+        let cookie = store::cookie().expect("signed-in NetEase cookie");
+        let client = enji_kit::client();
+        let status = client.login_status(&enji_kit::query()).await.expect("login_status");
+        let uid = status.body["profile"]["userId"]
+            .as_i64()
+            .or_else(|| status.body["data"]["profile"]["userId"].as_i64())
+            .expect("signed-in uid");
+        let song_id: i64 = std::env::var("ENJI_SONG")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(39224659);
+
+        let all_query = enji_kit::query().param("uid", &uid.to_string()).param("type", "0");
+        let before = client.user_record(&all_query).await.expect("user_record before");
+        let before_count = before.body["allData"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|r| r["song"]["id"].as_i64() == Some(song_id)))
+            .and_then(|r| r["playCount"].as_i64())
+            .unwrap_or(0);
+
+        assert!(send_listens(&client, &cookie, vec![started(song_id)]).await, "startplay accepted");
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let play_event = played(song_id, 120, true).expect("play report");
+        assert!(send_listens(&client, &cookie, vec![play_event]).await, "play accepted");
+
+        tokio::time::sleep(Duration::from_secs(4)).await;
+
+        let recent = client
+            .record_recent_song(&enji_kit::query().param("limit", "5"))
+            .await
+            .expect("record_recent_song");
+        let recent_top = recent.body["data"]["list"][0]["data"]["id"].as_i64();
+        let after = client.user_record(&all_query).await.expect("user_record after");
+        let after_count = after.body["allData"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|r| r["song"]["id"].as_i64() == Some(song_id)))
+            .and_then(|r| r["playCount"].as_i64())
+            .unwrap_or(0);
+
+        println!("song {song_id}: recent_top={recent_top:?}, playCount {before_count} -> {after_count}");
+        assert_eq!(recent_top, Some(song_id), "song should appear at top of recent plays");
+        assert!(after_count > before_count, "playCount should increment ({before_count} -> {after_count})");
     }
 }
 

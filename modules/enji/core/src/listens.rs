@@ -1,9 +1,9 @@
-//! What was listened to, told to NetEase the way its web player tells it:
-//! that a song started, and when it stopped, the seconds it really played,
-//! leaving out what was sought past or paused. The account's play counts,
-//! rankings and annual report are made of these. Reports wait in
-//! `listens.json` for the network, and the song playing when Enji closes is
-//! reported the next time it starts.
+//! What was listened to, told to NetEase the way its macOS desktop client
+//! tells it: that a song started (`startplay`), and when it stopped (`play`),
+//! the seconds it really played, leaving out what was sought past or paused.
+//! The account's recent plays, play counts, rankings and annual report are
+//! made of these. Reports wait in `listens.json` for the network, and the song
+//! playing when Enji closes is reported the next time it starts.
 
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
@@ -28,20 +28,70 @@ struct Playing {
 }
 
 /// That the song `id` started.
-fn started(id: i64) -> Value {
-    json!({ "action": "startPlay", "json": { "mainSite": "2", "mainSiteWeb": "2", "id": id.to_string(), "type": "song", "content": "" } })
+pub(crate) fn started(id: i64) -> Value {
+    json!({
+        "action": "startplay",
+        "json": {
+            "id": id,
+            "type": "song",
+            "source": "list",
+            "sourceid": "0",
+            "content": "",
+        },
+    })
+}
+
+/// That the song `id` finished playing after `seconds` of actual listening.
+pub(crate) fn played(id: i64, seconds: i64, ended: bool) -> Option<Value> {
+    (seconds > 0).then(|| {
+        json!({
+            "action": "play",
+            "json": {
+                "id": id,
+                "type": "song",
+                "source": "list",
+                "sourceid": "0",
+                "time": seconds,
+                "end": if ended { "playend" } else { "ui" },
+                "wifi": 0,
+                "download": 0,
+                "mainsite": 1,
+                "content": "",
+            },
+        })
+    })
+}
+
+/// Parse an integer song/duration field stored as either a number or string.
+fn parse_i64(value: &Value) -> Option<i64> {
+    value.as_i64().or_else(|| value.as_str().and_then(|s| s.parse().ok()))
+}
+
+/// Upgrade queued reports left by older versions (legacy web `startPlay` /
+/// `play` without `end` or `source`) to the desktop `eapi` payload shape.
+fn migrate(entry: Value) -> Value {
+    let action = entry["action"].as_str().unwrap_or("");
+    let payload = &entry["json"];
+    if action == "startPlay"
+        && let Some(id) = parse_i64(&payload["id"])
+    {
+        return started(id);
+    }
+    if action == "play"
+        && payload["end"].is_null()
+        && let (Some(id), Some(time)) = (parse_i64(&payload["id"]), parse_i64(&payload["time"]))
+        && let Some(upgraded) = (Playing { id, seconds: time as f64, at: 0.0 }).report(false)
+    {
+        return upgraded;
+    }
+    entry
 }
 
 impl Playing {
-    /// Its report, if it was heard at all.
-    fn report(&self) -> Option<Value> {
-        let time = self.seconds.round() as i64;
-        (time > 0).then(|| {
-            json!({
-                "action": "play",
-                "json": { "mainSite": "2", "mainSiteWeb": "2", "id": self.id.to_string(), "type": "song", "content": "", "time": time, "wifi": 0, "download": 0 },
-            })
-        })
+    /// Its report, if it was heard at all. `ended` is true when the track
+    /// reached its natural end, and false when playback switched or stopped.
+    fn report(&self, ended: bool) -> Option<Value> {
+        played(self.id, self.seconds.round() as i64, ended)
     }
 }
 
@@ -62,10 +112,14 @@ impl Listens {
     }
 
     fn from_json(saved: &Value) -> Self {
-        let mut listens = Listens { waiting: saved["waiting"].as_array().cloned().unwrap_or_default(), ..Listens::default() };
+        let waiting = saved["waiting"]
+            .as_array()
+            .map(|items| items.iter().cloned().map(migrate).collect())
+            .unwrap_or_default();
+        let mut listens = Listens { waiting, ..Listens::default() };
         let left = &saved["playing"];
         if let (Some(id), Some(seconds)) = (left["id"].as_i64(), left["seconds"].as_f64()) {
-            listens.waiting.extend(Playing { id, seconds, at: 0.0 }.report());
+            listens.waiting.extend(Playing { id, seconds, at: 0.0 }.report(false));
         }
         listens
     }
@@ -102,9 +156,10 @@ impl Listens {
     }
 
     /// The playing song stopped: true when that gave a report to send.
-    pub fn finish(&mut self) -> bool {
+    /// `ended` is true when the song finished naturally, false when skipped or stopped.
+    pub fn finish(&mut self, ended: bool) -> bool {
         let Some(song) = self.playing.take() else { return false };
-        let report = song.report();
+        let report = song.report(ended);
         let reported = report.is_some();
         self.waiting.extend(report);
         self.trim();
@@ -178,20 +233,49 @@ mod tests {
     fn a_song_says_it_started_then_how_long_it_played() {
         let mut listens = quiet();
         listens.begin(42);
-        assert_eq!(listens.waiting[0]["action"], "startPlay");
-        assert_eq!(listens.waiting[0]["json"]["id"], "42");
-        assert_eq!(listens.waiting[0]["json"]["mainSite"], "2");
+        assert_eq!(listens.waiting[0]["action"], "startplay");
+        assert_eq!(listens.waiting[0]["json"]["id"], 42);
+        assert_eq!(listens.waiting[0]["json"]["type"], "song");
+        assert_eq!(listens.waiting[0]["json"]["source"], "list");
+        assert_eq!(listens.waiting[0]["json"]["sourceid"], "0");
         assert!(listens.waiting[0]["json"]["time"].is_null());
-        let finished = Playing { id: 42, seconds: 199.6, at: 199.6 }.report().unwrap();
+        let finished = Playing { id: 42, seconds: 199.6, at: 199.6 }.report(true).unwrap();
         assert_eq!(finished["action"], "play");
-        assert_eq!(finished["json"]["id"], "42");
+        assert_eq!(finished["json"]["id"], 42);
         assert_eq!(finished["json"]["type"], "song");
+        assert_eq!(finished["json"]["source"], "list");
+        assert_eq!(finished["json"]["sourceid"], "0");
         assert_eq!(finished["json"]["time"], 200);
+        assert_eq!(finished["json"]["end"], "playend");
+        assert_eq!(finished["json"]["mainsite"], 1);
+        let skipped = Playing { id: 42, seconds: 60.0, at: 60.0 }.report(false).unwrap();
+        assert_eq!(skipped["json"]["end"], "ui");
     }
 
     #[test]
     fn a_song_never_heard_has_no_report() {
-        assert!(Playing { id: 1, seconds: 0.2, at: 0.2 }.report().is_none());
+        assert!(Playing { id: 1, seconds: 0.2, at: 0.2 }.report(true).is_none());
+    }
+
+    #[test]
+    fn legacy_web_reports_are_migrated_on_load() {
+        let saved = json!({
+            "waiting": [
+                { "action": "startPlay", "json": { "mainSite": "2", "mainSiteWeb": "2", "id": "42", "type": "song", "content": "" } },
+                { "action": "play", "json": { "mainSite": "2", "mainSiteWeb": "2", "id": "42", "type": "song", "content": "", "time": 120, "wifi": 0, "download": 0 } }
+            ],
+            "playing": null
+        });
+        let loaded = Listens::from_json(&saved);
+        assert_eq!(loaded.waiting.len(), 2);
+        assert_eq!(loaded.waiting[0]["action"], "startplay");
+        assert_eq!(loaded.waiting[0]["json"]["id"], 42);
+        assert_eq!(loaded.waiting[0]["json"]["source"], "list");
+        assert_eq!(loaded.waiting[1]["action"], "play");
+        assert_eq!(loaded.waiting[1]["json"]["id"], 42);
+        assert_eq!(loaded.waiting[1]["json"]["time"], 120);
+        assert_eq!(loaded.waiting[1]["json"]["end"], "ui");
+        assert_eq!(loaded.waiting[1]["json"]["mainsite"], 1);
     }
 
     #[test]
@@ -220,8 +304,9 @@ mod tests {
         let after = Listens::from_json(&before.to_json());
         assert!(after.playing.is_none());
         assert_eq!(after.waiting.len(), 2);
-        assert_eq!(after.waiting[1]["json"]["id"], "9");
+        assert_eq!(after.waiting[1]["json"]["id"], 9);
         assert_eq!(after.waiting[1]["json"]["time"], 95);
+        assert_eq!(after.waiting[1]["json"]["end"], "ui");
     }
 
     #[test]
