@@ -43,7 +43,7 @@ use enji_protocol::enji::{
     Playlist, Plugin, Profile, Quality, RuntimeLogLevel, ShortcutNotice, Song, SongArtist, SongOrder,
     Source, State, TogetherUser, TopRange, User,
 };
-use ncm_api_rs::{ApiClient, ApiResponse, CryptoType, NcmError, util::config::choose_user_agent};
+use ncm_api_rs::{ApiClient, ApiResponse, CryptoType, NcmError, RequestOption, util::config::choose_user_agent};
 use rand::Rng;
 use serde_json::{json, Value};
 use std::{
@@ -714,8 +714,12 @@ fn state_from_settings(saved: &Value) -> State {
         quality: match pick("quality").as_str() {
             "Standard" => Quality::Standard,
             "Higher" => Quality::Higher,
+            "Exhigh" => Quality::Exhigh,
             "Lossless" => Quality::Lossless,
             "Hires" => Quality::Hires,
+            "Jyeffect" => Quality::Jyeffect,
+            "Jymaster" => Quality::Jymaster,
+            "Sky" => Quality::Sky,
             _ => Quality::Exhigh,
         },
         show_translation: saved["show_translation"].as_bool().unwrap_or(true),
@@ -1179,21 +1183,81 @@ async fn retried<T, F: Future<Output = Result<T, NcmError>>>(waits: &[Duration],
     call().await
 }
 
+const SONG_URL_PATH: &str = "/api/song/enhance/player/url/v1";
+
+/// The eapi client fields that ask for 高清臻音, 超清母带 and 沉浸环绕声 and are
+/// answered with them: one consistent Android client fingerprint, including
+/// the user agent. The desktop profile is quietly served plain lossless for
+/// these tiers. Only the song address request adds these fields; the account
+/// cookie and the shared client keep the desktop profile the rest of the app
+/// signs in with.
+const ENHANCED_PROFILE: &str = "os=android; appver=9.5.61; osver=14; channel=xiaomi";
+
+/// The enhanced tiers above Hi-Res: asked as `jyeffect`, `jymaster` or `sky`.
+fn enhanced(level: &str) -> bool {
+    matches!(level, "jyeffect" | "jymaster" | "sky")
+}
+
+/// The body of the song address request for `level`: lossless tiers ask for
+/// FLAC, the rest for MP3. `sky` asks for the stereo rendering (`ste`), as the
+/// service's default is 5.1 and this player outputs stereo.
+fn song_url_body(id: &str, level: &str) -> Value {
+    let lossless = matches!(level, "lossless" | "hires" | "jyeffect" | "jymaster" | "sky");
+    let mut body = json!({
+        "ids": format!("[{id}]"),
+        "level": level,
+        "encodeType": if lossless { "flac" } else { "mp3" },
+    });
+    if level == "sky" {
+        body["immerseType"] = json!("ste");
+    }
+    body
+}
+
+/// The cookie header for a song address request: the signed-in account's
+/// cookie, with the Android client fields appended for an enhanced tier.
+fn song_url_cookie(level: &str, account: Option<&str>) -> Option<String> {
+    if !enhanced(level) {
+        return None;
+    }
+    let account = account.unwrap_or("").trim().trim_end_matches(';').trim_end();
+    Some(if account.is_empty() {
+        ENHANCED_PROFILE.to_string()
+    } else {
+        format!("{account}; {ENHANCED_PROFILE}")
+    })
+}
+
+/// The user agent a song address request names: the desktop client's, except
+/// for an enhanced tier, which uses the same Android client its fields name.
+fn song_url_agent(level: &str) -> &'static str {
+    if enhanced(level) { "android" } else { "pc" }
+}
+
+fn song_url_options(level: &str) -> RequestOption {
+    let mut options = enji_kit::request_option(CryptoType::Eapi);
+    // The client's cookies call it a Windows PC, on every system. Beside
+    // them its default user agent, an iPhone's, gets half of these calls
+    // refused; the desktop one none in thirty.
+    options.ua = Some(choose_user_agent("api", song_url_agent(level)).to_string());
+    // The cookie signed in now, from memory: the cookie file may lag behind a
+    // recent sign-in or account switch.
+    options.cookie = song_url_cookie(level, enji_kit::cookie().as_deref());
+    options
+}
+
 /// The answer to where the song `name` plays from, or what to tell the
 /// listener: a refusal is tried again, and shown only if it lasts.
 pub(crate) async fn song_url(client: &ApiClient, name: &str, id: &str, level: &str) -> Result<ApiResponse, String> {
-    let mut query = enji_kit::query().param("id", id).param("level", level);
-    // The client's cookies call it a Windows PC, on every system. Beside
-    // them its default user agent, an iPhone's, gets half of these calls
-    // refused; this one none in thirty.
-    query.ua = Some(choose_user_agent("api", "pc").to_string());
-    retried(&SONG_URL_WAITS, || client.song_url_v1(&query)).await.map_err(|e| match e {
+    let body = song_url_body(id, level);
+    let options = song_url_options(level);
+    retried(&SONG_URL_WAITS, || client.request(SONG_URL_PATH, body.clone(), options.clone())).await.map_err(|e| match e {
         NcmError::InvalidParam(_) => format!("网易云暂时取不到《{name}》的音源，请稍后再试"),
         e => format!("取不到《{name}》的音源：{e}"),
     })
 }
 
-/// The level `song_url_v1` takes for `quality`.
+/// The level the song address request takes for `quality`.
 fn level(quality: Quality) -> &'static str {
     match quality {
         Quality::Standard => "standard",
@@ -1201,6 +1265,9 @@ fn level(quality: Quality) -> &'static str {
         Quality::Exhigh => "exhigh",
         Quality::Lossless => "lossless",
         Quality::Hires => "hires",
+        Quality::Jyeffect => "jyeffect",
+        Quality::Jymaster => "jymaster",
+        Quality::Sky => "sky",
     }
 }
 
@@ -9725,17 +9792,22 @@ fn sung(s: &mut State) {
     s.lyrics_near = before.into_iter().rev().chain(after).collect();
 }
 
-/// How NetEase streams a song, such as `FLAC · 900 kbps`, from the address
-/// it handed over.
+/// How NetEase streams a song, such as `FLAC · 3139 kbps · 96 kHz`, from the
+/// address it handed over. The format and sample rate are what was served,
+/// which can be below the level asked for, so the line shows the real encode.
 fn streamed(data: &serde_json::Value) -> String {
     let kind = data["type"].as_str().unwrap_or("").to_uppercase();
     let kbps = data["br"].as_i64().unwrap_or(0) / 1000;
+    let rate = data["sr"].as_u64().and_then(|rate| u32::try_from(rate).ok()).unwrap_or(0);
     let mut parts = Vec::new();
     if !kind.is_empty() {
         parts.push(kind);
     }
     if kbps > 0 {
         parts.push(format!("{kbps} kbps"));
+    }
+    if rate > 0 {
+        parts.push(local::kilohertz(rate));
     }
     parts.join(" · ")
 }
@@ -10449,11 +10521,114 @@ mod tests {
 
 #[cfg(test)]
 mod song_url_tests {
-    use super::retried;
+    use super::{ENHANCED_PROFILE, level, retried, song_url_agent, song_url_body, song_url_cookie, streamed};
+    use enji_protocol::enji::Quality;
     use ncm_api_rs::NcmError;
+    use serde_json::json;
     use std::{cell::Cell, time::Duration};
 
     const WAITS: [Duration; 3] = [Duration::ZERO; 3];
+
+    #[test]
+    fn every_quality_maps_to_the_level_the_service_takes() {
+        for (quality, name) in [
+            (Quality::Standard, "standard"),
+            (Quality::Higher, "higher"),
+            (Quality::Exhigh, "exhigh"),
+            (Quality::Lossless, "lossless"),
+            (Quality::Hires, "hires"),
+            (Quality::Jyeffect, "jyeffect"),
+            (Quality::Jymaster, "jymaster"),
+            (Quality::Sky, "sky"),
+        ] {
+            assert_eq!(level(quality), name);
+        }
+    }
+
+    #[test]
+    fn lossless_tiers_ask_for_flac_and_lossy_tiers_for_mp3() {
+        for name in ["lossless", "hires", "jyeffect", "jymaster", "sky"] {
+            let body = song_url_body("42", name);
+            assert_eq!(body["ids"], "[42]");
+            assert_eq!(body["level"], name);
+            assert_eq!(body["encodeType"], "flac", "{name}");
+        }
+        for name in ["standard", "higher", "exhigh"] {
+            let body = song_url_body("42", name);
+            assert_eq!(body["encodeType"], "mp3", "{name}");
+            assert!(body.get("immerseType").is_none(), "{name}");
+        }
+    }
+
+    #[test]
+    fn sky_asks_for_the_stereo_rendering() {
+        // The service's default `sky` stream is 5.1; this player outputs
+        // stereo, so the stereo rendering (`ste`) is asked for instead.
+        assert_eq!(song_url_body("42", "sky")["immerseType"], "ste");
+        for name in ["hires", "jyeffect", "jymaster"] {
+            assert!(song_url_body("42", name).get("immerseType").is_none(), "{name}");
+        }
+    }
+
+    #[test]
+    fn only_enhanced_tiers_use_the_android_client_fields() {
+        let cookie = song_url_cookie("jymaster", Some("MUSIC_U=abc")).unwrap();
+        assert_eq!(cookie, format!("MUSIC_U=abc; {ENHANCED_PROFILE}"));
+        let cookie = song_url_cookie("sky", Some("  MUSIC_U=abc; ")).unwrap();
+        assert_eq!(cookie, format!("MUSIC_U=abc; {ENHANCED_PROFILE}"));
+        assert!(song_url_cookie("sky", None).is_some_and(|cookie| cookie == ENHANCED_PROFILE));
+        assert!(song_url_cookie("sky", Some("  ; ")).is_some_and(|cookie| cookie == ENHANCED_PROFILE));
+        // One consistent Android client fingerprint, user agent included.
+        assert!(ENHANCED_PROFILE.contains("os=android"));
+        assert!(ENHANCED_PROFILE.contains("appver=9.5.61"));
+        assert!(ENHANCED_PROFILE.contains("osver=14"));
+        assert!(ENHANCED_PROFILE.contains("channel=xiaomi"));
+        for name in ["standard", "higher", "exhigh", "lossless", "hires"] {
+            assert_eq!(song_url_cookie(name, Some("MUSIC_U=abc")), None, "{name}");
+            assert_eq!(song_url_agent(name), "pc", "{name}");
+        }
+        for name in ["jyeffect", "jymaster", "sky"] {
+            assert!(song_url_cookie(name, Some("MUSIC_U=abc")).is_some(), "{name}");
+            assert_eq!(song_url_agent(name), "android", "{name}");
+        }
+    }
+
+    #[test]
+    fn the_shown_format_is_the_encode_served_with_its_sample_rate() {
+        assert_eq!(
+            streamed(&json!({"type": "flac", "br": 3139782, "sr": 96000, "level": "jyeffect"})),
+            "FLAC · 3139 kbps · 96 kHz"
+        );
+        assert_eq!(
+            streamed(&json!({"type": "mp3", "br": 320002, "sr": 44100, "level": "exhigh"})),
+            "MP3 · 320 kbps · 44.1 kHz"
+        );
+        assert_eq!(streamed(&json!({"type": "flac", "br": 1027934, "sr": 0})), "FLAC · 1027 kbps");
+        // A sample rate that does not fit must not truncate into a made-up one.
+        assert_eq!(streamed(&json!({"type": "flac", "br": 1027934, "sr": 5_000_000_000u64})), "FLAC · 1027 kbps");
+    }
+
+    #[test]
+    fn quality_settings_roundtrip_through_the_saved_names() {
+        use super::{settings_value, state_from_settings};
+        for quality in [
+            Quality::Standard,
+            Quality::Higher,
+            Quality::Exhigh,
+            Quality::Lossless,
+            Quality::Hires,
+            Quality::Jyeffect,
+            Quality::Jymaster,
+            Quality::Sky,
+        ] {
+            let saved = json!({"quality": format!("{quality:?}")});
+            assert_eq!(state_from_settings(&saved).quality, quality);
+        }
+        assert_eq!(state_from_settings(&json!({"quality": "Unknown"})).quality, Quality::Exhigh);
+        let mut state = state_from_settings(&json!({"quality": "Jymaster"}));
+        state.quality = Quality::Sky;
+        assert_eq!(settings_value(&state)["quality"], "Sky");
+    }
 
     fn refused() -> NcmError {
         NcmError::InvalidParam("Unknown error".into())
@@ -10493,6 +10668,67 @@ mod song_url_tests {
         .await;
         assert!(matches!(answer, Err(NcmError::Timeout(_))));
         assert_eq!(calls.get(), 1);
+    }
+}
+
+/// Asks the live service with the signed-in account's cookie; ignored so the
+/// test suite stays offline. Run one explicitly:
+/// `ENJI_LIVE_QUALITY=1 cargo test -p enji-core --lib live_quality -- --ignored --nocapture`
+#[cfg(test)]
+mod live_quality_tests {
+    use super::{level, song_url, streamed};
+    use enji_protocol::enji::Quality;
+    use std::time::Duration;
+
+    #[tokio::test]
+    #[ignore = "asks the live service with the signed-in account"]
+    async fn asks_every_tier_for_a_song_and_reports_what_was_served() {
+        if std::env::var("ENJI_LIVE_QUALITY").as_deref() != Ok("1") {
+            return;
+        }
+        let id = std::env::var("ENJI_SONG").unwrap_or_else(|_| "16431842".to_string());
+        let client = enji_kit::client();
+        for quality in [
+            Quality::Standard,
+            Quality::Higher,
+            Quality::Exhigh,
+            Quality::Lossless,
+            Quality::Hires,
+            Quality::Jyeffect,
+            Quality::Jymaster,
+            Quality::Sky,
+        ] {
+            let name = level(quality);
+            let response = song_url(&client, "probe", &id, name).await.expect("song address");
+            let data = &response.body["data"][0];
+            println!(
+                "asked {name:9} -> served {:7} type {:4} br {:>7} sr {:>6} size {:>9} trial {} — {}",
+                data["level"].as_str().unwrap_or("-"),
+                data["type"].as_str().unwrap_or("-"),
+                data["br"].as_i64().unwrap_or(0),
+                data["sr"].as_i64().unwrap_or(0),
+                data["size"].as_i64().unwrap_or(0),
+                !data["freeTrialInfo"].is_null(),
+                streamed(data),
+            );
+            tokio::time::sleep(Duration::from_millis(900)).await;
+        }
+        let streak: usize = std::env::var("ENJI_LIVE_STREAK").ok().and_then(|value| value.parse().ok()).unwrap_or(0);
+        let mut answered = 0usize;
+        for round in 0..streak {
+            let name = ["jyeffect", "jymaster", "sky"][round % 3];
+            let response = match song_url(&client, "streak", &id, name).await {
+                Ok(response) => response,
+                Err(error) => panic!("streak round {round} ({name}): {error}"),
+            };
+            let data = &response.body["data"][0];
+            assert!(!data["url"].as_str().unwrap_or("").is_empty(), "streak round {round} ({name}): no address");
+            answered += 1;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        if streak > 0 {
+            println!("streak: {answered}/{streak} enhanced-tier requests answered with an address");
+        }
     }
 }
 

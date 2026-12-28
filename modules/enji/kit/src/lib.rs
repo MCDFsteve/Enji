@@ -114,6 +114,20 @@ pub fn client() -> ApiClient {
     created
 }
 
+/// The cookie of the account signed in now, as kept in memory: `None` when
+/// signed out. Unlike reading the cookie file again, this follows `set_cookie`
+/// at once and does no disk I/O on the caller's thread.
+pub fn cookie() -> Option<String> {
+    let mut slot = current().write().unwrap_or_else(|e| e.into_inner());
+    if slot.cookie_set {
+        return slot.cookie.clone();
+    }
+    let saved = store::cookie();
+    slot.cookie = saved.clone();
+    slot.cookie_set = true;
+    saved
+}
+
 /// Sign the client in with an account's cookie, or out with `None`.
 /// Reuses the existing HTTP client when updating to a new cookie instead of
 /// allocating a second `reqwest::Client` and TLS root store.
