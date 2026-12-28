@@ -132,6 +132,20 @@ javascript = true
 channels = ["ipc"]
 web_ui = "web_ui"
 
+[targets.linux-qt]
+platform = "linux"
+ui = "qt"
+javascript = true
+channels = ["ipc"]
+web_ui = "web_ui"
+
+[targets.linux-md3e]
+platform = "linux"
+ui = "gpui-md3e"
+javascript = true
+channels = ["ipc"]
+web_ui = "web_ui"
+
 [targets.web_ui]
 ui = "web"
 platform = "browser"

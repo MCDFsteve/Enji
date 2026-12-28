@@ -32,8 +32,12 @@ jobs:
           - { name: Windows ARM, os: windows-11-arm, target: windows, key: windows-arm64 }
           - { name: Android, os: ubuntu-24.04, target: android, key: android }
           - { name: Wear OS, os: ubuntu-24.04, target: wearos, key: wearos }
-          - { name: Linux, os: ubuntu-24.04, target: linux, key: linux-x64 }
-          - { name: Linux ARM, os: ubuntu-24.04-arm, target: linux, key: linux-arm64 }
+          - { name: "Linux x64 (GTK / GNOME)", os: ubuntu-24.04, target: linux, key: linux-x64-gtk, linux_ui: gtk }
+          - { name: "Linux arm64 (GTK / GNOME)", os: ubuntu-24.04-arm, target: linux, key: linux-arm64-gtk, linux_ui: gtk }
+          - { name: "Linux x64 (Qt / KDE)", os: ubuntu-24.04, target: linux-qt, key: linux-x64-qt, linux_ui: qt }
+          - { name: "Linux arm64 (Qt / KDE)", os: ubuntu-24.04-arm, target: linux-qt, key: linux-arm64-qt, linux_ui: qt }
+          - { name: "Linux x64 (MD3E)", os: ubuntu-24.04, target: linux-md3e, key: linux-x64-md3e, linux_ui: md3e }
+          - { name: "Linux arm64 (MD3E)", os: ubuntu-24.04-arm, target: linux-md3e, key: linux-arm64-md3e, linux_ui: md3e }
     steps:
       - uses: actions/checkout@v4
 
@@ -60,34 +64,72 @@ jobs:
           workspaces: . -> target
 
       # The Bern CLI keeps credentials in the Secret Service over D-Bus;
-      # the Linux app also needs GTK, libadwaita, WebKit for the annual
-      # report and ALSA.
+      # Android/Wear OS still build host tools on Linux, while each Linux UI
+      # backend (GTK, Qt 6, GPUI MD3E) installs its own toolkit libraries plus
+      # the common AppImage packaging utilities.
       - name: Linux libraries
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libdbus-1-dev libasound2-dev pkg-config
-          if [ "${{ matrix.target }}" = linux ]; then
+          if [ -n "${{ matrix.linux_ui }}" ]; then
             sudo apt-get install -y \
-              libgtk-4-dev \
-              libadwaita-1-dev \
-              libwebkitgtk-6.0-dev \
               libasound2-plugins \
               libpulse0 \
               libglib2.0-bin \
-              librsvg2-common \
-              bubblewrap \
-              xdg-dbus-proxy \
               dbus-x11 \
               patchelf \
               xvfb \
               strace \
               file
           fi
+          case "${{ matrix.linux_ui }}" in
+            gtk)
+              sudo apt-get install -y \
+                libgtk-4-dev \
+                libadwaita-1-dev \
+                libwebkitgtk-6.0-dev \
+                librsvg2-common \
+                bubblewrap \
+                xdg-dbus-proxy
+              ;;
+            qt)
+              sudo apt-get install -y \
+                cmake \
+                ninja-build \
+                g++ \
+                libssl-dev \
+                libgl-dev \
+                qt6-base-dev \
+                qt6-declarative-dev \
+                qt6-svg-dev \
+                qt6-wayland-dev \
+                qt6-webengine-dev \
+                qml6-module-qtquick \
+                qml6-module-qtquick-controls \
+                qml6-module-qtquick-layouts \
+                qml6-module-qtquick-templates \
+                qml6-module-qtquick-window \
+                qml6-module-qtquick-shapes \
+                qml6-module-qtwebengine \
+                qt6ct
+              ;;
+            md3e)
+              sudo apt-get install -y \
+                libssl-dev \
+                libxkbcommon-dev \
+                libxkbcommon-x11-dev \
+                libwayland-dev \
+                libxcb1-dev \
+                libfontconfig1-dev \
+                libfreetype6-dev \
+                libvulkan1
+              ;;
+          esac
 
       # Targets that embed the WebUI compile the browser page to WebAssembly.
       - name: WebUI target
-        if: matrix.target == 'macos' || matrix.target == 'android' || matrix.target == 'windows' || matrix.target == 'linux'
+        if: matrix.target == 'macos' || matrix.target == 'android' || matrix.target == 'windows' || matrix.linux_ui != ''
         shell: bash
         run: rustup target add wasm32-unknown-unknown
 
@@ -139,8 +181,61 @@ jobs:
         run: bern package --target ${{ matrix.target }}
 
       - name: Package AppImage
-        if: matrix.target == 'linux'
-        run: sh .github/scripts/package-appimage.sh
+        if: matrix.linux_ui != ''
+        run: sh .github/scripts/package-appimage.sh --ui "${{ matrix.linux_ui }}"
+
+      - name: Rename and recompress Linux packages
+        if: matrix.linux_ui != ''
+        shell: bash
+        run: |
+          shopt -s nullglob
+          recompress_tar_xz() {
+            local src="$1"
+            local dst="$2"
+            local tmp
+            tmp=$(mktemp -d)
+            tar -xzf "$src" -C "$tmp"
+            local entries=("$tmp"/*)
+            XZ_OPT='-9e -T0' tar -cJf "$dst" -C "$tmp" -- "${entries[@]#$tmp/}"
+            rm -rf "$tmp" "$src"
+          }
+          renamed=0
+          for f in target/bern/dist/*; do
+            case "${{ matrix.linux_ui }}" in
+              gtk)
+                if [[ "$f" == *.tar.gz ]]; then
+                  recompress_tar_xz "$f" "${f%.tar.gz}-gtk-gnome.tar.xz"
+                  renamed=$((renamed + 1))
+                elif [[ "$f" == *.deb ]]; then
+                  mv "$f" "${f%.deb}-gtk-gnome.deb"
+                  renamed=$((renamed + 1))
+                fi
+                ;;
+              qt)
+                if [[ "$f" == *-qt.tar.gz ]]; then
+                  recompress_tar_xz "$f" "${f%-qt.tar.gz}-qt-kde.tar.xz"
+                  renamed=$((renamed + 1))
+                elif [[ "$f" == *-qt.deb ]]; then
+                  mv "$f" "${f%-qt.deb}-qt-kde.deb"
+                  renamed=$((renamed + 1))
+                fi
+                ;;
+              md3e)
+                if [[ "$f" == *.tar.gz ]]; then
+                  recompress_tar_xz "$f" "${f%.tar.gz}-md3e.tar.xz"
+                  renamed=$((renamed + 1))
+                elif [[ "$f" == *.deb ]]; then
+                  mv "$f" "${f%.deb}-md3e.deb"
+                  renamed=$((renamed + 1))
+                fi
+                ;;
+            esac
+          done
+          ls -la target/bern/dist/
+          if [ "$renamed" -eq 0 ]; then
+            echo "::error::Expected Linux packages were not found to rename"
+            exit 1
+          fi
 
       # From cmd, so the build fetches the Windows App SDK with Windows' own
       # tar: Git's, first on the bash path, reads "D:" as a host name. The
@@ -245,12 +340,27 @@ jobs:
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
+        shell: bash
         run: |
+          shopt -s nullglob
           rm -f dist/*.aab
+          upload_args=()
+          for f in dist/*; do
+            base=$(basename "$f")
+            if [[ "$base" == *-gtk-gnome.* ]]; then
+              label="${base/-gtk-gnome./-gtk(gnome).}"
+              upload_args+=("${f}#${label}")
+            elif [[ "$base" == *-qt-kde.* ]]; then
+              label="${base/-qt-kde./-qt(kde).}"
+              upload_args+=("${f}#${label}")
+            else
+              upload_args+=("$f")
+            fi
+          done
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+            gh release upload "$GITHUB_REF_NAME" "${upload_args[@]}" --clobber
           else
-            gh release create "$GITHUB_REF_NAME" dist/* \
+            gh release create "$GITHUB_REF_NAME" "${upload_args[@]}" \
               --title "Enji Music ${GITHUB_REF_NAME#v}" \
               --notes-file .github/release-notes.md
           fi

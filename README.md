@@ -148,7 +148,7 @@
 | Windows | `-windows-x64-setup.exe` 或 `-windows-arm64-setup.exe`，也有免安装的 `.zip` |
 | Android 手机、平板和电视 | 大多用 `-android-arm64-v8a.apk`；很旧的 32 位设备用 `-android-armeabi-v7a.apk`；模拟器和 x86 设备用 `-android-x86_64.apk` |
 | Wear OS | 常见手表用 `-wearos-arm64-v8a.apk`；32 位手表用 `-wearos-armeabi-v7a.apk`；模拟器用 `-wearos-x86_64.apk` |
-| Linux | `-linux-x64` 或 `-linux-arm64` 的 `.AppImage`、`.deb` 或 `.tar.gz` |
+| Linux | `-linux-x64` 或 `-linux-arm64`，提供 GTK（GNOME）、Qt（KDE）与 MD3E 三个版本，各含 `.AppImage`、`.deb` 与 `.tar.xz` |
 
 macOS、iOS、watchOS、tvOS 和 Windows 版没有开发者签名：`.ipa` 需要用 AltStore、Sideloadly 等工具以自己的 Apple ID 签名安装，其余的第一次打开时怎么放行写在发布说明里。
 

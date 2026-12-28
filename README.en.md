@@ -148,7 +148,7 @@ Get it from [Releases](https://github.com/MCDFsteve/Enji/releases/latest):
 | Windows | `-windows-x64-setup.exe` or `-windows-arm64-setup.exe`, or the portable `.zip` |
 | Android phones, tablets and TVs | Most take `-android-arm64-v8a.apk`; very old 32-bit devices `-android-armeabi-v7a.apk`; emulators and x86 devices `-android-x86_64.apk` |
 | Wear OS | Most watches take `-wearos-arm64-v8a.apk`; 32-bit watches `-wearos-armeabi-v7a.apk`; emulators `-wearos-x86_64.apk` |
-| Linux | `-linux-x64` or `-linux-arm64`, as `.AppImage`, `.deb` or `.tar.gz` |
+| Linux | `-linux-x64` or `-linux-arm64` in GTK (GNOME), Qt (KDE), and MD3E builds, each as `.AppImage`, `.deb`, or `.tar.xz` |
 
 The macOS, iOS, watchOS, tvOS and Windows builds aren't signed by a developer: install an `.ipa` with AltStore, Sideloadly or a similar tool, which signs it with your Apple ID; the release notes say how to open the others the first time.
 
