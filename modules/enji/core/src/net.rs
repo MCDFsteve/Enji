@@ -720,6 +720,7 @@ fn state_from_settings(saved: &Value) -> State {
             "Jyeffect" => Quality::Jyeffect,
             "Jymaster" => Quality::Jymaster,
             "Sky" => Quality::Sky,
+            "Vivid" => Quality::Vivid,
             _ => Quality::Exhigh,
         },
         show_translation: saved["show_translation"].as_bool().unwrap_or(true),
@@ -1193,14 +1194,17 @@ const SONG_URL_PATH: &str = "/api/song/enhance/player/url/v1";
 /// signs in with.
 const ENHANCED_PROFILE: &str = "os=android; appver=9.5.61; osver=14; channel=xiaomi";
 
-/// The enhanced tiers above Hi-Res: asked as `jyeffect`, `jymaster` or `sky`.
+/// The enhanced tiers above Hi-Res: asked as `jyeffect`, `jymaster`, `sky`
+/// or `vivid`.
 fn enhanced(level: &str) -> bool {
-    matches!(level, "jyeffect" | "jymaster" | "sky")
+    matches!(level, "jyeffect" | "jymaster" | "sky" | "vivid")
 }
 
 /// The body of the song address request for `level`: lossless tiers ask for
 /// FLAC, the rest for MP3. `sky` asks for the stereo rendering (`ste`), as the
-/// service's default is 5.1 and this player outputs stereo.
+/// service's default is 5.1 and this player outputs stereo. `vivid` answers
+/// with an AV3A track whatever the encode type asked for; it keeps MP3 like
+/// the rest of the non-lossless tiers.
 fn song_url_body(id: &str, level: &str) -> Value {
     let lossless = matches!(level, "lossless" | "hires" | "jyeffect" | "jymaster" | "sky");
     let mut body = json!({
@@ -1268,6 +1272,7 @@ fn level(quality: Quality) -> &'static str {
         Quality::Jyeffect => "jyeffect",
         Quality::Jymaster => "jymaster",
         Quality::Sky => "sky",
+        Quality::Vivid => "vivid",
     }
 }
 
@@ -10540,6 +10545,7 @@ mod song_url_tests {
             (Quality::Jyeffect, "jyeffect"),
             (Quality::Jymaster, "jymaster"),
             (Quality::Sky, "sky"),
+            (Quality::Vivid, "vivid"),
         ] {
             assert_eq!(level(quality), name);
         }
@@ -10553,7 +10559,7 @@ mod song_url_tests {
             assert_eq!(body["level"], name);
             assert_eq!(body["encodeType"], "flac", "{name}");
         }
-        for name in ["standard", "higher", "exhigh"] {
+        for name in ["standard", "higher", "exhigh", "vivid"] {
             let body = song_url_body("42", name);
             assert_eq!(body["encodeType"], "mp3", "{name}");
             assert!(body.get("immerseType").is_none(), "{name}");
@@ -10587,7 +10593,7 @@ mod song_url_tests {
             assert_eq!(song_url_cookie(name, Some("MUSIC_U=abc")), None, "{name}");
             assert_eq!(song_url_agent(name), "pc", "{name}");
         }
-        for name in ["jyeffect", "jymaster", "sky"] {
+        for name in ["jyeffect", "jymaster", "sky", "vivid"] {
             assert!(song_url_cookie(name, Some("MUSIC_U=abc")).is_some(), "{name}");
             assert_eq!(song_url_agent(name), "android", "{name}");
         }
@@ -10620,6 +10626,7 @@ mod song_url_tests {
             Quality::Jyeffect,
             Quality::Jymaster,
             Quality::Sky,
+            Quality::Vivid,
         ] {
             let saved = json!({"quality": format!("{quality:?}")});
             assert_eq!(state_from_settings(&saved).quality, quality);
@@ -10697,6 +10704,7 @@ mod live_quality_tests {
             Quality::Jyeffect,
             Quality::Jymaster,
             Quality::Sky,
+            Quality::Vivid,
         ] {
             let name = level(quality);
             let response = song_url(&client, "probe", &id, name).await.expect("song address");

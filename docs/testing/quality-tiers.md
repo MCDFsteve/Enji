@@ -57,6 +57,6 @@
 - `sky`（`ste`）流前 3 MiB：`ffprobe` 报告 `flac / 44100 Hz / 2ch stereo / 16 bit`；`TrackDecoder` 解出 `rate=44100 bits=16 channels=2 packets=400 frames=409600`。
 - `jyeffect` 流前 3 MiB：`ffprobe` 报告 `flac / 96000 Hz / 2ch / 24 bit`；`TrackDecoder` 解出 `rate=96000 bits=24 channels=2`。
 
-## 未加入
+## 臻音全景声（vivid，AV3A）
 
-- 臻音全景声（`vivid`，AV3A）：服务返回 `type=av3a`、832042 bps、24232925 字节；Enji 的解码栈（symphonia）没有 AV3A 解码器，请求了也播放不了，因此不加入选择列表。
+后续改动已加入：请求 `level=vivid` 返回 `type=av3a`，由纯 Rust 的 avs3a 解码并立体声下混。解码与实测见 [av3a-vivid.md](av3a-vivid.md)。

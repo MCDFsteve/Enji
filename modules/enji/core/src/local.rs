@@ -40,7 +40,7 @@ const LIBRARY_VERSION: u64 = 3;
 const TEXT_REPAIR_VERSION: u64 = 2;
 
 /// The kinds of files read as music.
-const KINDS: &[&str] = &["mp3", "flac", "m4a", "aac", "wav", "ogg", "oga", "aif", "aiff", "alac"];
+const KINDS: &[&str] = &["mp3", "flac", "m4a", "aac", "wav", "ogg", "oga", "aif", "aiff", "alac", "av3a"];
 
 /// Minimum file size (bytes) and duration (seconds) kept during automatic
 /// whole-device / home-directory scans; filters out notifications, voice clips
@@ -1273,6 +1273,10 @@ pub fn opened_loudness(
 /// repaired before converting to a generic `TaggedFile`.
 fn tagged(file: impl Read + Seek, name: &str) -> Option<lofty::file::TaggedFile> {
     use lofty::{config::ParseOptions, file::FileType};
+    // lofty has no AV3A reader; its duration comes from the container instead.
+    if extension(name) == "av3a" {
+        return None;
+    }
 
     let probe = lofty::probe::Probe::new(BufReader::new(file));
     let probe = match FileType::from_ext(extension(name)) {
@@ -1387,6 +1391,9 @@ fn read(found: &Found, modified: i64, added: i64) -> Option<Track> {
         loudness: Some(ScannedLoudness { key: key.clone(), tag: None }),
     };
     let Some(tagged) = file.seek(SeekFrom::Start(0)).ok().and_then(|_| tagged(&mut file, &track.name)) else {
+        if extension(&track.name) == "av3a" {
+            track.seconds = av3a_seconds(&mut file).unwrap_or(0.0);
+        }
         return Some(track);
     };
     track.seconds = tagged.properties().duration().as_secs_f64();
@@ -1451,6 +1458,9 @@ fn tags_of(url: &str, name: &str) -> Option<lofty::file::TaggedFile> {
 /// bit`: what its header says, empty when it says nothing.
 pub fn format(url: &str, name: &str) -> String {
     use lofty::file::FileType;
+    if extension(name) == "av3a" {
+        return "AV3A".to_string();
+    }
     let Some(file) = tags_of(url, name) else {
         return String::new();
     };
@@ -1588,12 +1598,21 @@ pub fn song(track: &Track, index: usize, downloaded: &crate::downloads::Index) -
 /// lossless first, then the larger.
 fn quality(track: &Track) -> (u8, u64) {
     let rank = match extension(&track.name).as_str() {
-        "flac" | "alac" | "wav" | "aif" | "aiff" => 3,
+        "flac" | "alac" | "wav" | "aif" | "aiff" | "av3a" => 3,
         "m4a" | "aac" => 2,
         "mp3" => 1,
         _ => 0,
     };
     (rank, track.size)
+}
+
+/// The duration of an AV3A track from its MP4 container index.
+fn av3a_seconds(file: &mut (impl Read + Seek)) -> Option<f64> {
+    file.seek(SeekFrom::Start(0)).ok()?;
+    let track = avs3a::Av3aTrack::read_from(file).ok()?;
+    file.seek(SeekFrom::Start(0)).ok()?;
+    let seconds = track.duration_seconds();
+    (seconds > 0.0).then_some(seconds)
 }
 
 /// The tracks as songs of the library, the newest first: copies of one

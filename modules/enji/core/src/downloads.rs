@@ -367,7 +367,10 @@ pub async fn fetch(
     let path = free_path(&folder, &stem, &extension);
     fs::rename(&partial, &path).map_err(|e| format!("存不了 {}：{e}", path.display()))?;
     // Tagged under its own name: lofty knows a file's kind by its extension.
-    tag(&path, song, cover);
+    // AV3A has no lofty reader; its metadata lives in the library index.
+    if extension != "av3a" {
+        tag(&path, song, cover);
+    }
     if !lines.is_empty() {
         let _ = fs::write(path.with_extension("lrc"), lrc(&lines));
     }
