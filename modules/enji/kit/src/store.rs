@@ -31,6 +31,20 @@ pub fn dir() -> PathBuf {
     }
 }
 
+/// Where Enji keeps rebuildable caches: the platform's cache folder on every
+/// system (`Library/Caches` on Apple, `cacheDir` on Android, `AppData/Local`
+/// on Windows, `~/.cache` on Linux), falling back to [`dir`] when unavailable.
+pub fn cache_dir() -> PathBuf {
+    #[cfg(any(target_os = "android", target_os = "ios", target_os = "tvos", target_os = "watchos"))]
+    {
+        bern::storage::cache_dir().unwrap_or_else(dir)
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "tvos", target_os = "watchos")))]
+    {
+        dirs::cache_dir().map(|base| base.join("Enji")).unwrap_or_else(dir)
+    }
+}
+
 enum WritePayload {
     Json(serde_json::Value),
     Bytes(Vec<u8>),

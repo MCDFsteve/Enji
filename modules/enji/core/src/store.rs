@@ -8,7 +8,7 @@ use std::{
 #[cfg(any(target_os = "ios", target_os = "tvos", target_os = "watchos", test))]
 use std::path::Component;
 
-pub use enji_kit::store::{cookie, dir};
+pub use enji_kit::store::{cache_dir, cookie, dir};
 
 fn cookie_path() -> PathBuf {
     dir().join("cookie.txt")

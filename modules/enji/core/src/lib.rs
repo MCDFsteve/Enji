@@ -21,6 +21,7 @@ mod net;
 mod plugins;
 mod resume;
 mod shuffle;
+mod song_cache;
 mod state_sync;
 mod store;
 mod together;
