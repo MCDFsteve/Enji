@@ -857,11 +857,14 @@ pub fn cleanup_stream_cache() {
 
 struct TempStreamFile {
     path: PathBuf,
+    keep: Arc<AtomicBool>,
 }
 
 impl Drop for TempStreamFile {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+        if !self.keep.load(Ordering::Acquire) {
+            let _ = fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -893,7 +896,12 @@ fn create_temp_stream_file() -> io::Result<(File, Backing)> {
         }
         let path = dir.join(&name);
         match OpenOptions::new().create_new(true).write(true).read(true).open(&path) {
-            Ok(file) => return Ok((file, Backing::Temp(Arc::new(TempStreamFile { path })))),
+            Ok(file) => {
+                return Ok((
+                    file,
+                    Backing::Temp(Arc::new(TempStreamFile { path, keep: Arc::new(AtomicBool::new(false)) })),
+                ));
+            }
             Err(err) => last_err = Some(err),
         }
     }
@@ -1035,15 +1043,15 @@ impl Stream {
         Self { inner: Arc::new((Mutex::new(buffer), Condvar::new())) }
     }
 
-    /// Create a streaming buffer that writes to `path` and keeps the file
-    /// afterwards: an online song on its way into the persistent song cache.
-    /// Unlike `new`, nothing deletes the file when the stream drops; the
-    /// caller commits it or removes it.
-    pub(crate) fn new_at(path: PathBuf, total: Option<u64>) -> io::Result<Self> {
+    /// Create a streaming buffer that writes to `path` for an online song on
+    /// its way into the persistent song cache. The file is deleted once every
+    /// `Stream`, `Reader` and `CompleteReader` drops unless `keep` is set to
+    /// `true` after the sidecar is committed.
+    pub(crate) fn new_at(path: PathBuf, total: Option<u64>, keep: Arc<AtomicBool>) -> io::Result<Self> {
         let writer = OpenOptions::new().create_new(true).write(true).read(true).open(&path)?;
         let buffer = Buffer {
             writer: Some(writer),
-            backing: Some(Backing::Local(Arc::new(path))),
+            backing: Some(Backing::Temp(Arc::new(TempStreamFile { path, keep }))),
             written: 0,
             total,
             receipt: Receipt::Receiving,

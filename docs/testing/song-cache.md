@@ -6,23 +6,24 @@
 
 需求（issue #72）：未下载的在线歌曲重复播放时，不再每次重新下载。
 
-参考了本地另一个网易云客户端（mygo-music / 春日影）在 `internal/player/cache.go`、`stream.go`、`docs/audio-quality.md` 与 CHANGELOG 里记下的踩坑：
+核心设计约束与踩坑经验：
 
-- **缓存键是「歌曲 id + 服务端实际返回的 level + 实际 type」**，不是请求的档位。请求 Hi-Res 被风控/降档成 320k MP3 时，不能把它当无损缓存；反过来选了标准也不能偷用缓存里更高档的文件。Enji 里只有 `level`/`type` 匹配已知档位表（mp3 只配 standard/higher/exhigh，flac 配 lossless/hires/jyeffect/jymaster/sky，av3a 只配 vivid）才会缓存或复用。
+- **缓存键是「歌曲 id + 服务端实际返回的 level + 实际 type」**，不是请求的档位。请求 Hi-Res 被风控/降档成 320k MP3 时，不能把它当无损缓存；反过来选了标准也不能偷用缓存里更高档的文件。Enji 里只有 `level`/`type` 匹配已知档位表（mp3 只配 standard/higher/exhigh，flac 配 lossless/hires/jyeffect/jymaster/sky，av3a 只配 vivid）且响应 `id` 匹配才会缓存或复用。
 - **不缓存签名 URL**：地址会过期/轮换。只存字节 + 一份 `<id>-<level>.json` 旁注（`level/type/br/sr/size/file`），回放时格式行仍用本次接口返回的实际档位。
-- **半截文件不能变成缓存**：下载写进本次独有的数据文件，完整收到后**最后写旁注**（原子 rename）；旁注是唯一提交标记。未完成、取消、失败、试听片段、非整包响应都不提交，数据文件由 `Pending` 的 Drop 删除。
-- **文件名来自接口也不能当路径用**：数据文件名只由本模块生成，读取旁注里的 `file` 之前逐字符校验（无 `/`、`\`、`..`，不以点开头，且必须以 `<id>-<level>-` 开头并以 `.<kind>` 结尾）。另一客户端曾因接口返回的异常音质名把文件写出缓存目录。
+- **半截文件不能变成缓存，也不提前删除仍在读的流文件**：下载写进本次独有的数据文件，底层由 `Stream::new_at` 的托管 `TempStreamFile` 管理生命周期；完整收到后**最后写旁注**（原子 rename）并置 `keep = true`，旁注是唯一提交标记。未完成、取消、失败、试听片段、非整包或长度不符都不提交，待所有 `Stream`/`Reader`/`CompleteReader` 释放句柄后自动删除数据文件，避免打断正在播放或响度分析的读取，也避免 Windows 上句柄未关导致删除失败。
+- **文件名来自接口也不能当路径用**：数据文件名只由本模块生成，读取旁注里的 `file` 之前逐字符校验（无 `/`、`\`、`..`，不以点开头，且必须以 `<id>-<level>-` 开头并以 `.<kind>` 结尾）。
 - **LRU 只看实际播放**：命中播放时用写方式打开数据文件更新 mtime（只读句柄在 macOS 上改不了 mtime），检查/预取不 touch；`pending.commit` 新建的文件自然最新。
-- **目录扫描/淘汰不在播放路径**：提交后在内存里累加已用字节，超过总量才起 `enji-song-cache` 线程扫描并把缓存清到 3/4；启动时清一次上一轮残留的孤儿数据（没有旁注的）并统计，首次提交前测一次目录。后台线程不会把正在下载的数据文件当孤儿（`in_flight` 集合登记），也不删 1 小时内的 `.tmp`（旁注可能正在写）。
-- **大文件**：单曲超过总量 1/4 不缓存（按普通临时流播）；内存流上限保持原有 16 MiB 语义，缓存始终落盘，AV3A 需要完整 MP4 索引，缓存收益最大，下载完的 `.av3a` 也能直接按本地文件打开。
-- **缓存 ≠ 下载**：缓存放在 `song-cache/`，与 `Music/Enji` 的下载库、下载索引无关；文件存在不代表当前账号能播放，缓存命中仍先走 `song_url` 取服务端现在实际给的 `level/type/size` 并严格匹配（大小变了就视为过期，走网络刷新）。
+- **目录扫描/淘汰不在播放路径且无 TOCTOU 竞态**：每个 `Cache` 实例持有独立的预算与 `in_flight` 弱引用登记表；全局缓存在提交超限时起 `enji-song-cache` 线程扫描并清到 3/4。后台清理删除候选孤儿前，在 `in_flight` 锁内先确认无活跃句柄再重查磁盘旁注，避免误删并发 `begin` 或刚 `commit` 的文件，也不删 1 小时内的 `.tmp` 与非缓存命名文件。
+- **大文件**：单曲超过总量 1/4 不缓存（`begin` 与 `commit` 双重校验，超出按普通临时磁盘流播）；Enji 常规在线流本身已采用 `stream-cache/` 临时磁盘文件 + 64 KiB 读窗，持久化缓存直接写入缓存数据文件无额外拷贝，AV3A 下载完的 `.av3a` 也能直接按本地文件打开。
+- **缓存 ≠ 下载**：缓存放在各平台系统缓存目录的 `song-cache/`（`store::cache_dir()`：Apple `Library/Caches`、Android `cacheDir`、Windows `AppData/Local`、Linux `~/.cache`），与 `Music/Enji` 的下载库、下载索引无关；文件存在不代表当前账号能播放，缓存命中前仍先校验 `song_url` 返回有效播放地址，再比对服务端当下实际给的 `level/type/size`（大小变了就视为过期，走网络刷新并在新提交后清理旧数据文件）。
 - 旁注覆盖写是「写临时 JSON → 原子 rename」；Windows 上目标文件被占用导致 rename 失败时先删旧文件再 rename 一次。
 
 ## 实现
 
-- `modules/enji/core/src/song_cache.rs`：`Cache::{lookup, begin, prune}`、`Pending::{commit, Drop}`、`served(data)`、`keepable`/`safe_data_name`、总量常量 `LIMIT_BYTES = 2 GiB`（单曲上限 `limit/4`，淘汰到 `limit/4*3`），全局预算与 `cleanup_at_startup()`。
-- `audio.rs`：`Stream::new_at(path, total)`——写入指定文件的流，结束后不自动删除（由 `Pending` 决定提交或删除）；`Stream::is_complete` 放宽到 `pub(crate)`。
-- `net.rs::start_online`：拿到 `song_url` 响应后先看缓存（`!preview && served` 命中则直接 `Job::Ready` + `Job::SourceComplete`，不再 GET 音频地址）；未命中才 GET 音频并按 `whole` 创建缓存流，完整 EOF 后 `commit`，失败/取消由 Drop 清理。音频下载仍可边下边播（数据文件在加入缓存目录后即可顺序读）。
+- `modules/enji/kit/src/store.rs` / `modules/enji/core/src/store.rs`：新增 `store::cache_dir()`，各平台落入系统缓存目录。
+- `modules/enji/core/src/song_cache.rs`：`Cache::{lookup, begin, prune}`、`Pending::commit`、`served(id, data)`、`keepable`/`safe_data_name`、总量常量 `LIMIT_BYTES = 2 GiB`（单曲上限 `limit/4`，淘汰到 `limit/4*3`），实例隔离的 `in_flight` / 预算与 `cleanup_at_startup()`。
+- `audio.rs`：`Stream::new_at(path, total, keep)`——写入指定缓存文件并由 `TempStreamFile` 在全部句柄关闭后按 `keep` 标志决定保留或删除；`Stream::is_complete` 放宽到 `pub(crate)`。
+- `net.rs::start_online`：先校验 `song_url` 返回有效播放地址，再查缓存（`!preview && served` 命中则直接 `Job::Ready` + `Job::SourceComplete`，不再 GET 音频地址）；未命中才 GET 音频并按 `whole` 创建缓存流，完整 EOF 后 `commit`，未提交则随流句柄关闭自动清理。音频下载仍可边下边播。
 - 文档：README 中英文新增「在线歌曲缓存」一条。
 
 ## 验证
@@ -75,5 +76,5 @@ cache play 2: api=1 (68.25ms), audio GET=0, audio bytes=0, disk writes=0, lookup
 
 - 缓存总量暂时固定 2 GiB，没有 UI 设置项（后续可加设置）；`song-cache/` 目录可在系统中手动删。
 - 命中时仍调用一次 `song_url`（接口小请求）来确定这次服务端实际给的档位/类型与 size，不探测离线；音频流量为 0。
-- 缓存内容是明文音频文件，未加密；目录在应用私有数据目录内。
+- 缓存内容是明文音频文件，未加密；目录在平台系统缓存目录的 `song-cache/` 内。
 - 未在 Windows 实机验证「打开中的文件改名/删除」分支（代码按平台做了重试与跳过，Linux/macOS 的单测覆盖了主路径）；未覆盖真实 App UI 内的两次播放（核心里由 `start_online` 串起，已用线上缓存测试覆盖同逻辑的数据路径）。

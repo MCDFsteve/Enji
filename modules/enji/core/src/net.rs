@@ -8313,7 +8313,11 @@ impl Worker {
             let address = async {
                 let r = song_url(&client, &song.name, &id, level(quality)).await?;
                 let data = &r.body["data"][0];
-                let url = data["url"].as_str().filter(|url| !url.is_empty()).map(str::to_string);
+                let url = data["url"]
+                    .as_str()
+                    .filter(|url| !url.is_empty())
+                    .map(str::to_string)
+                    .ok_or_else(|| format!("《{}》暂时不能播放", song.name))?;
                 let preview = !data["freeTrialInfo"].is_null();
                 // The service's gain/peak have no verified reference or units. Identify
                 // the actual encode, then measure it; never treat a song id as a master.
@@ -8323,7 +8327,7 @@ impl Worker {
                     token,
                     level: SourceLevel::new(key.clone(), None, preview).with_fallback(fallback_key.clone()),
                 });
-                Ok::<_, String>((url, preview, streamed(data), key, fallback_key, song_cache::served(data)))
+                Ok::<_, String>((url, preview, streamed(data), key, fallback_key, song_cache::served(song.id, data)))
             };
             let lyric_query = enji_kit::query().param("id", &id);
             let lyric = client.lyric_new(&lyric_query);
@@ -8348,10 +8352,6 @@ impl Worker {
                 let _ = jobs.send(Job::SourceComplete { token, stream });
                 return;
             }
-            let Some(url) = url else {
-                let _ = jobs.send(Job::Failed { token, message: format!("《{}》暂时不能播放", song.name) });
-                return;
-            };
             let mut response = match http.get(&url).send().await.and_then(|r| r.error_for_status()) {
                 Ok(response) => response,
                 Err(e) => {
@@ -10882,7 +10882,7 @@ mod live_cache_tests {
         let answer = song_url(&client, "cache", &id, &quality).await.expect("song address");
         let data = answer.body["data"][0].clone();
         assert!(data["freeTrialInfo"].is_null(), "a preview is not cacheable");
-        let served = song_cache::served(&data).expect("a known served level and kind");
+        let served = song_cache::served(song_id, &data).expect("a known served level and kind");
         let expected = served.size.expect("the service states the size");
         let url = data["url"].as_str().expect("address").to_string();
         let dir = std::env::temp_dir().join(format!("enji-song-cache-live-{}", std::process::id()));
@@ -10968,7 +10968,7 @@ mod live_cache_tests {
             let answer = song_url(&client, "measure", &id, &quality).await.expect("song address");
             let api_time = api.elapsed();
             let data = answer.body["data"][0].clone();
-            let served = song_cache::served(&data).expect("served");
+            let _served = song_cache::served(song_id, &data).expect("served");
             let url = data["url"].as_str().expect("url").to_string();
             let t = Instant::now();
             let response = http.get(&url).send().await.expect("get").error_for_status().expect("status");
@@ -10995,7 +10995,7 @@ mod live_cache_tests {
             let answer = song_url(&client, "measure", &id, &quality).await.expect("song address");
             let api_time = api.elapsed();
             let data = answer.body["data"][0].clone();
-            let served = song_cache::served(&data).expect("served");
+            let served = song_cache::served(song_id, &data).expect("served");
             let url = data["url"].as_str().expect("url").to_string();
             let lookup = Instant::now();
             if let Some(cached) = cache.lookup(song_id, &served.level, &served.kind, served.size) {
