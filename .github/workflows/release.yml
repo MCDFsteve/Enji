@@ -32,12 +32,12 @@ jobs:
           - { name: Windows ARM, os: windows-11-arm, target: windows, key: windows-arm64 }
           - { name: Android, os: ubuntu-24.04, target: android, key: android }
           - { name: Wear OS, os: ubuntu-24.04, target: wearos, key: wearos }
-          - { name: "Linux x64 (GTK / GNOME)", os: ubuntu-24.04, target: linux, key: linux-x64-gtk, linux_ui: gtk }
-          - { name: "Linux arm64 (GTK / GNOME)", os: ubuntu-24.04-arm, target: linux, key: linux-arm64-gtk, linux_ui: gtk }
-          - { name: "Linux x64 (Qt / KDE)", os: ubuntu-24.04, target: linux-qt, key: linux-x64-qt, linux_ui: qt }
-          - { name: "Linux arm64 (Qt / KDE)", os: ubuntu-24.04-arm, target: linux-qt, key: linux-arm64-qt, linux_ui: qt }
-          - { name: "Linux x64 (MD3E)", os: ubuntu-24.04, target: linux-md3e, key: linux-x64-md3e, linux_ui: md3e }
-          - { name: "Linux arm64 (MD3E)", os: ubuntu-24.04-arm, target: linux-md3e, key: linux-arm64-md3e, linux_ui: md3e }
+          - { name: "linux-gtk(gnome) x64", os: ubuntu-24.04, target: linux, key: linux-gtk-x64, linux_ui: gtk }
+          - { name: "linux-gtk(gnome) arm64", os: ubuntu-24.04-arm, target: linux, key: linux-gtk-arm64, linux_ui: gtk }
+          - { name: "linux-qt(kde) x64", os: ubuntu-24.04, target: linux-qt, key: linux-qt-x64, linux_ui: qt }
+          - { name: "linux-qt(kde) arm64", os: ubuntu-24.04-arm, target: linux-qt, key: linux-qt-arm64, linux_ui: qt }
+          - { name: "linux-md3e(niri) x64", os: ubuntu-24.04, target: linux-md3e, key: linux-md3e-x64, linux_ui: md3e }
+          - { name: "linux-md3e(niri) arm64", os: ubuntu-24.04-arm, target: linux-md3e, key: linux-md3e-arm64, linux_ui: md3e }
     steps:
       - uses: actions/checkout@v4
 
@@ -201,31 +201,38 @@ jobs:
           }
           renamed=0
           for f in target/bern/dist/*; do
+            base="${f##*/}"
             case "${{ matrix.linux_ui }}" in
               gtk)
-                if [[ "$f" == *.tar.gz ]]; then
-                  recompress_tar_xz "$f" "${f%.tar.gz}-gtk-gnome.tar.xz"
+                if [[ "$base" == *.tar.gz ]]; then
+                  stem="${base%.tar.gz}"
+                  recompress_tar_xz "$f" "target/bern/dist/${stem/-linux-/-linux-gtk-gnome-}.tar.xz"
                   renamed=$((renamed + 1))
-                elif [[ "$f" == *.deb ]]; then
-                  mv "$f" "${f%.deb}-gtk-gnome.deb"
+                elif [[ "$base" == *.deb ]]; then
+                  stem="${base%.deb}"
+                  mv "$f" "target/bern/dist/${stem/-linux-/-linux-gtk-gnome-}.deb"
                   renamed=$((renamed + 1))
                 fi
                 ;;
               qt)
-                if [[ "$f" == *-qt.tar.gz ]]; then
-                  recompress_tar_xz "$f" "${f%-qt.tar.gz}-qt-kde.tar.xz"
+                if [[ "$base" == *-qt.tar.gz ]]; then
+                  stem="${base%-qt.tar.gz}"
+                  recompress_tar_xz "$f" "target/bern/dist/${stem/-linux-/-linux-qt-kde-}.tar.xz"
                   renamed=$((renamed + 1))
-                elif [[ "$f" == *-qt.deb ]]; then
-                  mv "$f" "${f%-qt.deb}-qt-kde.deb"
+                elif [[ "$base" == *-qt.deb ]]; then
+                  stem="${base%-qt.deb}"
+                  mv "$f" "target/bern/dist/${stem/-linux-/-linux-qt-kde-}.deb"
                   renamed=$((renamed + 1))
                 fi
                 ;;
               md3e)
-                if [[ "$f" == *.tar.gz ]]; then
-                  recompress_tar_xz "$f" "${f%.tar.gz}-md3e.tar.xz"
+                if [[ "$base" == *.tar.gz ]]; then
+                  stem="${base%.tar.gz}"
+                  recompress_tar_xz "$f" "target/bern/dist/${stem/-linux-/-linux-md3e-niri-}.tar.xz"
                   renamed=$((renamed + 1))
-                elif [[ "$f" == *.deb ]]; then
-                  mv "$f" "${f%.deb}-md3e.deb"
+                elif [[ "$base" == *.deb ]]; then
+                  stem="${base%.deb}"
+                  mv "$f" "target/bern/dist/${stem/-linux-/-linux-md3e-niri-}.deb"
                   renamed=$((renamed + 1))
                 fi
                 ;;
@@ -347,11 +354,14 @@ jobs:
           upload_args=()
           for f in dist/*; do
             base=$(basename "$f")
-            if [[ "$base" == *-gtk-gnome.* ]]; then
-              label="${base/-gtk-gnome./-gtk(gnome).}"
+            if [[ "$base" == *-linux-gtk-gnome-* ]]; then
+              label="${base/-linux-gtk-gnome-/-linux-gtk(gnome)-}"
               upload_args+=("${f}#${label}")
-            elif [[ "$base" == *-qt-kde.* ]]; then
-              label="${base/-qt-kde./-qt(kde).}"
+            elif [[ "$base" == *-linux-qt-kde-* ]]; then
+              label="${base/-linux-qt-kde-/-linux-qt(kde)-}"
+              upload_args+=("${f}#${label}")
+            elif [[ "$base" == *-linux-md3e-niri-* ]]; then
+              label="${base/-linux-md3e-niri-/-linux-md3e(niri)-}"
               upload_args+=("${f}#${label}")
             else
               upload_args+=("$f")

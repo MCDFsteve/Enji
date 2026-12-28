@@ -34,17 +34,17 @@ done
 case "$LINUX_UI" in
 	gtk)
 		TARBALL_SUFFIX=""
-		OUT_SUFFIX="-gtk-gnome"
+		VARIANT_SLUG="linux-gtk-gnome"
 		TARGET_NAME="linux"
 		;;
 	qt)
 		TARBALL_SUFFIX="-qt"
-		OUT_SUFFIX="-qt-kde"
+		VARIANT_SLUG="linux-qt-kde"
 		TARGET_NAME="linux-qt"
 		;;
 	md3e)
 		TARBALL_SUFFIX=""
-		OUT_SUFFIX="-md3e"
+		VARIANT_SLUG="linux-md3e-niri"
 		TARGET_NAME="linux-md3e"
 		;;
 	*)
@@ -86,7 +86,7 @@ esac
 
 DIST_DIR="${REPO_ROOT}/target/bern/dist"
 TARBALL="${DIST_DIR}/Enji-${VERSION}-linux-${ARCH_SHORT}${TARBALL_SUFFIX}.tar.gz"
-OUTNAME="Enji-${VERSION}-linux-${ARCH_SHORT}${OUT_SUFFIX}.AppImage"
+OUTNAME="Enji-${VERSION}-${VARIANT_SLUG}-${ARCH_SHORT}.AppImage"
 
 if [ ! -f "$TARBALL" ]; then
 	printf '%s\n' "error: expected tarball not found: $TARBALL" >&2
