@@ -1186,12 +1186,12 @@ async fn retried<T, F: Future<Output = Result<T, NcmError>>>(waits: &[Duration],
 const SONG_URL_PATH: &str = "/api/song/enhance/player/url/v1";
 
 /// The eapi client fields that ask for 高清臻音, 超清母带 and 沉浸环绕声 and are
-/// answered with them. The desktop profile is quietly served plain lossless
-/// for these tiers. Only the song address request adds these fields; the
-/// account cookie and the shared client keep the desktop profile the rest of
-/// the app signs in with.
-const ENHANCED_PROFILE: &str =
-    "os=android; appver=9.5.61; osver=Microsoft-Windows-10-Professional-build-19045-64bit; channel=netease";
+/// answered with them: one consistent Android client fingerprint, including
+/// the user agent. The desktop profile is quietly served plain lossless for
+/// these tiers. Only the song address request adds these fields; the account
+/// cookie and the shared client keep the desktop profile the rest of the app
+/// signs in with.
+const ENHANCED_PROFILE: &str = "os=android; appver=9.5.61; osver=14; channel=xiaomi";
 
 /// The enhanced tiers above Hi-Res: asked as `jyeffect`, `jymaster` or `sky`.
 fn enhanced(level: &str) -> bool {
@@ -1220,27 +1220,29 @@ fn song_url_cookie(level: &str, account: Option<&str>) -> Option<String> {
     if !enhanced(level) {
         return None;
     }
-    Some(match account {
-        Some(cookie) if !cookie.is_empty() => format!("{cookie}; {ENHANCED_PROFILE}"),
-        _ => ENHANCED_PROFILE.to_string(),
+    let account = account.unwrap_or("").trim().trim_end_matches(';').trim_end();
+    Some(if account.is_empty() {
+        ENHANCED_PROFILE.to_string()
+    } else {
+        format!("{account}; {ENHANCED_PROFILE}")
     })
 }
 
 /// The user agent a song address request names: the desktop client's, except
-/// for an enhanced tier, which keeps the phone one the Android profile was
-/// verified with.
+/// for an enhanced tier, which uses the same Android client its fields name.
 fn song_url_agent(level: &str) -> &'static str {
-    if enhanced(level) { "iphone" } else { "pc" }
+    if enhanced(level) { "android" } else { "pc" }
 }
 
 fn song_url_options(level: &str) -> RequestOption {
     let mut options = enji_kit::request_option(CryptoType::Eapi);
     // The client's cookies call it a Windows PC, on every system. Beside
     // them its default user agent, an iPhone's, gets half of these calls
-    // refused; the desktop one none in thirty. Enhanced tiers keep the iPhone
-    // user agent the Android client profile was verified with.
+    // refused; the desktop one none in thirty.
     options.ua = Some(choose_user_agent("api", song_url_agent(level)).to_string());
-    options.cookie = song_url_cookie(level, store::cookie().as_deref());
+    // The cookie signed in now, from memory: the cookie file may lag behind a
+    // recent sign-in or account switch.
+    options.cookie = song_url_cookie(level, enji_kit::cookie().as_deref());
     options
 }
 
@@ -9796,7 +9798,7 @@ fn sung(s: &mut State) {
 fn streamed(data: &serde_json::Value) -> String {
     let kind = data["type"].as_str().unwrap_or("").to_uppercase();
     let kbps = data["br"].as_i64().unwrap_or(0) / 1000;
-    let rate = data["sr"].as_u64().unwrap_or(0);
+    let rate = data["sr"].as_u64().and_then(|rate| u32::try_from(rate).ok()).unwrap_or(0);
     let mut parts = Vec::new();
     if !kind.is_empty() {
         parts.push(kind);
@@ -9805,7 +9807,7 @@ fn streamed(data: &serde_json::Value) -> String {
         parts.push(format!("{kbps} kbps"));
     }
     if rate > 0 {
-        parts.push(local::kilohertz(rate as u32));
+        parts.push(local::kilohertz(rate));
     }
     parts.join(" · ")
 }
@@ -10572,16 +10574,22 @@ mod song_url_tests {
     fn only_enhanced_tiers_use_the_android_client_fields() {
         let cookie = song_url_cookie("jymaster", Some("MUSIC_U=abc")).unwrap();
         assert_eq!(cookie, format!("MUSIC_U=abc; {ENHANCED_PROFILE}"));
+        let cookie = song_url_cookie("sky", Some("  MUSIC_U=abc; ")).unwrap();
+        assert_eq!(cookie, format!("MUSIC_U=abc; {ENHANCED_PROFILE}"));
         assert!(song_url_cookie("sky", None).is_some_and(|cookie| cookie == ENHANCED_PROFILE));
+        assert!(song_url_cookie("sky", Some("  ; ")).is_some_and(|cookie| cookie == ENHANCED_PROFILE));
+        // One consistent Android client fingerprint, user agent included.
         assert!(ENHANCED_PROFILE.contains("os=android"));
         assert!(ENHANCED_PROFILE.contains("appver=9.5.61"));
+        assert!(ENHANCED_PROFILE.contains("osver=14"));
+        assert!(ENHANCED_PROFILE.contains("channel=xiaomi"));
         for name in ["standard", "higher", "exhigh", "lossless", "hires"] {
             assert_eq!(song_url_cookie(name, Some("MUSIC_U=abc")), None, "{name}");
             assert_eq!(song_url_agent(name), "pc", "{name}");
         }
         for name in ["jyeffect", "jymaster", "sky"] {
             assert!(song_url_cookie(name, Some("MUSIC_U=abc")).is_some(), "{name}");
-            assert_eq!(song_url_agent(name), "iphone", "{name}");
+            assert_eq!(song_url_agent(name), "android", "{name}");
         }
     }
 
@@ -10596,6 +10604,8 @@ mod song_url_tests {
             "MP3 · 320 kbps · 44.1 kHz"
         );
         assert_eq!(streamed(&json!({"type": "flac", "br": 1027934, "sr": 0})), "FLAC · 1027 kbps");
+        // A sample rate that does not fit must not truncate into a made-up one.
+        assert_eq!(streamed(&json!({"type": "flac", "br": 1027934, "sr": 5_000_000_000u64})), "FLAC · 1027 kbps");
     }
 
     #[test]
@@ -10702,6 +10712,22 @@ mod live_quality_tests {
                 streamed(data),
             );
             tokio::time::sleep(Duration::from_millis(900)).await;
+        }
+        let streak: usize = std::env::var("ENJI_LIVE_STREAK").ok().and_then(|value| value.parse().ok()).unwrap_or(0);
+        let mut answered = 0usize;
+        for round in 0..streak {
+            let name = ["jyeffect", "jymaster", "sky"][round % 3];
+            let response = match song_url(&client, "streak", &id, name).await {
+                Ok(response) => response,
+                Err(error) => panic!("streak round {round} ({name}): {error}"),
+            };
+            let data = &response.body["data"][0];
+            assert!(!data["url"].as_str().unwrap_or("").is_empty(), "streak round {round} ({name}): no address");
+            answered += 1;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        if streak > 0 {
+            println!("streak: {answered}/{streak} enhanced-tier requests answered with an address");
         }
     }
 }
