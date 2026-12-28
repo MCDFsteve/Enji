@@ -51,6 +51,26 @@ cached jyeffect flac (91446157 bytes, downloaded in 9.01s) and read 16 bytes bac
 
 即：请求 `jyeffect` 拿到 91,446,157 字节的 96 kHz FLAC → 写入缓存数据文件并提交旁注 → 再以相同的 served level/type/size 查找命中并从缓存读到字节；换档（`standard`）不会误中这条。
 
+### 资源开销实测（本机 macOS，歌曲 16431842，jyeffect 91,446,157 字节，96 kHz FLAC）
+
+```
+ENJI_LIVE_CACHE_METRICS=1 ENJI_SONG=16431842 ENJI_LIVE_CACHE_LEVEL=jyeffect \
+  cargo test -p enji-core --lib measures_disk_and_network_savings -- --ignored --nocapture
+```
+
+```
+no-cache play 1: api=1 (226.22ms), audio GET=1, audio bytes=91446157, disk=4381 writes/91446157B temp file, read=91446157B, temp deleted=true, download+read=10.50s
+no-cache play 2: api=1 (108.99ms), audio GET=1, audio bytes=91446157, disk=4619 writes/91446157B temp file, read=91446157B, temp deleted=true, download+read=10.38s
+cache play 1: api=1 (74.47ms), audio GET=1, audio bytes=91446157, disk=4506 writes/91446157B data file + sidecar [("16431842-jyeffect-18f54c19c5de9bd8-0.flac", 91446157), ("16431842-jyeffect.json", 125)], read=91446157B, download+commit+read=10.62s
+cache play 2: api=1 (68.25ms), audio GET=0, audio bytes=0, disk writes=0, lookup=1.20ms, read=91446157B, lookup+read=24.37ms
+```
+
+- 无缓存每次重播：1 次 CDN HTTPS GET、91,446,157 B 下行、约 4.4–4.6 千次 write 把 91.4 MB 写进临时文件、再读 91.4 MB、结束后删除；下载+读完 10.4–10.5 s。
+- 有缓存首播：同样一次下载并写入缓存数据文件（直接写，无额外临时文件拷贝），旁注 JSON 125 B 原子提交；10.62 s。
+- 有缓存重播：仅一次 `song_url`（约 68 ms 的 KB 级 JSON），audio GET=0、音频字节=0、内容写盘=0，lookup 1.20 ms，读完全部 91.4 MB 24.37 ms（对比 10.4 s）。
+- 即每次重复播放省掉：一条到 CDN 的 HTTPS 请求与 ~91.4 MB 下行、约 4400–4600 次文件内容写系统调用 / 91.4 MB 闪存写、临时文件 create+unlink；保留一次 `song_url` 小请求。
+- chunk 数与系统 write 次数接近 1:1（`Stream::push` 每次一块一次 `write_all`）；命中时无 push，因此这里报 0。
+
 ## 限制与未覆盖
 
 - 缓存总量暂时固定 2 GiB，没有 UI 设置项（后续可加设置）；`song-cache/` 目录可在系统中手动删。

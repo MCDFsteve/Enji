@@ -1150,7 +1150,7 @@ impl Stream {
     }
 
     #[cfg(test)]
-    fn backing_path(&self) -> Option<PathBuf> {
+    pub(crate) fn backing_path(&self) -> Option<PathBuf> {
         self.inner
             .0
             .lock()

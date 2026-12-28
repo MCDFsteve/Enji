@@ -10864,8 +10864,10 @@ mod live_quality_tests {
 #[cfg(test)]
 mod live_cache_tests {
     use super::song_url;
+    use crate::audio::Stream;
     use crate::song_cache::{self, Cache};
     use std::io::Read;
+    use std::time::Instant;
 
     #[tokio::test]
     #[ignore = "downloads a real song into a temporary song cache"]
@@ -10916,6 +10918,114 @@ mod live_cache_tests {
             head.len()
         );
         drop(cached);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    async fn download_into(mut stream: Stream, mut response: reqwest::Response) -> (usize, u64) {
+        let (mut chunks, mut bytes) = (0usize, 0u64);
+        while let Some(chunk) = response.chunk().await.expect("chunk") {
+            bytes += chunk.len() as u64;
+            chunks += 1;
+            stream.push(&chunk);
+        }
+        stream.finish();
+        (chunks, bytes)
+    }
+
+    fn read_all(stream: &Stream) -> usize {
+        let mut reader = stream.open_complete().expect("complete stream");
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut read = 0usize;
+        loop {
+            let n = reader.read(&mut buf).expect("read");
+            if n == 0 {
+                break;
+            }
+            read += n;
+        }
+        read
+    }
+
+    /// Measures the same song twice through the current no-cache path and twice
+    /// through the cache: HTTP audio requests/bytes, bytes written to disk,
+    /// temp-file creation and deletion, bytes read back and wall time.
+    #[tokio::test]
+    #[ignore = "downloads a real song and measures cache savings"]
+    async fn measures_disk_and_network_savings() {
+        if std::env::var("ENJI_LIVE_CACHE_METRICS").as_deref() != Ok("1") {
+            return;
+        }
+        let id = std::env::var("ENJI_SONG").unwrap_or_else(|_| "16431842".to_string());
+        let song_id: i64 = id.parse().expect("song id");
+        let quality = std::env::var("ENJI_LIVE_CACHE_LEVEL").unwrap_or_else(|_| "jyeffect".to_string());
+        let client = enji_kit::client();
+        let http = reqwest::Client::new();
+
+        // No cache: what Enji does today on every play — song URL, CDN GET into
+        // a temporary Stream, read it, then the stream's Drop deletes the file.
+        for play in 1..=2 {
+            let api = Instant::now();
+            let answer = song_url(&client, "measure", &id, &quality).await.expect("song address");
+            let api_time = api.elapsed();
+            let data = answer.body["data"][0].clone();
+            let served = song_cache::served(&data).expect("served");
+            let url = data["url"].as_str().expect("url").to_string();
+            let t = Instant::now();
+            let response = http.get(&url).send().await.expect("get").error_for_status().expect("status");
+            let stream = Stream::new(response.content_length());
+            let path = stream.backing_path().expect("temp file");
+            let (chunks, bytes) = download_into(stream.clone(), response).await;
+            let file_len = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+            let read = read_all(&stream);
+            let elapsed = t.elapsed();
+            drop(stream);
+            let deleted = !path.exists();
+            println!(
+                "no-cache play {play}: api=1 ({api_time:.2?}), audio GET=1, audio bytes={bytes}, disk={chunks} writes/{file_len}B temp file, read={read}B, temp deleted={deleted}, download+read={elapsed:.2?}"
+            );
+        }
+
+        // With cache: first play downloads into a cache data file and commits
+        // its JSON sidecar; the second play is served from disk.
+        let dir = std::env::temp_dir().join(format!("enji-song-cache-metrics-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cache = Cache::new(dir.clone(), 2 * 1024 * 1024 * 1024);
+        for play in 1..=2 {
+            let api = Instant::now();
+            let answer = song_url(&client, "measure", &id, &quality).await.expect("song address");
+            let api_time = api.elapsed();
+            let data = answer.body["data"][0].clone();
+            let served = song_cache::served(&data).expect("served");
+            let url = data["url"].as_str().expect("url").to_string();
+            let lookup = Instant::now();
+            if let Some(cached) = cache.lookup(song_id, &served.level, &served.kind, served.size) {
+                let lookup_time = lookup.elapsed();
+                let t = Instant::now();
+                let read = read_all(&cached);
+                let elapsed = t.elapsed();
+                println!(
+                    "cache play {play}: api=1 ({api_time:.2?}), audio GET=0, audio bytes=0, disk writes=0, lookup={lookup_time:.2?}, read={read}B, lookup+read={elapsed:.2?}"
+                );
+                drop(cached);
+                continue;
+            }
+            let t = Instant::now();
+            let response = http.get(&url).send().await.expect("get").error_for_status().expect("status");
+            let (stream, pending) = cache.begin(song_id, &served, response.content_length()).expect("begin");
+            let (chunks, bytes) = download_into(stream.clone(), response).await;
+            let len = pending.commit().expect("commit");
+            let files: Vec<(String, u64)> = std::fs::read_dir(&dir)
+                .unwrap()
+                .filter_map(Result::ok)
+                .map(|entry| (entry.file_name().to_string_lossy().to_string(), entry.metadata().map(|meta| meta.len()).unwrap_or(0)))
+                .collect();
+            let read = read_all(&stream);
+            drop(stream);
+            let elapsed = t.elapsed();
+            println!(
+                "cache play {play}: api=1 ({api_time:.2?}), audio GET=1, audio bytes={bytes}, disk={chunks} writes/{len}B data file + sidecar {files:?}, read={read}B, download+commit+read={elapsed:.2?}"
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
