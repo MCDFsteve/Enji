@@ -5839,7 +5839,7 @@ pub fn update_dialog(app: enji::Client) -> impl View {
                         } else if app.update_stage == "ready" || app.update_stage == "saved" {
                             Spacer
                             Button(id: dismiss_update_ready, label: tr! { "zh-Hans" => "稍后", "en" => "Later" }) => app.dismiss_update_modal()
-                            Button(id: apply_update, label: app.update_action_label, icon: "arrow.down.circle.fill", prominence: prominent) => app.apply_downloaded_update()
+                            Button(id: apply_update, label: app.update_action_label, icon: "arrow.down.circle", prominence: prominent) => app.apply_downloaded_update()
                         } else {
                             if app.update_can_download && app.github_link_supported {
                                 Button(id: open_update_release_secondary, label: tr! { "zh-Hans" => "GitHub", "en" => "GitHub" }, icon: "arrow.up.right.square") => app.open_update_release()
@@ -5850,7 +5850,7 @@ pub fn update_dialog(app: enji::Client) -> impl View {
                                 if app.update_stage == "error" {
                                     Button(id: retry_update_download, label: tr! { "zh-Hans" => "重试下载", "en" => "Retry Download" }, icon: "arrow.clockwise", prominence: prominent) => app.start_update_download()
                                 } else {
-                                    Button(id: start_update_download, label: app.update_download_label, icon: "arrow.down.circle.fill", prominence: prominent) => app.start_update_download()
+                                    Button(id: start_update_download, label: app.update_download_label, icon: "arrow.down.circle", prominence: prominent) => app.start_update_download()
                                 }
                             } else if app.github_link_supported {
                                 Button(id: open_update_release, label: tr! { "zh-Hans" => "前往 GitHub 下载", "en" => "Download on GitHub" }, icon: "arrow.up.right.square", prominence: prominent) => app.open_update_release()
@@ -6509,7 +6509,7 @@ pub fn settings_identity(app: enji::Client) -> impl View {
                 Button(id: open_update_modal, label: tr! { "zh-Hans" => "发现新版本 v{version}", "en" => "Update Available v{version}"; version: app.update_version }, variant: row, width: fill) {
                     Row(gap: 12, padding_x: 16, padding_y: 12, align: center) {
                         Column(width: 22, align: center) {
-                            Label(title: tr! { "zh-Hans" => "发现新版本", "en" => "Update Available" }, icon: "arrow.down.circle.fill", display: icon, font_size: 15)
+                            Label(title: tr! { "zh-Hans" => "发现新版本", "en" => "Update Available" }, icon: "arrow.down.circle", display: icon, font_size: 15)
                         }
                         Text(content: tr! { "zh-Hans" => "发现新版本 v{version}", "en" => "Update Available v{version}"; version: app.update_version }, bold: true)
                         Spacer
@@ -8202,7 +8202,7 @@ pub fn watch_settings_list(app: enji::Client, #[session] draft: MainDraft) -> im
             if app.update_checking {
                 Progress(label: tr! { "zh-Hans" => "正在检查更新…", "en" => "Checking…" })
             } else if app.update_available {
-                Button(id: watch_open_update, label: tr! { "zh-Hans" => "新版本 v{version}", "en" => "v{version} Available"; version: app.update_version }, icon: "arrow.down.circle.fill", prominence: prominent, width: fill) => app.open_update_modal()
+                Button(id: watch_open_update, label: tr! { "zh-Hans" => "新版本 v{version}", "en" => "v{version} Available"; version: app.update_version }, icon: "arrow.down.circle", prominence: prominent, width: fill) => app.open_update_modal()
             } else {
                 Button(id: watch_check_update, label: tr! { "zh-Hans" => "检查更新", "en" => "Check for Updates" }, icon: "arrow.clockwise", width: fill) => app.check_update()
             }
