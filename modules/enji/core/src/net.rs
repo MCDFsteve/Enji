@@ -1334,6 +1334,25 @@ struct Shared {
     changed: Arc<AtomicBool>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ActiveToast {
+    Notice(i64),
+    Error(i64),
+    Shortcut(i64),
+}
+
+fn active_toast(state: &State) -> Option<ActiveToast> {
+    if state.has_notice {
+        Some(ActiveToast::Notice(state.notice_key))
+    } else if state.has_error {
+        Some(ActiveToast::Error(state.error_key))
+    } else if state.shortcut_notice.is_some() {
+        Some(ActiveToast::Shortcut(state.shortcut_notice_key))
+    } else {
+        None
+    }
+}
+
 impl Shared {
     fn update(&self, change: impl FnOnce(&mut State)) {
         {
@@ -1415,6 +1434,30 @@ impl Shared {
             s.has_notice = false;
             s.shortcut_notice = None;
         });
+    }
+
+    /// Clear transient toast flags, optionally guarded by `only_if` so an
+    /// expiring timer never clobbers a newer notice emitted concurrently.
+    fn clear_toast(&self, only_if: Option<ActiveToast>) {
+        let mut cleared = false;
+        {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let current = active_toast(&guard.state);
+            if current.is_some() && (only_if.is_none() || current == only_if) {
+                guard.state.has_notice = false;
+                guard.state.has_error = false;
+                guard.state.shortcut_notice = None;
+                sync_mini_scalars(&mut guard.state);
+                guard.mark(state_sync::DIRTY_SCALARS);
+                cleared = true;
+            }
+        }
+        if cleared {
+            self.changed.store(true, Ordering::Release);
+            if let Some(waker) = &self.waker {
+                waker.wake();
+            }
+        }
     }
 }
 
@@ -1756,6 +1799,12 @@ struct Worker {
     /// `tick()` does not flip `mini_window` back to false before the UI thread
     /// registers the newly opened window.
     mini_opening_until: Option<Instant>,
+    /// Last observed open state of the primary `main` window so transient toasts
+    /// are cleared as soon as `main` closes and never replay on reopen.
+    main_window_open: bool,
+    /// Currently active transient toast token and the instant it expires once
+    /// its on-screen display and exit fade have finished.
+    active_toast: Option<(ActiveToast, Instant)>,
     /// System-installed font family names enumerated lazily when font settings open.
     system_fonts: Vec<String>,
     system_fonts_loaded: bool,
@@ -2023,6 +2072,10 @@ const SEEK_ARRIVED: f64 = 3.0;
 const SEEK_WAIT: Duration = Duration::from_secs(20);
 /// How long after a song ended the side that follows waits to be moved on.
 const ROOM_MOVES_ON: Duration = Duration::from_secs(3);
+/// How long transient `Toast` state stays set (3s visible plus buffer for the
+/// exit fade across backends) before being cleared so a recreated `main`
+/// window never replays an already-shown notice.
+const TOAST_TTL: Duration = Duration::from_secs(4);
 /// Where NetEase's macOS desktop client reports playback logs: the legacy web
 /// `weapi/feedback/weblog` channel returns HTTP 200 while silently dropping
 /// play counts and listening duration. Sending desktop `eapi` logs with an
@@ -2238,6 +2291,8 @@ pub async fn run(
         dirty_playlists: Default::default(),
         web_ui_observed,
         mini_opening_until: None,
+        main_window_open: bern::window::is_open(MAIN_WINDOW_ID),
+        active_toast: None,
         system_fonts: Vec::new(),
         system_fonts_loaded: false,
         system_fonts_loading: false,
@@ -6060,6 +6115,7 @@ impl Worker {
         self.shared.update(|s| {
             s.mini_window = true;
         });
+        self.clear_transient_notices();
         bern::window::open(MINI_WINDOW_ID);
         bern::window::close(MAIN_WINDOW_ID);
     }
@@ -6143,6 +6199,40 @@ impl Worker {
                 s.mini_volume_open = false;
                 s.mini_playlist_open = false;
             });
+        }
+    }
+
+    fn clear_transient_notices(&mut self) {
+        self.active_toast = None;
+        self.shared.clear_toast(None);
+    }
+
+    fn sync_transient_notices(&mut self) {
+        self.sync_transient_notices_at(Instant::now(), bern::window::is_open(MAIN_WINDOW_ID));
+    }
+
+    fn sync_transient_notices_at(&mut self, now: Instant, main_open: bool) {
+        let main_just_closed = self.main_window_open && !main_open;
+        self.main_window_open = main_open;
+        if main_just_closed {
+            self.clear_transient_notices();
+            return;
+        }
+        match self.shared.read(active_toast) {
+            None => {
+                self.active_toast = None;
+            }
+            Some(token) => match self.active_toast {
+                Some((tracked, deadline)) if tracked == token => {
+                    if now >= deadline {
+                        self.active_toast = None;
+                        self.shared.clear_toast(Some(token));
+                    }
+                }
+                _ => {
+                    self.active_toast = Some((token, now + TOAST_TTL));
+                }
+            },
         }
     }
 
@@ -10397,6 +10487,7 @@ impl Worker {
     /// Where the song is, its lyric line, and the next song when it ends.
     fn tick(&mut self) {
         self.sync_mini_window_open();
+        self.sync_transient_notices();
         let ui_lang_now = bern::platform::ui_language();
         if ui_lang_now != self.ui_lang_observed {
             self.ui_lang_observed = ui_lang_now;
@@ -12537,6 +12628,8 @@ mod seek_sync_tests {
             dirty_playlists: HashSet::new(),
             web_ui_observed: (bern::web_ui::available(), bern::web_ui::status()),
             mini_opening_until: None,
+            main_window_open: false,
+            active_toast: None,
             system_fonts: Vec::new(),
             system_fonts_loaded: true,
             system_fonts_loading: false,
@@ -13101,5 +13194,62 @@ mod seek_sync_tests {
         }));
         worker.handle(Job::OpenDetailArtists);
         assert!(worker.shared.read(|s| s.artist_picker_open && s.artist_picker_items.len() == 2));
+    }
+
+    #[test]
+    fn transient_toasts_expire_and_clear_on_main_window_close() {
+        let (mut worker, _probe, _rx) = make_worker(1, 200.0, Vec::new(), true, 0.0, None);
+        let t0 = Instant::now();
+
+        // Notice stays visible until TOAST_TTL, then clears so reopening `main`
+        // cannot replay it.
+        worker.shared.tell("已复制外部 AI 提示词");
+        worker.sync_transient_notices_at(t0, true);
+        assert!(worker.shared.read(|s| s.has_notice));
+        worker.sync_transient_notices_at(t0 + TOAST_TTL - Duration::from_millis(1), true);
+        assert!(worker.shared.read(|s| s.has_notice));
+        worker.sync_transient_notices_at(t0 + TOAST_TTL, true);
+        assert!(worker.shared.read(|s| !s.has_notice));
+
+        // A newer notice supersedes the earlier one and gets a fresh TTL.
+        worker.shared.tell("first");
+        worker.sync_transient_notices_at(t0, true);
+        let first_key = worker.shared.read(|s| s.notice_key);
+        worker.shared.tell("second");
+        worker.shared.clear_toast(Some(ActiveToast::Notice(first_key)));
+        assert!(worker.shared.read(|s| s.has_notice && s.notice == "second"));
+        worker.sync_transient_notices_at(t0 + Duration::from_secs(2), true);
+        assert!(worker.shared.read(|s| s.has_notice));
+        worker.sync_transient_notices_at(t0 + Duration::from_secs(2) + TOAST_TTL, true);
+        assert!(worker.shared.read(|s| !s.has_notice));
+
+        // Closing the `main` window (e.g. minimized to tray) clears active
+        // notice, error, and shortcut_notice immediately even before TOAST_TTL.
+        worker.shared.tell("已复制外部 AI 提示词");
+        worker.sync_transient_notices_at(t0, true);
+        worker.sync_transient_notices_at(t0 + Duration::from_millis(500), false);
+        assert!(worker.shared.read(|s| !s.has_notice));
+
+        worker.sync_transient_notices_at(t0 + Duration::from_secs(1), true);
+        worker.shared.fail("boom");
+        worker.sync_transient_notices_at(t0 + Duration::from_secs(1), true);
+        worker.sync_transient_notices_at(t0 + Duration::from_millis(1200), false);
+        assert!(worker.shared.read(|s| !s.has_error));
+
+        worker.sync_transient_notices_at(t0 + Duration::from_secs(2), true);
+        worker.shared.update_scalars(|s| {
+            keys::push_notice(s, ShortcutNotice::Reset);
+        });
+        worker.sync_transient_notices_at(t0 + Duration::from_secs(2), true);
+        worker.sync_transient_notices_at(t0 + Duration::from_millis(2200), false);
+        assert!(worker.shared.read(|s| s.shortcut_notice.is_none()));
+
+        // Staying closed (false -> false, as in headless unit tests) does not
+        // prematurely clear a notice before TOAST_TTL.
+        worker.shared.fail("headless");
+        worker.sync_transient_notices_at(t0 + Duration::from_secs(3), false);
+        assert!(worker.shared.read(|s| s.has_error));
+        worker.sync_transient_notices_at(t0 + Duration::from_secs(3) + TOAST_TTL, false);
+        assert!(worker.shared.read(|s| !s.has_error));
     }
 }
