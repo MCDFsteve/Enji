@@ -250,6 +250,8 @@ pub struct ShellDraft {
 pub fn app(
     app: enji::Client,
     windows: AppWindows,
+    #[session] nav: ShellDraft,
+    #[session] draft: MainDraft,
 ) -> impl View {
     ui! {
         WindowSet(handle: AppWindows, primary: main, accent: Accent::Enji, appearance: app.appearance, font_family: app.ui_font) {
@@ -289,7 +291,17 @@ pub fn app(
                 CommandItem(id: tray_previous, label: tr! { "zh-Hans" => "上一首", "en" => "Previous" }) => app.previous_song()
                 CommandItem(id: tray_next, label: tr! { "zh-Hans" => "下一首", "en" => "Next" }) => app.next_song()
             }
-            Window(id: main, title: tr! { "zh-Hans" => "Enji Music", "en" => "Enji Music" }, initial: open, chrome: unified, width: 1200, height: 780, min_width: 960, min_height: 700) {
+            Window(
+                id: main,
+                title: tr! { "zh-Hans" => "Enji Music", "en" => "Enji Music" },
+                initial: open,
+                chrome: unified,
+                width: 1200,
+                height: 780,
+                min_width: 960,
+                min_height: 700,
+                keep_screen_on: if window.watch { false } else if window.tv { app.playing && nav.page == Page::Playing } else { app.playing && draft.now }
+            ) {
                 main_window(app: app)
             }
             Window(id: desktop_lyrics_settings, title: tr! { "zh-Hans" => "桌面歌词", "en" => "Desktop Lyrics" }, initial: closed, role: utility, overlay: "lyrics", width: 340, height: 520) {
