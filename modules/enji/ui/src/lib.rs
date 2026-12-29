@@ -308,7 +308,7 @@ pub fn sign_in_steps(app: enji::Client) -> impl View {
     }
 }
 
-/// The account's playlists, with a way to make another.
+/// The account's and device's playlists, with a way to make another.
 #[component]
 pub fn library_page(app: enji::Client) -> impl View {
     ui! {
@@ -316,7 +316,7 @@ pub fn library_page(app: enji::Client) -> impl View {
             ScrollView(restore_key: "library") {
                 Column(gap: if window.short { 22 } else { 36 }, padding_y: if window.short { 24 } else { 32 }) {
                     Watch(value: true) => app.ensure_playlists()
-                    if app.login == Login::In {
+                    if app.netease && app.login == Login::In {
                         if let Some(liked) = app.liked_list {
                             Column(padding_x: if window.short { 40 } else { 80 }) {
                                 liked_card(app: app, list: liked)
@@ -385,9 +385,61 @@ pub fn library_page(app: enji::Client) -> impl View {
                                 }
                             }
                         }
+                        Column(gap: if window.short { 12 } else { 20 }, align: leading) {
+                            Row(padding_x: if window.short { 40 } else { 80 }) {
+                                if window.short {
+                                    Text(content: tr! { "zh-Hans" => "本地歌单", "en" => "Local Playlists" }, style: title3, bold: true)
+                                } else {
+                                    Text(content: tr! { "zh-Hans" => "本地歌单", "en" => "Local Playlists" }, style: title2, bold: true)
+                                }
+                                Spacer
+                            }
+                            ScrollView(axis: horizontal, indicators: hidden, clip: false) {
+                                Row(gap: if window.short { 18 } else { 36 }, padding_x: if window.short { 40 } else { 80 }, padding_y: if window.short { 8 } else { 14 }) {
+                                    if let Some(liked) = app.local_liked_list {
+                                        Column(width: if window.short { 164 } else { 290 }) {
+                                            playlist_card(app: app, list: liked)
+                                        }
+                                    }
+                                    ForEach(items: app.local_playlists, key: id, stagger: 0.03) |list| {
+                                        Column(width: if window.short { 164 } else { 290 }) {
+                                            playlist_card(app: app, list: list)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     } else {
-                        Column(padding_x: if window.short { 40 } else { 80 }) {
-                            sign_in_card(app: app)
+                        if let Some(liked) = app.local_liked_list {
+                            Column(padding_x: if window.short { 40 } else { 80 }) {
+                                liked_card(app: app, list: liked)
+                            }
+                        }
+                        if app.has_local_playlists {
+                            Column(gap: if window.short { 12 } else { 20 }, align: leading) {
+                                Row(padding_x: if window.short { 40 } else { 80 }) {
+                                    if window.short {
+                                        Text(content: tr! { "zh-Hans" => "本地歌单", "en" => "Local Playlists" }, style: title3, bold: true)
+                                    } else {
+                                        Text(content: tr! { "zh-Hans" => "本地歌单", "en" => "Local Playlists" }, style: title2, bold: true)
+                                    }
+                                    Spacer
+                                }
+                                ScrollView(axis: horizontal, indicators: hidden, clip: false) {
+                                    Row(gap: if window.short { 18 } else { 36 }, padding_x: if window.short { 40 } else { 80 }, padding_y: if window.short { 8 } else { 14 }) {
+                                        ForEach(items: app.local_playlists, key: id, stagger: 0.03) |list| {
+                                            Column(width: if window.short { 164 } else { 290 }) {
+                                                playlist_card(app: app, list: list)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if app.netease {
+                            Column(padding_x: if window.short { 40 } else { 80 }) {
+                                sign_in_card(app: app)
+                            }
                         }
                     }
                 }
@@ -399,13 +451,11 @@ pub fn library_page(app: enji::Client) -> impl View {
                     Row(gap: 12, align: center) {
                         Text(content: tr! { "zh-Hans" => "我的歌单", "en" => "My Playlists" }, style: large_title)
                         Spacer
-                        if app.login == Login::In {
-                            Button(id: new_playlist, label: tr! { "zh-Hans" => "新建歌单", "en" => "New Playlist" }, icon: "plus", shape: capsule, height: 32) => app.begin_naming()
-                        }
+                        Button(id: new_playlist, label: tr! { "zh-Hans" => "新建歌单", "en" => "New Playlist" }, icon: "plus", shape: capsule, height: 32) => app.begin_naming()
                     }
-                    if app.login == Login::In {
+                    if app.netease && app.login == Login::In {
                         // The songs it likes first, then the lists it made, then
-                        // those it saved, then the saved albums.
+                        // those it saved, then the saved albums, then local playlists.
                         if let Some(liked) = app.liked_list {
                             liked_card(app: app, list: liked)
                         }
@@ -439,8 +489,38 @@ pub fn library_page(app: enji::Client) -> impl View {
                             }
                         }
                         }
+                        Column(gap: 14, align: leading) {
+                            Row(gap: 10, align: center) {
+                                Text(content: tr! { "zh-Hans" => "本地歌单", "en" => "Local Playlists" }, style: title3, bold: true)
+                                Spacer
+                                Button(id: new_local_playlist, label: tr! { "zh-Hans" => "新建本地歌单", "en" => "New Local Playlist" }, icon: "plus", shape: capsule, height: 28) => app.begin_naming_local()
+                            }
+                            Grid(min_width: 160, gap: 22, cell_ratio: 1, cell_extra: 58) {
+                                if let Some(liked) = app.local_liked_list {
+                                    playlist_card(app: app, list: liked)
+                                }
+                                ForEach(items: app.local_playlists, key: id, stagger: 0.03) |list| {
+                                    playlist_card(app: app, list: list)
+                                }
+                            }
+                        }
                     } else {
-                        sign_in_card(app: app)
+                        if let Some(liked) = app.local_liked_list {
+                            liked_card(app: app, list: liked)
+                        }
+                        if app.has_local_playlists {
+                            Column(gap: 14, align: leading) {
+                                Text(content: tr! { "zh-Hans" => "本地歌单", "en" => "Local Playlists" }, style: title3, bold: true)
+                                Grid(min_width: 160, gap: 22, cell_ratio: 1, cell_extra: 58) {
+                                    ForEach(items: app.local_playlists, key: id, stagger: 0.03) |list| {
+                                        playlist_card(app: app, list: list)
+                                    }
+                                }
+                            }
+                        }
+                        if app.netease {
+                            sign_in_card(app: app)
+                        }
                     }
                 }
             }
@@ -536,49 +616,80 @@ pub fn mine_page(app: enji::Client, #[session] draft: MainDraft) -> impl View {
                                     } => draft.shelf.set(Shelf::History)
                                 }
                             }
-                            if app.netease {
-                                if app.login == Login::In {
+                            if app.netease && app.login == Login::In {
+                                Row(gap: 12, align: center) {
+                                    Text(content: tr! { "zh-Hans" => "我的歌单", "en" => "My Playlists" }, style: title2, bold: true)
+                                    Spacer
+                                    IconButton(id: new_playlist_phone, icon: "plus", font_size: 18, prominence: plain, label: tr! { "zh-Hans" => "新建歌单", "en" => "New Playlist" }) => app.begin_naming()
+                                }
+                                if let Some(liked) = app.liked_list {
+                                    liked_card(app: app, list: liked)
+                                }
+                                if app.has_created {
+                                    Column(gap: 14, align: leading) {
+                                        Text(content: tr! { "zh-Hans" => "创建的歌单", "en" => "Your Playlists" }, style: title3, bold: true)
+                                        Grid(min_width: 150, gap: 18, cell_ratio: 1, cell_extra: if window.tv { 124 } else { 58 }) {
+                                            ForEach(items: app.created, key: id, stagger: 0.03) |list| {
+                                                playlist_card(app: app, list: list)
+                                            }
+                                        }
+                                    }
+                                }
+                                if app.has_collected {
+                                    Column(gap: 14, align: leading) {
+                                        Text(content: tr! { "zh-Hans" => "收藏的歌单", "en" => "Saved Playlists" }, style: title3, bold: true)
+                                        Grid(min_width: 150, gap: 18, cell_ratio: 1, cell_extra: if window.tv { 124 } else { 58 }) {
+                                            ForEach(items: app.collected, key: id, stagger: 0.03) |list| {
+                                                playlist_card(app: app, list: list)
+                                            }
+                                        }
+                                    }
+                                }
+                                if app.has_collected_albums {
+                                    Column(gap: 14, align: leading) {
+                                        Text(content: tr! { "zh-Hans" => "收藏的专辑", "en" => "Saved Albums" }, style: title3, bold: true)
+                                        Grid(min_width: 150, gap: 18, cell_ratio: 1, cell_extra: if window.tv { 124 } else { 58 }) {
+                                            ForEach(items: app.collected_albums, key: id, stagger: 0.03) |album| {
+                                                album_card(app: app, album: album)
+                                            }
+                                        }
+                                    }
+                                }
+                                Column(gap: 14, align: leading) {
                                     Row(gap: 12, align: center) {
-                                        Text(content: tr! { "zh-Hans" => "我的歌单", "en" => "My Playlists" }, style: title2, bold: true)
+                                        Text(content: tr! { "zh-Hans" => "本地歌单", "en" => "Local Playlists" }, style: title3, bold: true)
                                         Spacer
-                                        IconButton(id: new_playlist_phone, icon: "plus", font_size: 18, prominence: plain, label: tr! { "zh-Hans" => "新建歌单", "en" => "New Playlist" }) => app.begin_naming()
+                                        IconButton(id: new_local_playlist_phone, icon: "plus", font_size: 18, prominence: plain, label: tr! { "zh-Hans" => "新建本地歌单", "en" => "New Local Playlist" }) => app.begin_naming_local()
+                                    }
+                                    Grid(min_width: 150, gap: 18, cell_ratio: 1, cell_extra: if window.tv { 124 } else { 58 }) {
+                                        if let Some(liked) = app.local_liked_list {
+                                            playlist_card(app: app, list: liked)
+                                        }
+                                        ForEach(items: app.local_playlists, key: id, stagger: 0.03) |list| {
+                                            playlist_card(app: app, list: list)
+                                        }
                                     }
                                 }
-                                if app.login == Login::In {
-                                    if let Some(liked) = app.liked_list {
-                                        liked_card(app: app, list: liked)
-                                    }
-                                    if app.has_created {
+                            } else {
+                                Row(gap: 12, align: center) {
+                                    Text(content: tr! { "zh-Hans" => "我的歌单", "en" => "My Playlists" }, style: title2, bold: true)
+                                    Spacer
+                                    IconButton(id: new_playlist_phone, icon: "plus", font_size: 18, prominence: plain, label: tr! { "zh-Hans" => "新建歌单", "en" => "New Playlist" }) => app.begin_naming_local()
+                                }
+                                if let Some(liked) = app.local_liked_list {
+                                    liked_card(app: app, list: liked)
+                                }
+                                if app.has_local_playlists {
                                     Column(gap: 14, align: leading) {
-                            Text(content: tr! { "zh-Hans" => "创建的歌单", "en" => "Your Playlists" }, style: title3, bold: true)
-                            Grid(min_width: 150, gap: 18, cell_ratio: 1, cell_extra: if window.tv { 124 } else { 58 }) {
-                                ForEach(items: app.created, key: id, stagger: 0.03) |list| {
-                                    playlist_card(app: app, list: list)
-                                }
-                            }
-                        }
+                                        Text(content: tr! { "zh-Hans" => "本地歌单", "en" => "Local Playlists" }, style: title3, bold: true)
+                                        Grid(min_width: 150, gap: 18, cell_ratio: 1, cell_extra: if window.tv { 124 } else { 58 }) {
+                                            ForEach(items: app.local_playlists, key: id, stagger: 0.03) |list| {
+                                                playlist_card(app: app, list: list)
+                                            }
+                                        }
                                     }
-                                    if app.has_collected {
-                                    Column(gap: 14, align: leading) {
-                            Text(content: tr! { "zh-Hans" => "收藏的歌单", "en" => "Saved Playlists" }, style: title3, bold: true)
-                            Grid(min_width: 150, gap: 18, cell_ratio: 1, cell_extra: if window.tv { 124 } else { 58 }) {
-                                ForEach(items: app.collected, key: id, stagger: 0.03) |list| {
-                                    playlist_card(app: app, list: list)
                                 }
-                            }
-                        }
-                                    }
-                                    if app.has_collected_albums {
-                                    Column(gap: 14, align: leading) {
-                            Text(content: tr! { "zh-Hans" => "收藏的专辑", "en" => "Saved Albums" }, style: title3, bold: true)
-                            Grid(min_width: 150, gap: 18, cell_ratio: 1, cell_extra: if window.tv { 124 } else { 58 }) {
-                                ForEach(items: app.collected_albums, key: id, stagger: 0.03) |album| {
-                                    album_card(app: app, album: album)
-                                }
-                            }
-                        }
-                                    }
-                                } else {
+                                if app.netease {
                                     sign_in_card(app: app)
                                 }
                             }
@@ -650,11 +761,20 @@ pub fn watch_mine_page(app: enji::Client, #[session] draft: MainDraft) -> impl V
                                 watch_album_row(app: app, album: album)
                             }
                         }
-                        Button(id: new_playlist_phone, label: tr! { "zh-Hans" => "新建歌单", "en" => "New Playlist" }, icon: "plus", width: fill) => app.begin_naming()
                     } else {
                         Button(id: card_sign_in, label: tr! { "zh-Hans" => "扫码登录", "en" => "Sign In" }, icon: "qrcode", prominence: prominent, width: fill) => app.sign_in()
                     }
                 }
+                Column(padding_x: 4, padding_y: 2) {
+                    Text(content: tr! { "zh-Hans" => "本地歌单", "en" => "Local Playlists" }, style: caption, emphasis: secondary)
+                }
+                if let Some(liked) = app.local_liked_list {
+                    watch_playlist_row(app: app, list: liked)
+                }
+                ForEach(items: app.local_playlists, key: id) |list| {
+                    watch_playlist_row(app: app, list: list)
+                }
+                Button(id: new_playlist_phone, label: tr! { "zh-Hans" => "新建歌单", "en" => "New Playlist" }, icon: "plus", width: fill) => app.begin_naming()
             }
         }
     }
@@ -787,10 +907,14 @@ pub fn liked_card(app: enji::Client, list: enji::Playlist) -> impl View {
             Row(gap: 8, padding_x: 8, padding_y: 8, align: center) {
                 Button(id: open_liked, label: list.name, variant: row) {
                     Row(gap: 18, padding_x: 8, padding_y: 8, align: center) {
-                        if app.cover_glow && !window.tv && !window.watch && !(app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram)) {
-                            Image(source: list.cover, width: 88, height: 88, fit: cover, corner: 12, glow: 1, glow_opacity: 0.3)
+                        if list.cover.url != "" {
+                            if app.cover_glow && !window.tv && !window.watch && !(app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram)) {
+                                Image(source: list.cover, width: 88, height: 88, fit: cover, corner: 12, glow: 1, glow_opacity: 0.3)
+                            } else {
+                                Image(source: list.cover, width: 88, height: 88, fit: cover, corner: 12)
+                            }
                         } else {
-                            Image(source: list.cover, width: 88, height: 88, fit: cover, corner: 12)
+                            Image(source: "assets/cover-place.png", width: 88, height: 88, fit: cover, corner: 12)
                         }
                         Column(gap: 6, align: leading) {
                             Row(gap: 8, align: center) {
@@ -1056,7 +1180,7 @@ pub fn history_row(app: enji::Client, played: enji::Played) -> impl View {
                 ContextMenu {
                     MenuItem(id: played_next, label: tr! { "zh-Hans" => "下一首播放", "en" => "Play Next" }, icon: "forward.fill") => app.play_next(Source::History, played.key)
                     MenuItem(id: played_queue, label: tr! { "zh-Hans" => "加入播放队列", "en" => "Add to Queue" }, icon: "list.bullet") => app.add_to_queue(Source::History, played.key)
-                    MenuItem(id: played_add, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus", enabled: played.song.id > 0 && app.login == Login::In) => app.choose_playlist(Source::History, played.key)
+                    MenuItem(id: played_add, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus") => app.choose_playlist(Source::History, played.key)
                     MenuItem(id: played_artist, label: tr! { "zh-Hans" => "查看歌手", "en" => "Go to Artist" }, icon: "person.crop.circle", enabled: played.song.artist_id > 0) => app.open_artist(played.song.artist_id)
                     MenuItem(id: played_album, label: tr! { "zh-Hans" => "查看专辑", "en" => "Go to Album" }, icon: "square.grid.2x2", enabled: played.song.album_id > 0) => app.open_album(played.song.album_id)
                     MenuItem(id: played_copy_name, label: tr! { "zh-Hans" => "复制歌曲名", "en" => "Copy Song Name" }, icon: "square.on.square", enabled: played.song.name != "") => app.copy_text(CopyKind::SongName, played.song.name)
@@ -1072,7 +1196,7 @@ pub fn history_row(app: enji::Client, played: enji::Played) -> impl View {
                 ContextMenu {
                     MenuItem(id: history_next, label: tr! { "zh-Hans" => "下一首播放", "en" => "Play Next" }, icon: "forward.fill") => app.play_next(Source::History, played.key)
                     MenuItem(id: history_queue, label: tr! { "zh-Hans" => "加入播放队列", "en" => "Add to Queue" }, icon: "list.bullet") => app.add_to_queue(Source::History, played.key)
-                    MenuItem(id: history_add, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus", enabled: played.song.id > 0 && app.login == Login::In) => app.choose_playlist(Source::History, played.key)
+                    MenuItem(id: history_add, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus") => app.choose_playlist(Source::History, played.key)
                     MenuItem(id: history_artist, label: tr! { "zh-Hans" => "查看歌手", "en" => "Go to Artist" }, icon: "person.crop.circle", enabled: played.song.artist_id > 0) => app.open_artist(played.song.artist_id)
                     MenuItem(id: history_album, label: tr! { "zh-Hans" => "查看专辑", "en" => "Go to Album" }, icon: "square.grid.2x2", enabled: played.song.album_id > 0) => app.open_album(played.song.album_id)
                     MenuItem(id: history_copy_name, label: tr! { "zh-Hans" => "复制歌曲名", "en" => "Copy Song Name" }, icon: "square.on.square", enabled: played.song.name != "") => app.copy_text(CopyKind::SongName, played.song.name)
@@ -2138,7 +2262,11 @@ pub fn playlist_page(app: enji::Client, list: enji::Playlist, active: bool) -> i
                 Column(gap: 0, variant: watch_page) {
                     back_row(app: app)
                     Column(gap: 8, padding_y: 6, align: center) {
-                        Image(source: list.cover, width: 88, height: 88, fit: cover, corner: 12)
+                        if list.cover.url != "" {
+                            Image(source: list.cover, width: 88, height: 88, fit: cover, corner: 12)
+                        } else {
+                            Image(source: "assets/cover-place.png", width: 88, height: 88, fit: cover, corner: 12)
+                        }
                         Text(content: list.name, style: headline, bold: true, lines: 2)
                         playlist_owner(app: app)
                         Text(content: app.opened_meta, style: caption, emphasis: secondary)
@@ -2164,10 +2292,14 @@ pub fn playlist_page(app: enji::Client, list: enji::Playlist, active: bool) -> i
                         Row(padding_x: 10, padding_y: 10) {
                             Spacer
                             Column(gap: 14, align: center) {
-                                if app.cover_glow && !(app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram)) {
-                                    Image(source: list.cover, width: 200, height: 200, fit: cover, corner: 14, glow: 1, glow_opacity: 0.35)
+                                if list.cover.url != "" {
+                                    if app.cover_glow && !(app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram)) {
+                                        Image(source: list.cover, width: 200, height: 200, fit: cover, corner: 14, glow: 1, glow_opacity: 0.35)
+                                    } else {
+                                        Image(source: list.cover, width: 200, height: 200, fit: cover, corner: 14)
+                                    }
                                 } else {
-                                    Image(source: list.cover, width: 200, height: 200, fit: cover, corner: 14)
+                                    Image(source: "assets/cover-place.png", width: 200, height: 200, fit: cover, corner: 14)
                                 }
                                 Column(gap: 6, align: center) {
                                     Text(content: list.name, style: title2, bold: true, lines: 2)
@@ -2182,10 +2314,14 @@ pub fn playlist_page(app: enji::Client, list: enji::Playlist, active: bool) -> i
                         }
                     } else {
                         Row(gap: 32, padding_x: 8, padding_y: 16, align: center) {
-                            if app.cover_glow && !(app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram)) {
-                                Image(source: list.cover, width: 216, height: 216, fit: cover, corner: 16, glow: 1, glow_opacity: 0.35)
+                            if list.cover.url != "" {
+                                if app.cover_glow && !(app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram)) {
+                                    Image(source: list.cover, width: 216, height: 216, fit: cover, corner: 16, glow: 1, glow_opacity: 0.35)
+                                } else {
+                                    Image(source: list.cover, width: 216, height: 216, fit: cover, corner: 16)
+                                }
                             } else {
-                                Image(source: list.cover, width: 216, height: 216, fit: cover, corner: 16)
+                                Image(source: "assets/cover-place.png", width: 216, height: 216, fit: cover, corner: 16)
                             }
                             Column(gap: 10, align: leading) {
                                 Text(content: list.name, style: large_title, bold: true, lines: 2)
@@ -2263,11 +2399,11 @@ pub fn playlist_actions(app: enji::Client, list: enji::Playlist) -> impl View {
             if app.opened_owned && !window.tv && !window.watch {
                 Button(id: edit_playlist, label: tr! { "zh-Hans" => "编辑", "en" => "Edit" }, icon: "square.and.pencil", shape: capsule, height: 36, enabled: !app.opened_loading) => app.begin_edit_playlist()
             }
-            if app.login == Login::In && app.opened_is_default {
+            if (app.login == Login::In || list.id < 0) && app.opened_is_default {
                 Menu(id: playlist_more_default, label: tr! { "zh-Hans" => "更多", "en" => "More" }, icon: "ellipsis", style: icon, shape: capsule, height: 36) {
                     MenuItem(id: undo_default, label: tr! { "zh-Hans" => "不再直接打开这个歌单", "en" => "Stop Opening This Playlist First" }, icon: "house") => app.set_default_playlist(0)
                 }
-            } else if app.login == Login::In {
+            } else if app.login == Login::In || list.id < 0 {
                 Menu(id: playlist_more, label: tr! { "zh-Hans" => "更多", "en" => "More" }, icon: "ellipsis", style: icon, shape: capsule, height: 36) {
                     MenuItem(id: make_default, label: tr! { "zh-Hans" => "在「我的歌单」直接打开", "en" => "Open First in My Playlists" }, icon: "house") => app.set_default_playlist(list.id)
                 }
@@ -2303,11 +2439,11 @@ pub fn phone_playlist_actions(app: enji::Client, list: enji::Playlist) -> impl V
                     if app.opened_owned && !window.tv && !window.watch {
                         Button(id: phone_edit_playlist, label: tr! { "zh-Hans" => "编辑", "en" => "Edit" }, icon: "square.and.pencil", shape: capsule, height: 36, enabled: !app.opened_loading) => app.begin_edit_playlist()
                     }
-                    if app.login == Login::In && app.opened_is_default {
+                    if (app.login == Login::In || list.id < 0) && app.opened_is_default {
                         Menu(id: playlist_more_default, label: tr! { "zh-Hans" => "更多", "en" => "More" }, icon: "ellipsis", style: icon, height: 36) {
                             MenuItem(id: undo_default, label: tr! { "zh-Hans" => "不再直接打开这个歌单", "en" => "Stop Opening This Playlist First" }, icon: "house") => app.set_default_playlist(0)
                         }
-                    } else if app.login == Login::In {
+                    } else if app.login == Login::In || list.id < 0 {
                         Menu(id: playlist_more, label: tr! { "zh-Hans" => "更多", "en" => "More" }, icon: "ellipsis", style: icon, height: 36) {
                             MenuItem(id: make_default, label: tr! { "zh-Hans" => "在「我的歌单」直接打开", "en" => "Open First in My Playlists" }, icon: "house") => app.set_default_playlist(list.id)
                         }
@@ -2376,10 +2512,14 @@ pub fn watch_reverse_order_button(app: enji::Client) -> impl View {
 #[component]
 pub fn watch_playlist_row(app: enji::Client, list: enji::Playlist) -> impl View {
     ui! {
-        if list.owned {
+        if list.owned && !list.liked {
             Button(id: open_own_list, label: list.name, variant: row, width: fill) {
                 Row(gap: 10, variant: watch_row, align: center) {
-                    Image(source: list.cover, width: 34, height: 34, fit: cover, corner: 6)
+                    if list.cover.url != "" {
+                        Image(source: list.cover, width: 34, height: 34, fit: cover, corner: 6)
+                    } else {
+                        Image(source: "assets/cover-place.png", width: 34, height: 34, fit: cover, corner: 6)
+                    }
                     Column(gap: 1, align: leading) {
                         Text(content: list.name, style: callout, lines: 1)
                         Text(content: list.detail, style: caption, emphasis: secondary, lines: 1)
@@ -2395,7 +2535,11 @@ pub fn watch_playlist_row(app: enji::Client, list: enji::Playlist) -> impl View 
         } else {
             Button(id: open_list, label: list.name, variant: row, width: fill) {
                 Row(gap: 10, variant: watch_row, align: center) {
-                    Image(source: list.cover, width: 34, height: 34, fit: cover, corner: 6)
+                    if list.cover.url != "" {
+                        Image(source: list.cover, width: 34, height: 34, fit: cover, corner: 6)
+                    } else {
+                        Image(source: "assets/cover-place.png", width: 34, height: 34, fit: cover, corner: 6)
+                    }
                     Column(gap: 1, align: leading) {
                         Text(content: list.name, style: callout, lines: 1)
                         Text(content: list.detail, style: caption, emphasis: secondary, lines: 1)
@@ -2464,12 +2608,16 @@ pub fn watch_user_row(app: enji::Client, user: enji::User) -> impl View {
 pub fn playlist_card(app: enji::Client, list: enji::Playlist) -> impl View {
     ui! {
         Column(gap: 8, appear: rise) {
-            if list.owned {
+            if list.owned && !list.liked {
                 Button(id: open_own_list, label: list.name, variant: card) {
-                    if app.cover_glow && !window.tv && !window.watch && !(app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram)) {
-                        Image(source: list.cover, aspect: 1, fit: cover, corner: 12, glow: 1)
+                    if list.cover.url != "" {
+                        if app.cover_glow && !window.tv && !window.watch && !(app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram)) {
+                            Image(source: list.cover, aspect: 1, fit: cover, corner: 12, glow: 1)
+                        } else {
+                            Image(source: list.cover, aspect: 1, fit: cover, corner: 12)
+                        }
                     } else {
-                        Image(source: list.cover, aspect: 1, fit: cover, corner: 12)
+                        Image(source: "assets/cover-place.png", aspect: 1, fit: cover, corner: 12)
                     }
                     ContextMenu {
                         MenuItem(id: play_own_list, label: tr! { "zh-Hans" => "播放", "en" => "Play" }, icon: "play.fill") => app.play_playlist(list.id)
@@ -2479,10 +2627,14 @@ pub fn playlist_card(app: enji::Client, list: enji::Playlist) -> impl View {
                 } => app.show_playlist(list)
             } else {
                 Button(id: open_list, label: list.name, variant: card) {
-                    if app.cover_glow && !window.tv && !window.watch && !(app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram)) {
-                        Image(source: list.cover, aspect: 1, fit: cover, corner: 12, glow: 1)
+                    if list.cover.url != "" {
+                        if app.cover_glow && !window.tv && !window.watch && !(app.low_power == LowPowerMode::On || (app.low_power == LowPowerMode::Auto && window.low_ram)) {
+                            Image(source: list.cover, aspect: 1, fit: cover, corner: 12, glow: 1)
+                        } else {
+                            Image(source: list.cover, aspect: 1, fit: cover, corner: 12)
+                        }
                     } else {
-                        Image(source: list.cover, aspect: 1, fit: cover, corner: 12)
+                        Image(source: "assets/cover-place.png", aspect: 1, fit: cover, corner: 12)
                     }
                     ContextMenu {
                         MenuItem(id: play_list, label: tr! { "zh-Hans" => "播放", "en" => "Play" }, icon: "play.fill") => app.play_playlist(list.id)
@@ -2517,7 +2669,7 @@ pub fn song_row(
                 ContextMenu {
                     MenuItem(id: own_dl_song_next, label: tr! { "zh-Hans" => "下一首播放", "en" => "Play Next" }, icon: "forward.fill") => app.play_next(source, song.index)
                     MenuItem(id: own_dl_song_queue, label: tr! { "zh-Hans" => "加入播放队列", "en" => "Add to Queue" }, icon: "list.bullet") => app.add_to_queue(source, song.index)
-                    MenuItem(id: own_dl_song_add, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus", enabled: song.id > 0 && app.login == Login::In) => app.choose_playlist(source, song.index)
+                    MenuItem(id: own_dl_song_add, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus") => app.choose_playlist(source, song.index)
                     MenuItem(id: own_dl_song_artist, label: tr! { "zh-Hans" => "查看歌手", "en" => "Go to Artist" }, icon: "person.crop.circle", enabled: song.artist_id > 0) => app.open_artist(song.artist_id)
                     MenuItem(id: own_dl_song_album, label: tr! { "zh-Hans" => "查看专辑", "en" => "Go to Album" }, icon: "square.grid.2x2", enabled: song.album_id > 0) => app.open_album(song.album_id)
                     MenuItem(id: own_dl_song_copy_name, label: tr! { "zh-Hans" => "复制歌曲名", "en" => "Copy Song Name" }, icon: "square.on.square", enabled: song.name != "") => app.copy_text(CopyKind::SongName, song.name)
@@ -2533,7 +2685,7 @@ pub fn song_row(
                 ContextMenu {
                     MenuItem(id: own_song_next, label: tr! { "zh-Hans" => "下一首播放", "en" => "Play Next" }, icon: "forward.fill") => app.play_next(source, song.index)
                     MenuItem(id: own_song_queue, label: tr! { "zh-Hans" => "加入播放队列", "en" => "Add to Queue" }, icon: "list.bullet") => app.add_to_queue(source, song.index)
-                    MenuItem(id: own_song_add, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus", enabled: song.id > 0 && app.login == Login::In) => app.choose_playlist(source, song.index)
+                    MenuItem(id: own_song_add, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus") => app.choose_playlist(source, song.index)
                     MenuItem(id: own_song_artist, label: tr! { "zh-Hans" => "查看歌手", "en" => "Go to Artist" }, icon: "person.crop.circle", enabled: song.artist_id > 0) => app.open_artist(song.artist_id)
                     MenuItem(id: own_song_album, label: tr! { "zh-Hans" => "查看专辑", "en" => "Go to Album" }, icon: "square.grid.2x2", enabled: song.album_id > 0) => app.open_album(song.album_id)
                     MenuItem(id: own_song_download, label: tr! { "zh-Hans" => "下载", "en" => "Download" }, icon: "arrow.down.circle", enabled: song.id > 0 && !song.unavailable) => app.download(source, song.index)
@@ -2549,7 +2701,7 @@ pub fn song_row(
                 ContextMenu {
                     MenuItem(id: dl_song_next, label: tr! { "zh-Hans" => "下一首播放", "en" => "Play Next" }, icon: "forward.fill") => app.play_next(source, song.index)
                     MenuItem(id: dl_song_queue, label: tr! { "zh-Hans" => "加入播放队列", "en" => "Add to Queue" }, icon: "list.bullet") => app.add_to_queue(source, song.index)
-                    MenuItem(id: dl_song_add, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus", enabled: song.id > 0 && app.login == Login::In) => app.choose_playlist(source, song.index)
+                    MenuItem(id: dl_song_add, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus") => app.choose_playlist(source, song.index)
                     MenuItem(id: dl_song_artist, label: tr! { "zh-Hans" => "查看歌手", "en" => "Go to Artist" }, icon: "person.crop.circle", enabled: song.artist_id > 0) => app.open_artist(song.artist_id)
                     MenuItem(id: dl_song_album, label: tr! { "zh-Hans" => "查看专辑", "en" => "Go to Album" }, icon: "square.grid.2x2", enabled: song.album_id > 0) => app.open_album(song.album_id)
                     MenuItem(id: dl_song_copy_name, label: tr! { "zh-Hans" => "复制歌曲名", "en" => "Copy Song Name" }, icon: "square.on.square", enabled: song.name != "") => app.copy_text(CopyKind::SongName, song.name)
@@ -2565,7 +2717,7 @@ pub fn song_row(
                 ContextMenu {
                     MenuItem(id: file_song_next, label: tr! { "zh-Hans" => "下一首播放", "en" => "Play Next" }, icon: "forward.fill") => app.play_next(source, song.index)
                     MenuItem(id: file_song_queue, label: tr! { "zh-Hans" => "加入播放队列", "en" => "Add to Queue" }, icon: "list.bullet") => app.add_to_queue(source, song.index)
-                    MenuItem(id: file_song_add, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus", enabled: song.id > 0 && app.login == Login::In) => app.choose_playlist(source, song.index)
+                    MenuItem(id: file_song_add, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus") => app.choose_playlist(source, song.index)
                     MenuItem(id: file_song_artist, label: tr! { "zh-Hans" => "查看歌手", "en" => "Go to Artist" }, icon: "person.crop.circle", enabled: song.artist_id > 0) => app.open_artist(song.artist_id)
                     MenuItem(id: file_song_album, label: tr! { "zh-Hans" => "查看专辑", "en" => "Go to Album" }, icon: "square.grid.2x2", enabled: song.album_id > 0) => app.open_album(song.album_id)
                     MenuItem(id: file_song_copy_name, label: tr! { "zh-Hans" => "复制歌曲名", "en" => "Copy Song Name" }, icon: "square.on.square", enabled: song.name != "") => app.copy_text(CopyKind::SongName, song.name)
@@ -2580,6 +2732,7 @@ pub fn song_row(
                 ContextMenu {
                     MenuItem(id: plain_dl_song_next, label: tr! { "zh-Hans" => "下一首播放", "en" => "Play Next" }, icon: "forward.fill") => app.play_next(source, song.index)
                     MenuItem(id: plain_dl_song_queue, label: tr! { "zh-Hans" => "加入播放队列", "en" => "Add to Queue" }, icon: "list.bullet") => app.add_to_queue(source, song.index)
+                    MenuItem(id: plain_dl_song_add, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus") => app.choose_playlist(source, song.index)
                     MenuItem(id: plain_dl_song_copy_name, label: tr! { "zh-Hans" => "复制歌曲名", "en" => "Copy Song Name" }, icon: "square.on.square", enabled: song.name != "") => app.copy_text(CopyKind::SongName, song.name)
                     MenuItem(id: plain_dl_song_copy_artist, label: tr! { "zh-Hans" => "复制歌手名", "en" => "Copy Artist Name" }, icon: "square.on.square", enabled: song.artists != "") => app.copy_text(CopyKind::ArtistName, song.artists)
                     Divider
@@ -2592,6 +2745,7 @@ pub fn song_row(
                 ContextMenu {
                     MenuItem(id: plain_song_next, label: tr! { "zh-Hans" => "下一首播放", "en" => "Play Next" }, icon: "forward.fill") => app.play_next(source, song.index)
                     MenuItem(id: plain_song_queue, label: tr! { "zh-Hans" => "加入播放队列", "en" => "Add to Queue" }, icon: "list.bullet") => app.add_to_queue(source, song.index)
+                    MenuItem(id: plain_song_add, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus") => app.choose_playlist(source, song.index)
                     MenuItem(id: plain_song_copy_name, label: tr! { "zh-Hans" => "复制歌曲名", "en" => "Copy Song Name" }, icon: "square.on.square", enabled: song.name != "") => app.copy_text(CopyKind::SongName, song.name)
                     MenuItem(id: plain_song_copy_artist, label: tr! { "zh-Hans" => "复制歌手名", "en" => "Copy Artist Name" }, icon: "square.on.square", enabled: song.artists != "") => app.copy_text(CopyKind::ArtistName, song.artists)
                 }
@@ -2602,7 +2756,7 @@ pub fn song_row(
                 ContextMenu {
                     MenuItem(id: song_next, label: tr! { "zh-Hans" => "下一首播放", "en" => "Play Next" }, icon: "forward.fill") => app.play_next(source, song.index)
                     MenuItem(id: song_queue, label: tr! { "zh-Hans" => "加入播放队列", "en" => "Add to Queue" }, icon: "list.bullet") => app.add_to_queue(source, song.index)
-                    MenuItem(id: song_add, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus", enabled: song.id > 0 && app.login == Login::In) => app.choose_playlist(source, song.index)
+                    MenuItem(id: song_add, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus") => app.choose_playlist(source, song.index)
                     MenuItem(id: song_artist, label: tr! { "zh-Hans" => "查看歌手", "en" => "Go to Artist" }, icon: "person.crop.circle", enabled: song.artist_id > 0) => app.open_artist(song.artist_id)
                     MenuItem(id: song_album, label: tr! { "zh-Hans" => "查看专辑", "en" => "Go to Album" }, icon: "square.grid.2x2", enabled: song.album_id > 0) => app.open_album(song.album_id)
                     MenuItem(id: song_download, label: tr! { "zh-Hans" => "下载", "en" => "Download" }, icon: "arrow.down.circle", enabled: song.id > 0 && !song.unavailable) => app.download(source, song.index)
@@ -2632,9 +2786,7 @@ pub fn tv_song_row(
             Menu(id: tv_song_more, label: tr! { "zh-Hans" => "更多操作", "en" => "More Actions" }, icon: "ellipsis", style: icon, height: if window.short { 40 } else { 56 }) {
                 MenuItem(id: tv_song_next, label: tr! { "zh-Hans" => "下一首播放", "en" => "Play Next" }, icon: "forward.fill", enabled: !song.unavailable) => app.play_next(source, song.index)
                 MenuItem(id: tv_song_queue, label: tr! { "zh-Hans" => "加入播放队列", "en" => "Add to Queue" }, icon: "list.bullet", enabled: !song.unavailable) => app.add_to_queue(source, song.index)
-                if app.netease && song.id > 0 && app.login == Login::In {
-                    MenuItem(id: tv_song_add, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus") => app.choose_playlist(source, song.index)
-                }
+                MenuItem(id: tv_song_add, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus") => app.choose_playlist(source, song.index)
                 if app.netease && song.artist_id > 0 {
                     MenuItem(id: tv_song_artist, label: tr! { "zh-Hans" => "查看歌手", "en" => "Go to Artist" }, icon: "person.crop.circle") => app.open_artist(song.artist_id)
                 }
@@ -2671,7 +2823,7 @@ pub fn song_row_with_plugin_actions(
                 ContextMenu {
                     MenuItem(id: own_dl_song_next, label: tr! { "zh-Hans" => "下一首播放", "en" => "Play Next" }, icon: "forward.fill") => app.play_next(source, song.index)
                     MenuItem(id: own_dl_song_queue, label: tr! { "zh-Hans" => "加入播放队列", "en" => "Add to Queue" }, icon: "list.bullet") => app.add_to_queue(source, song.index)
-                    MenuItem(id: own_dl_song_add, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus", enabled: song.id > 0 && app.login == Login::In) => app.choose_playlist(source, song.index)
+                    MenuItem(id: own_dl_song_add, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus") => app.choose_playlist(source, song.index)
                     MenuItem(id: own_dl_song_artist, label: tr! { "zh-Hans" => "查看歌手", "en" => "Go to Artist" }, icon: "person.crop.circle", enabled: song.artist_id > 0) => app.open_artist(song.artist_id)
                     MenuItem(id: own_dl_song_album, label: tr! { "zh-Hans" => "查看专辑", "en" => "Go to Album" }, icon: "square.grid.2x2", enabled: song.album_id > 0) => app.open_album(song.album_id)
                     MenuItem(id: own_dl_song_copy_name_p, label: tr! { "zh-Hans" => "复制歌曲名", "en" => "Copy Song Name" }, icon: "square.on.square", enabled: song.name != "") => app.copy_text(CopyKind::SongName, song.name)
@@ -2688,7 +2840,7 @@ pub fn song_row_with_plugin_actions(
                 ContextMenu {
                     MenuItem(id: own_song_next, label: tr! { "zh-Hans" => "下一首播放", "en" => "Play Next" }, icon: "forward.fill") => app.play_next(source, song.index)
                     MenuItem(id: own_song_queue, label: tr! { "zh-Hans" => "加入播放队列", "en" => "Add to Queue" }, icon: "list.bullet") => app.add_to_queue(source, song.index)
-                    MenuItem(id: own_song_add, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus", enabled: song.id > 0 && app.login == Login::In) => app.choose_playlist(source, song.index)
+                    MenuItem(id: own_song_add, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus") => app.choose_playlist(source, song.index)
                     MenuItem(id: own_song_artist, label: tr! { "zh-Hans" => "查看歌手", "en" => "Go to Artist" }, icon: "person.crop.circle", enabled: song.artist_id > 0) => app.open_artist(song.artist_id)
                     MenuItem(id: own_song_album, label: tr! { "zh-Hans" => "查看专辑", "en" => "Go to Album" }, icon: "square.grid.2x2", enabled: song.album_id > 0) => app.open_album(song.album_id)
                     MenuItem(id: own_song_download, label: tr! { "zh-Hans" => "下载", "en" => "Download" }, icon: "arrow.down.circle", enabled: song.id > 0 && !song.unavailable) => app.download(source, song.index)
@@ -2705,7 +2857,7 @@ pub fn song_row_with_plugin_actions(
                 ContextMenu {
                     MenuItem(id: dl_song_next, label: tr! { "zh-Hans" => "下一首播放", "en" => "Play Next" }, icon: "forward.fill") => app.play_next(source, song.index)
                     MenuItem(id: dl_song_queue, label: tr! { "zh-Hans" => "加入播放队列", "en" => "Add to Queue" }, icon: "list.bullet") => app.add_to_queue(source, song.index)
-                    MenuItem(id: dl_song_add, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus", enabled: song.id > 0 && app.login == Login::In) => app.choose_playlist(source, song.index)
+                    MenuItem(id: dl_song_add, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus") => app.choose_playlist(source, song.index)
                     MenuItem(id: dl_song_artist, label: tr! { "zh-Hans" => "查看歌手", "en" => "Go to Artist" }, icon: "person.crop.circle", enabled: song.artist_id > 0) => app.open_artist(song.artist_id)
                     MenuItem(id: dl_song_album, label: tr! { "zh-Hans" => "查看专辑", "en" => "Go to Album" }, icon: "square.grid.2x2", enabled: song.album_id > 0) => app.open_album(song.album_id)
                     MenuItem(id: dl_song_copy_name_p, label: tr! { "zh-Hans" => "复制歌曲名", "en" => "Copy Song Name" }, icon: "square.on.square", enabled: song.name != "") => app.copy_text(CopyKind::SongName, song.name)
@@ -2722,7 +2874,7 @@ pub fn song_row_with_plugin_actions(
                 ContextMenu {
                     MenuItem(id: file_song_next, label: tr! { "zh-Hans" => "下一首播放", "en" => "Play Next" }, icon: "forward.fill") => app.play_next(source, song.index)
                     MenuItem(id: file_song_queue, label: tr! { "zh-Hans" => "加入播放队列", "en" => "Add to Queue" }, icon: "list.bullet") => app.add_to_queue(source, song.index)
-                    MenuItem(id: file_song_add, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus", enabled: song.id > 0 && app.login == Login::In) => app.choose_playlist(source, song.index)
+                    MenuItem(id: file_song_add, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus") => app.choose_playlist(source, song.index)
                     MenuItem(id: file_song_artist, label: tr! { "zh-Hans" => "查看歌手", "en" => "Go to Artist" }, icon: "person.crop.circle", enabled: song.artist_id > 0) => app.open_artist(song.artist_id)
                     MenuItem(id: file_song_album, label: tr! { "zh-Hans" => "查看专辑", "en" => "Go to Album" }, icon: "square.grid.2x2", enabled: song.album_id > 0) => app.open_album(song.album_id)
                     MenuItem(id: file_song_copy_name_p, label: tr! { "zh-Hans" => "复制歌曲名", "en" => "Copy Song Name" }, icon: "square.on.square", enabled: song.name != "") => app.copy_text(CopyKind::SongName, song.name)
@@ -2738,6 +2890,7 @@ pub fn song_row_with_plugin_actions(
                 ContextMenu {
                     MenuItem(id: plain_dl_song_next, label: tr! { "zh-Hans" => "下一首播放", "en" => "Play Next" }, icon: "forward.fill") => app.play_next(source, song.index)
                     MenuItem(id: plain_dl_song_queue, label: tr! { "zh-Hans" => "加入播放队列", "en" => "Add to Queue" }, icon: "list.bullet") => app.add_to_queue(source, song.index)
+                    MenuItem(id: plain_dl_song_add_p, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus") => app.choose_playlist(source, song.index)
                     MenuItem(id: plain_dl_song_copy_name_p, label: tr! { "zh-Hans" => "复制歌曲名", "en" => "Copy Song Name" }, icon: "square.on.square", enabled: song.name != "") => app.copy_text(CopyKind::SongName, song.name)
                     MenuItem(id: plain_dl_song_copy_artist_p, label: tr! { "zh-Hans" => "复制歌手名", "en" => "Copy Artist Name" }, icon: "square.on.square", enabled: song.artists != "") => app.copy_text(CopyKind::ArtistName, song.artists)
                     MenuItem(id: plain_dl_song_plugins, label: tr! { "zh-Hans" => "插件操作…", "en" => "Plugin Actions…" }, icon: "puzzlepiece.extension") => app.open_plugin_actions(song, false)
@@ -2751,6 +2904,7 @@ pub fn song_row_with_plugin_actions(
                 ContextMenu {
                     MenuItem(id: plain_song_next, label: tr! { "zh-Hans" => "下一首播放", "en" => "Play Next" }, icon: "forward.fill") => app.play_next(source, song.index)
                     MenuItem(id: plain_song_queue, label: tr! { "zh-Hans" => "加入播放队列", "en" => "Add to Queue" }, icon: "list.bullet") => app.add_to_queue(source, song.index)
+                    MenuItem(id: plain_song_add_p, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus") => app.choose_playlist(source, song.index)
                     MenuItem(id: plain_song_copy_name_p, label: tr! { "zh-Hans" => "复制歌曲名", "en" => "Copy Song Name" }, icon: "square.on.square", enabled: song.name != "") => app.copy_text(CopyKind::SongName, song.name)
                     MenuItem(id: plain_song_copy_artist_p, label: tr! { "zh-Hans" => "复制歌手名", "en" => "Copy Artist Name" }, icon: "square.on.square", enabled: song.artists != "") => app.copy_text(CopyKind::ArtistName, song.artists)
                     MenuItem(id: plain_song_plugins, label: tr! { "zh-Hans" => "插件操作…", "en" => "Plugin Actions…" }, icon: "puzzlepiece.extension") => app.open_plugin_actions(song, false)
@@ -2762,7 +2916,7 @@ pub fn song_row_with_plugin_actions(
                 ContextMenu {
                     MenuItem(id: song_next, label: tr! { "zh-Hans" => "下一首播放", "en" => "Play Next" }, icon: "forward.fill") => app.play_next(source, song.index)
                     MenuItem(id: song_queue, label: tr! { "zh-Hans" => "加入播放队列", "en" => "Add to Queue" }, icon: "list.bullet") => app.add_to_queue(source, song.index)
-                    MenuItem(id: song_add, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus", enabled: song.id > 0 && app.login == Login::In) => app.choose_playlist(source, song.index)
+                    MenuItem(id: song_add, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus") => app.choose_playlist(source, song.index)
                     MenuItem(id: song_artist, label: tr! { "zh-Hans" => "查看歌手", "en" => "Go to Artist" }, icon: "person.crop.circle", enabled: song.artist_id > 0) => app.open_artist(song.artist_id)
                     MenuItem(id: song_album, label: tr! { "zh-Hans" => "查看专辑", "en" => "Go to Album" }, icon: "square.grid.2x2", enabled: song.album_id > 0) => app.open_album(song.album_id)
                     MenuItem(id: song_download, label: tr! { "zh-Hans" => "下载", "en" => "Download" }, icon: "arrow.down.circle", enabled: song.id > 0 && !song.unavailable) => app.download(source, song.index)
@@ -4005,11 +4159,11 @@ pub fn loading_lines() -> impl View {
     }
 }
 
-/// The heart of the playing song, for an account.
+/// The heart of the playing song.
 #[component]
 pub fn like_button(app: enji::Client) -> impl View {
     ui! {
-        if app.login == Login::In && app.current_id > 0 {
+        if app.current_id != 0 {
             if window.watch {
                 watch_like_button(app: app)
             } else {
@@ -4241,7 +4395,7 @@ pub fn tv_controls(app: enji::Client) -> impl View {
             if app.fm && app.current_id > 0 {
                 IconButton(id: tv_fm_dislike, icon: "trash", font_size: 30, height: 84, label: tr! { "zh-Hans" => "不喜欢", "en" => "Dislike" }) => app.fm_dislike()
             }
-            if app.login == Login::In {
+            if app.current_id != 0 {
                 if app.current_liked {
                     Stack(variant: tint) {
                         IconButton(id: tv_unlike, icon: "heart.fill", font_size: 30, height: 84, label: tr! { "zh-Hans" => "取消喜欢", "en" => "Unlike" }) => app.toggle_like()
@@ -4269,7 +4423,7 @@ pub fn tv_small_controls(app: enji::Client) -> impl View {
             if app.fm && app.current_id > 0 {
                 IconButton(id: tv_fm_dislike_small, icon: "trash", font_size: 18, height: 44, label: tr! { "zh-Hans" => "不喜欢", "en" => "Dislike" }) => app.fm_dislike()
             }
-            if app.login == Login::In {
+            if app.current_id != 0 {
                 if app.current_liked {
                     Stack(variant: tint) {
                         IconButton(id: tv_unlike_small, icon: "heart.fill", font_size: 18, height: 44, label: tr! { "zh-Hans" => "取消喜欢", "en" => "Unlike" }) => app.toggle_like()
@@ -4310,7 +4464,7 @@ pub fn tv_now_secondary_actions(
                 }
             }
             Menu(id: tv_now_more, label: tr! { "zh-Hans" => "更多", "en" => "More" }, icon: "ellipsis", style: icon, shape: capsule, height: if window.short { 36 } else { 50 }) {
-                if app.login == Login::In && app.current_id > 0 {
+                if app.current_id != 0 {
                     MenuItem(id: tv_now_add_playlist, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus") => app.choose_current_playlist()
                 }
                 MenuItem(id: tv_now_sleep_timer, label: tr! { "zh-Hans" => "定时关闭…", "en" => "Sleep Timer…" }, icon: "moon") => draft.tv_sleep_timer_open.set(true)
@@ -4874,18 +5028,23 @@ pub fn queue_song_row(app: enji::Client, song: enji::Song) -> impl View {
                 Button(id: watch_queued_with_plugins, label: song.name, variant: row, width: fill) {
                     queue_song_line(app: app, song: song)
                     ContextMenu {
+                        MenuItem(id: watch_queued_add_p, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus") => app.choose_playlist(Source::Queue, song.index)
                         MenuItem(id: watch_queued_plugins, label: tr! { "zh-Hans" => "插件操作…", "en" => "Plugin Actions…" }, icon: "puzzlepiece.extension") => app.open_plugin_actions(song, false)
                     }
                 } => app.play_queued(song.index)
             } else {
                 Button(id: watch_queued, label: song.name, variant: row, width: fill) {
                     queue_song_line(app: app, song: song)
+                    ContextMenu {
+                        MenuItem(id: watch_queued_add, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus") => app.choose_playlist(Source::Queue, song.index)
+                    }
                 } => app.play_queued(song.index)
             }
         } else if app.has_track_actions {
             Button(id: queued_with_plugins, label: song.name, variant: row) {
                 queue_song_line(app: app, song: song)
                 ContextMenu {
+                    MenuItem(id: queued_add_p, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus") => app.choose_playlist(Source::Queue, song.index)
                     MenuItem(id: queued_copy_name_p, label: tr! { "zh-Hans" => "复制歌曲名", "en" => "Copy Song Name" }, icon: "square.on.square", enabled: song.name != "") => app.copy_text(CopyKind::SongName, song.name)
                     MenuItem(id: queued_copy_artist_p, label: tr! { "zh-Hans" => "复制歌手名", "en" => "Copy Artist Name" }, icon: "square.on.square", enabled: song.artists != "") => app.copy_text(CopyKind::ArtistName, song.artists)
                     MenuItem(id: queued_plugins, label: tr! { "zh-Hans" => "插件操作…", "en" => "Plugin Actions…" }, icon: "puzzlepiece.extension") => app.open_plugin_actions(song, false)
@@ -4897,6 +5056,7 @@ pub fn queue_song_row(app: enji::Client, song: enji::Song) -> impl View {
             Button(id: queued, label: song.name, variant: row) {
                 queue_song_line(app: app, song: song)
                 ContextMenu {
+                    MenuItem(id: queued_add, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus") => app.choose_playlist(Source::Queue, song.index)
                     MenuItem(id: queued_copy_name, label: tr! { "zh-Hans" => "复制歌曲名", "en" => "Copy Song Name" }, icon: "square.on.square", enabled: song.name != "") => app.copy_text(CopyKind::SongName, song.name)
                     MenuItem(id: queued_copy_artist, label: tr! { "zh-Hans" => "复制歌手名", "en" => "Copy Artist Name" }, icon: "square.on.square", enabled: song.artists != "") => app.copy_text(CopyKind::ArtistName, song.artists)
                     Divider
@@ -4935,12 +5095,12 @@ pub fn queue_song_line(app: enji::Client, song: enji::Song) -> impl View {
     }
 }
 
-/// The account's playlists to add a song to.
+/// Local and NetEase playlists to add a song to.
 #[component]
 pub fn playlist_chooser(app: enji::Client, song: enji::Song) -> impl View {
     ui! {
         if window.watch {
-            watch_playlist_chooser(app: app)
+            watch_playlist_chooser(app: app, song: song)
         } else {
             Modal(width: 380) {
                 Column(gap: 14, padding: 22) {
@@ -4948,21 +5108,82 @@ pub fn playlist_chooser(app: enji::Client, song: enji::Song) -> impl View {
                         Text(content: tr! { "zh-Hans" => "添加到歌单", "en" => "Add to Playlist" }, style: title3, bold: true)
                         Text(content: song.name, style: subheadline, emphasis: secondary, lines: 1)
                     }
-                    Column(height: 320) {
+                    Column(height: 340) {
                         ScrollView {
-                            Column(gap: 2) {
-                                ForEach(items: app.mine, key: id) |list| {
-                                    if list.owned {
-                                        Button(id: choose_list, label: list.name, variant: row) {
-                                            Row(gap: 12, padding_x: 8, padding_y: 6, align: center) {
-                                                Image(source: list.cover, width: 44, height: 44, fit: cover, corner: 6)
-                                                Column(gap: 2, align: leading) {
-                                                    Text(content: list.name, lines: 1)
-                                                    Text(content: list.detail, style: caption, emphasis: secondary, lines: 1)
-                                                }
-                                                Spacer
+                            Column(gap: 4) {
+                                Button(id: chooser_new_local, label: tr! { "zh-Hans" => "新建本地歌单", "en" => "New Local Playlist" }, variant: row) {
+                                    Row(gap: 12, padding_x: 8, padding_y: 6, align: center) {
+                                        Stack(variant: placeholder, width: 44, height: 44) {
+                                            Stack(variant: tint) {
+                                                Label(title: tr! { "zh-Hans" => "新建本地歌单", "en" => "New Local Playlist" }, icon: "plus", display: icon, font_size: 18)
                                             }
-                                        } => app.add_to_playlist(list.id)
+                                        }
+                                        Text(content: tr! { "zh-Hans" => "新建本地歌单", "en" => "New Local Playlist" }, bold: true, lines: 1)
+                                        Spacer
+                                    }
+                                } => app.begin_naming_local()
+                                Column(padding_x: 8, padding_y: 4) {
+                                    Text(content: tr! { "zh-Hans" => "本地歌单", "en" => "Local Playlists" }, style: caption, emphasis: secondary)
+                                }
+                                if let Some(liked) = app.local_liked_list {
+                                    Button(id: choose_local_liked, label: liked.name, variant: row) {
+                                        Row(gap: 12, padding_x: 8, padding_y: 6, align: center) {
+                                            if liked.cover.url != "" {
+                                                Image(source: liked.cover, width: 44, height: 44, fit: cover, corner: 6)
+                                            } else {
+                                                Image(source: "assets/cover-place.png", width: 44, height: 44, fit: cover, corner: 6)
+                                            }
+                                            Column(gap: 2, align: leading) {
+                                                Text(content: liked.name, lines: 1)
+                                                Text(content: liked.detail, style: caption, emphasis: secondary, lines: 1)
+                                            }
+                                            Spacer
+                                        }
+                                    } => app.add_to_playlist(liked.id)
+                                }
+                                ForEach(items: app.local_playlists, key: id) |list| {
+                                    Button(id: choose_local_list, label: list.name, variant: row) {
+                                        Row(gap: 12, padding_x: 8, padding_y: 6, align: center) {
+                                            if list.cover.url != "" {
+                                                Image(source: list.cover, width: 44, height: 44, fit: cover, corner: 6)
+                                            } else {
+                                                Image(source: "assets/cover-place.png", width: 44, height: 44, fit: cover, corner: 6)
+                                            }
+                                            Column(gap: 2, align: leading) {
+                                                Text(content: list.name, lines: 1)
+                                                Text(content: list.detail, style: caption, emphasis: secondary, lines: 1)
+                                            }
+                                            Spacer
+                                        }
+                                    } => app.add_to_playlist(list.id)
+                                }
+                                if app.netease && app.login == Login::In {
+                                    Column(padding_x: 8, padding_y: 6) {
+                                        if song.id > 0 {
+                                            Text(content: tr! { "zh-Hans" => "网易云歌单", "en" => "NetEase Playlists" }, style: caption, emphasis: secondary)
+                                        } else {
+                                            Text(content: tr! { "zh-Hans" => "网易云歌单 · 需先匹配", "en" => "NetEase Playlists · Match First" }, style: caption, emphasis: secondary)
+                                        }
+                                    }
+                                    ForEach(items: app.mine, key: id) |list| {
+                                        if list.owned {
+                                            Button(id: choose_list, label: list.name, variant: row, enabled: song.id > 0) {
+                                                Stack(opacity: if song.id > 0 { 1.0 } else { 0.45 }) {
+                                                    Row(gap: 12, padding_x: 8, padding_y: 6, align: center) {
+                                                        if list.cover.url != "" {
+                                                            Image(source: list.cover, width: 44, height: 44, fit: cover, corner: 6)
+                                                        } else {
+                                                            Image(source: "assets/cover-place.png", width: 44, height: 44, fit: cover, corner: 6)
+                                                        }
+                                                        Column(gap: 2, align: leading) {
+                                                            Text(content: list.name, lines: 1)
+                                                            Text(content: list.detail, style: caption, emphasis: secondary, lines: 1)
+                                                        }
+                                                        Spacer
+                                                    }
+                                                }
+                                            } => app.add_to_playlist(list.id)
+                                        }
                                     }
                                 }
                             }
@@ -4980,21 +5201,54 @@ pub fn playlist_chooser(app: enji::Client, song: enji::Song) -> impl View {
 }
 
 #[component]
-pub fn watch_playlist_chooser(app: enji::Client) -> impl View {
+pub fn watch_playlist_chooser(app: enji::Client, song: enji::Song) -> impl View {
     ui! {
         Modal(width: 220) {
             ScrollView {
                 Column(gap: 8, variant: watch_modal) {
                     Text(content: tr! { "zh-Hans" => "添加到歌单", "en" => "Add to Playlist" }, style: headline, bold: true)
-                    ForEach(items: app.mine, key: id) |list| {
-                        if list.owned {
-                            Button(id: choose_list, label: list.name, variant: row, width: fill) {
-                                Row(gap: 8, padding_x: 8, padding_y: 6, align: center) {
-                                    Image(source: list.cover, width: 32, height: 32, fit: cover, corner: 6)
-                                    Text(content: list.name, lines: 1)
-                                    Spacer
+                    Button(id: watch_chooser_new_local, label: tr! { "zh-Hans" => "新建本地歌单", "en" => "New Local Playlist" }, icon: "plus", width: fill) => app.begin_naming_local()
+                    if let Some(liked) = app.local_liked_list {
+                        Button(id: watch_choose_local_liked, label: liked.name, variant: row, width: fill) {
+                            Row(gap: 8, padding_x: 8, padding_y: 6, align: center) {
+                                if liked.cover.url != "" {
+                                    Image(source: liked.cover, width: 32, height: 32, fit: cover, corner: 6)
+                                } else {
+                                    Image(source: "assets/cover-place.png", width: 32, height: 32, fit: cover, corner: 6)
                                 }
-                            } => app.add_to_playlist(list.id)
+                                Text(content: liked.name, lines: 1)
+                                Spacer
+                            }
+                        } => app.add_to_playlist(liked.id)
+                    }
+                    ForEach(items: app.local_playlists, key: id) |list| {
+                        Button(id: watch_choose_local_list, label: list.name, variant: row, width: fill) {
+                            Row(gap: 8, padding_x: 8, padding_y: 6, align: center) {
+                                if list.cover.url != "" {
+                                    Image(source: list.cover, width: 32, height: 32, fit: cover, corner: 6)
+                                } else {
+                                    Image(source: "assets/cover-place.png", width: 32, height: 32, fit: cover, corner: 6)
+                                }
+                                Text(content: list.name, lines: 1)
+                                Spacer
+                            }
+                        } => app.add_to_playlist(list.id)
+                    }
+                    if app.netease && app.login == Login::In && song.id > 0 {
+                        ForEach(items: app.mine, key: id) |list| {
+                            if list.owned {
+                                Button(id: choose_list, label: list.name, variant: row, width: fill) {
+                                    Row(gap: 8, padding_x: 8, padding_y: 6, align: center) {
+                                        if list.cover.url != "" {
+                                            Image(source: list.cover, width: 32, height: 32, fit: cover, corner: 6)
+                                        } else {
+                                            Image(source: "assets/cover-place.png", width: 32, height: 32, fit: cover, corner: 6)
+                                        }
+                                        Text(content: list.name, lines: 1)
+                                        Spacer
+                                    }
+                                } => app.add_to_playlist(list.id)
+                            }
                         }
                     }
                     Button(id: cancel_choosing, label: tr! { "zh-Hans" => "取消", "en" => "Cancel" }, width: fill) => app.cancel_choosing()
@@ -5070,7 +5324,27 @@ pub fn naming_dialog(app: enji::Client, #[session] draft: MainDraft) -> impl Vie
         } else {
             Modal(width: 360) {
                 Column(gap: 16, padding: 22) {
-                    Text(content: tr! { "zh-Hans" => "新建歌单", "en" => "New Playlist" }, style: title3, bold: true)
+                    if app.naming_local {
+                        Text(content: tr! { "zh-Hans" => "新建本地歌单", "en" => "New Local Playlist" }, style: title3, bold: true)
+                    } else {
+                        Text(content: tr! { "zh-Hans" => "新建歌单", "en" => "New Playlist" }, style: title3, bold: true)
+                    }
+                    if let Some(pending) = app.adding {
+                        Text(content: pending.name, style: subheadline, emphasis: secondary, lines: 1)
+                    } else {
+                        if app.netease && app.login == Login::In {
+                            Row(gap: 8, align: center) {
+                                if !app.naming_local {
+                                    Button(id: naming_kind_netease_on, label: tr! { "zh-Hans" => "网易云歌单", "en" => "NetEase" }, prominence: prominent, shape: capsule, height: 30) => app.set_naming_local(false)
+                                    Button(id: naming_kind_local_off, label: tr! { "zh-Hans" => "本地歌单", "en" => "Local" }, shape: capsule, height: 30) => app.set_naming_local(true)
+                                } else {
+                                    Button(id: naming_kind_netease_off, label: tr! { "zh-Hans" => "网易云歌单", "en" => "NetEase" }, shape: capsule, height: 30) => app.set_naming_local(false)
+                                    Button(id: naming_kind_local_on, label: tr! { "zh-Hans" => "本地歌单", "en" => "Local" }, prominence: prominent, shape: capsule, height: 30) => app.set_naming_local(true)
+                                }
+                                Spacer
+                            }
+                        }
+                    }
                     TextInput(id: new_name, label: tr! { "zh-Hans" => "歌单名称", "en" => "Name" }, label_hidden: true, value: draft.new_name, prompt: tr! { "zh-Hans" => "歌单名称", "en" => "Name" }, submit: clear) => app.create_playlist(draft.new_name)
                     Row(gap: 10) {
                         Spacer
@@ -5090,7 +5364,22 @@ pub fn watch_naming_dialog(app: enji::Client, #[session] draft: MainDraft) -> im
         Modal(width: 220) {
             ScrollView {
                 Column(gap: 10, variant: watch_modal) {
-                    Text(content: tr! { "zh-Hans" => "新建歌单", "en" => "New Playlist" }, style: headline, bold: true)
+                    if app.naming_local {
+                        Text(content: tr! { "zh-Hans" => "新建本地歌单", "en" => "New Local Playlist" }, style: headline, bold: true)
+                    } else {
+                        Text(content: tr! { "zh-Hans" => "新建歌单", "en" => "New Playlist" }, style: headline, bold: true)
+                    }
+                    if let Some(pending) = app.adding {
+                        Text(content: pending.name, style: caption, emphasis: secondary, lines: 1)
+                    } else {
+                        if app.netease && app.login == Login::In {
+                            if !app.naming_local {
+                                Button(id: watch_naming_to_local, label: tr! { "zh-Hans" => "切换为本地歌单", "en" => "Switch to Local" }, width: fill) => app.set_naming_local(true)
+                            } else {
+                                Button(id: watch_naming_to_netease, label: tr! { "zh-Hans" => "切换为网易云歌单", "en" => "Switch to NetEase" }, width: fill) => app.set_naming_local(false)
+                            }
+                        }
+                    }
                     TextInput(id: new_name, label: tr! { "zh-Hans" => "歌单名称", "en" => "Name" }, label_hidden: true, value: draft.new_name, prompt: tr! { "zh-Hans" => "歌单名称", "en" => "Name" }, submit: clear) => app.create_playlist(draft.new_name)
                     Button(id: create_playlist, label: tr! { "zh-Hans" => "新建", "en" => "Create" }, prominence: prominent, width: fill, enabled: draft.new_name != "", clears: draft.new_name) => app.create_playlist(draft.new_name)
                     Button(id: cancel_naming, label: tr! { "zh-Hans" => "取消", "en" => "Cancel" }, width: fill) => app.cancel_naming()
@@ -5171,7 +5460,11 @@ pub fn playlist_edit_dialog(app: enji::Client, #[session] draft: MainDraft) -> i
                 Text(content: tr! { "zh-Hans" => "编辑歌单", "en" => "Edit Playlist" }, style: title3, bold: true)
                 if let Some(list) = app.opened {
                     Row(gap: 14, align: center) {
-                        Image(source: list.cover, width: 72, height: 72, fit: cover, corner: 10)
+                        if list.cover.url != "" {
+                            Image(source: list.cover, width: 72, height: 72, fit: cover, corner: 10)
+                        } else {
+                            Image(source: "assets/cover-place.png", width: 72, height: 72, fit: cover, corner: 10)
+                        }
                         Column(gap: 8, align: leading) {
                             Button(id: pick_playlist_cover, label: tr! { "zh-Hans" => "更换封面", "en" => "Change Cover" }, icon: "photo", shape: capsule, enabled: !app.playlist_edit_busy, pick: draft.cover_file, files: ".webp .gif .png .jpg .jpeg") => app.upload_playlist_cover(draft.cover_file)
                             if app.playlist_edit_busy {
@@ -5491,21 +5784,21 @@ pub fn watch_delete_download_dialog(app: enji::Client) -> impl View {
     }
 }
 
-/// A newer Enji release found on GitHub.
+/// A newer Enji release found from the update mirror or GitHub.
 #[component]
 pub fn update_dialog(app: enji::Client) -> impl View {
     ui! {
         if window.watch {
             watch_update_dialog(app: app)
         } else {
-            Modal(width: if window.tv { 680 } else { 440 }) {
+            Modal(width: if window.tv { 680 } else { 460 }) {
                 Column(gap: 16, padding: 22) {
                     Column(gap: 4, align: leading) {
                         Text(content: tr! { "zh-Hans" => "发现新版本 v{version}", "en" => "New Version v{version}"; version: app.update_version }, style: title3, bold: true)
                         Text(content: tr! { "zh-Hans" => "当前版本 v{current}", "en" => "Current v{current}"; current: window.app_version }, style: subheadline, emphasis: secondary)
                     }
                     if app.update_notes != "" {
-                        Column(height: 240) {
+                        Column(height: 220) {
                             ScrollView {
                                 Column(padding_y: 4, align: leading) {
                                     Text(content: app.update_notes, style: subheadline)
@@ -5513,11 +5806,55 @@ pub fn update_dialog(app: enji::Client) -> impl View {
                             }
                         }
                     }
-                    Row(gap: 10) {
-                        Spacer
-                        Button(id: dismiss_update, label: tr! { "zh-Hans" => "稍后", "en" => "Later" }) => app.dismiss_update_modal()
-                        if app.github_link_supported {
-                            Button(id: open_update_release, label: tr! { "zh-Hans" => "前往 GitHub 下载", "en" => "Download on GitHub" }, icon: "arrow.up.right.square", prominence: prominent) => app.open_update_release()
+                    if app.update_stage == "downloading" {
+                        Column(gap: 6) {
+                            Progress(value: app.update_progress, total: 1, label: tr! { "zh-Hans" => "下载进度", "en" => "Download Progress" })
+                            Row(gap: 8, align: center) {
+                                Text(content: app.update_asset_name, style: caption, emphasis: secondary, lines: 1)
+                                Spacer
+                                Text(content: app.update_progress_text, style: caption, emphasis: secondary, lines: 1)
+                            }
+                        }
+                    } else if app.update_stage == "verifying" {
+                        Row(gap: 10, align: center) {
+                            Progress(label: tr! { "zh-Hans" => "正在校验完整性…", "en" => "Verifying integrity…" })
+                            Spacer
+                        }
+                    } else if app.update_stage == "installing" {
+                        Row(gap: 10, align: center) {
+                            Progress(label: tr! { "zh-Hans" => "正在准备更新…", "en" => "Preparing update…" })
+                            Spacer
+                        }
+                    } else if app.update_status_text != "" {
+                        Text(content: app.update_status_text, style: caption, emphasis: secondary)
+                    }
+                    Row(gap: 10, align: center) {
+                        if app.update_stage == "downloading" || app.update_stage == "verifying" {
+                            Spacer
+                            Button(id: cancel_update_download, label: tr! { "zh-Hans" => "取消下载", "en" => "Cancel" }, role: cancel) => app.cancel_update_download()
+                            Button(id: dismiss_update_downloading, label: tr! { "zh-Hans" => "后台下载", "en" => "Hide" }) => app.dismiss_update_modal()
+                        } else if app.update_stage == "installing" {
+                            Spacer
+                            Button(id: dismiss_update_installing, label: tr! { "zh-Hans" => "关闭", "en" => "Close" }) => app.dismiss_update_modal()
+                        } else if app.update_stage == "ready" || app.update_stage == "saved" {
+                            Spacer
+                            Button(id: dismiss_update_ready, label: tr! { "zh-Hans" => "稍后", "en" => "Later" }) => app.dismiss_update_modal()
+                            Button(id: apply_update, label: app.update_action_label, icon: "arrow.down.circle.fill", prominence: prominent) => app.apply_downloaded_update()
+                        } else {
+                            if app.update_can_download && app.github_link_supported {
+                                Button(id: open_update_release_secondary, label: tr! { "zh-Hans" => "GitHub", "en" => "GitHub" }, icon: "arrow.up.right.square") => app.open_update_release()
+                            }
+                            Spacer
+                            Button(id: dismiss_update, label: tr! { "zh-Hans" => "稍后", "en" => "Later" }) => app.dismiss_update_modal()
+                            if app.update_can_download {
+                                if app.update_stage == "error" {
+                                    Button(id: retry_update_download, label: tr! { "zh-Hans" => "重试下载", "en" => "Retry Download" }, icon: "arrow.clockwise", prominence: prominent) => app.start_update_download()
+                                } else {
+                                    Button(id: start_update_download, label: app.update_download_label, icon: "arrow.down.circle.fill", prominence: prominent) => app.start_update_download()
+                                }
+                            } else if app.github_link_supported {
+                                Button(id: open_update_release, label: tr! { "zh-Hans" => "前往 GitHub 下载", "en" => "Download on GitHub" }, icon: "arrow.up.right.square", prominence: prominent) => app.open_update_release()
+                            }
                         }
                     }
                 }
@@ -6168,6 +6505,22 @@ pub fn settings_identity(app: enji::Client) -> impl View {
                     Progress(label: tr! { "zh-Hans" => "正在检查更新…", "en" => "Checking for Updates…" })
                     Spacer
                 }
+            } else if app.update_available {
+                Button(id: open_update_modal, label: tr! { "zh-Hans" => "发现新版本 v{version}", "en" => "Update Available v{version}"; version: app.update_version }, variant: row, width: fill) {
+                    Row(gap: 12, padding_x: 16, padding_y: 12, align: center) {
+                        Column(width: 22, align: center) {
+                            Label(title: tr! { "zh-Hans" => "发现新版本", "en" => "Update Available" }, icon: "arrow.down.circle.fill", display: icon, font_size: 15)
+                        }
+                        Text(content: tr! { "zh-Hans" => "发现新版本 v{version}", "en" => "Update Available v{version}"; version: app.update_version }, bold: true)
+                        Spacer
+                        if app.update_stage == "downloading" {
+                            Text(content: app.update_progress_text, style: caption, emphasis: secondary)
+                        }
+                        Stack(variant: quiet) {
+                            Label(title: tr! { "zh-Hans" => "查看更新", "en" => "View Update" }, icon: "chevron.right", display: icon, font_size: 13)
+                        }
+                    }
+                } => app.open_update_modal()
             } else {
                 Button(id: check_update, label: tr! { "zh-Hans" => "检查更新", "en" => "Check for Updates" }, variant: row, width: fill) {
                     Row(gap: 12, padding_x: 16, padding_y: 12, align: center) {
@@ -6180,6 +6533,19 @@ pub fn settings_identity(app: enji::Client) -> impl View {
                         Spacer
                     }
                 } => app.check_update()
+            }
+            if !window.watch {
+                Column(padding_x: 16) { Divider }
+                Row(gap: 12, padding_x: 16, padding_y: 10, align: center) {
+                    Column(width: 22, align: center) {
+                        Stack(variant: quiet) {
+                            Label(title: tr! { "zh-Hans" => "自动检查更新", "en" => "Check Automatically" }, icon: "arrow.triangle.2.circlepath", display: icon, font_size: 15)
+                        }
+                    }
+                    Text(content: tr! { "zh-Hans" => "自动检查更新", "en" => "Check Automatically" })
+                    Spacer
+                    Switch(id: auto_check_updates, label: tr! { "zh-Hans" => "自动检查更新", "en" => "Check Automatically" }, label_hidden: true, checked: app.auto_check_updates, style: switch) => app.set_auto_check_updates(app.auto_check_updates)
+                }
             }
             if app.github_link_supported && !window.watch {
                 Column(padding_x: 16) { Divider }
@@ -7277,16 +7643,14 @@ pub fn keys_settings(app: enji::Client) -> impl View {
                             }
                             ShortcutInput(id: key_next_mode, label: tr! { "zh-Hans" => "切换播放方式", "en" => "Next Play Mode" }, label_hidden: true, current: app.keys.next_mode) => app.set_shortcut(KeyAction::NextMode, app.keys.next_mode)
                         }
-                        if app.netease {
-                            Column(padding_x: 16) { Divider }
-                            Row(gap: 8, padding_x: 16, padding_y: 10, align: center) {
-                                Text(content: tr! { "zh-Hans" => "喜欢 / 取消喜欢", "en" => "Like / Unlike" })
-                                Spacer
-                                if app.keys.toggle_like != app.default_keys.toggle_like {
-                                    IconButton(id: key_toggle_like_default, icon: "arrow.triangle.2.circlepath", label: tr! { "zh-Hans" => "恢复默认", "en" => "Restore Default" }, prominence: plain) => app.reset_shortcut(KeyAction::ToggleLike)
-                                }
-                                ShortcutInput(id: key_toggle_like, label: tr! { "zh-Hans" => "喜欢 / 取消喜欢", "en" => "Like / Unlike" }, label_hidden: true, current: app.keys.toggle_like) => app.set_shortcut(KeyAction::ToggleLike, app.keys.toggle_like)
+                        Column(padding_x: 16) { Divider }
+                        Row(gap: 8, padding_x: 16, padding_y: 10, align: center) {
+                            Text(content: tr! { "zh-Hans" => "喜欢 / 取消喜欢", "en" => "Like / Unlike" })
+                            Spacer
+                            if app.keys.toggle_like != app.default_keys.toggle_like {
+                                IconButton(id: key_toggle_like_default, icon: "arrow.triangle.2.circlepath", label: tr! { "zh-Hans" => "恢复默认", "en" => "Restore Default" }, prominence: plain) => app.reset_shortcut(KeyAction::ToggleLike)
                             }
+                            ShortcutInput(id: key_toggle_like, label: tr! { "zh-Hans" => "喜欢 / 取消喜欢", "en" => "Like / Unlike" }, label_hidden: true, current: app.keys.toggle_like) => app.set_shortcut(KeyAction::ToggleLike, app.keys.toggle_like)
                         }
                     }
                 }
@@ -7445,16 +7809,14 @@ pub fn keys_settings(app: enji::Client) -> impl View {
                                         }
                                         ShortcutInput(id: global_key_next_mode, label: tr! { "zh-Hans" => "全局切换播放方式", "en" => "Global Next Play Mode" }, label_hidden: true, current: app.global_keys.next_mode) => app.set_global_shortcut(GlobalKeyAction::NextMode, app.global_keys.next_mode)
                                     }
-                                    if app.netease {
-                                        Column(padding_x: 16) { Divider }
-                                        Row(gap: 8, padding_x: 16, padding_y: 10, align: center) {
-                                            Text(content: tr! { "zh-Hans" => "喜欢 / 取消喜欢", "en" => "Like / Unlike" })
-                                            Spacer
-                                            if app.global_keys.toggle_like != app.default_global_keys.toggle_like {
-                                                IconButton(id: global_key_toggle_like_default, icon: "arrow.triangle.2.circlepath", label: tr! { "zh-Hans" => "恢复默认", "en" => "Restore Default" }, prominence: plain) => app.reset_global_shortcut(GlobalKeyAction::ToggleLike)
-                                            }
-                                            ShortcutInput(id: global_key_toggle_like, label: tr! { "zh-Hans" => "全局喜欢 / 取消喜欢", "en" => "Global Like / Unlike" }, label_hidden: true, current: app.global_keys.toggle_like) => app.set_global_shortcut(GlobalKeyAction::ToggleLike, app.global_keys.toggle_like)
+                                    Column(padding_x: 16) { Divider }
+                                    Row(gap: 8, padding_x: 16, padding_y: 10, align: center) {
+                                        Text(content: tr! { "zh-Hans" => "喜欢 / 取消喜欢", "en" => "Like / Unlike" })
+                                        Spacer
+                                        if app.global_keys.toggle_like != app.default_global_keys.toggle_like {
+                                            IconButton(id: global_key_toggle_like_default, icon: "arrow.triangle.2.circlepath", label: tr! { "zh-Hans" => "恢复默认", "en" => "Restore Default" }, prominence: plain) => app.reset_global_shortcut(GlobalKeyAction::ToggleLike)
                                         }
+                                        ShortcutInput(id: global_key_toggle_like, label: tr! { "zh-Hans" => "全局喜欢 / 取消喜欢", "en" => "Global Like / Unlike" }, label_hidden: true, current: app.global_keys.toggle_like) => app.set_global_shortcut(GlobalKeyAction::ToggleLike, app.global_keys.toggle_like)
                                     }
                                     if app.desktop_lyrics_supported {
                                         Column(padding_x: 16) { Divider }
@@ -7839,6 +8201,8 @@ pub fn watch_settings_list(app: enji::Client, #[session] draft: MainDraft) -> im
             }
             if app.update_checking {
                 Progress(label: tr! { "zh-Hans" => "正在检查更新…", "en" => "Checking…" })
+            } else if app.update_available {
+                Button(id: watch_open_update, label: tr! { "zh-Hans" => "新版本 v{version}", "en" => "v{version} Available"; version: app.update_version }, icon: "arrow.down.circle.fill", prominence: prominent, width: fill) => app.open_update_modal()
             } else {
                 Button(id: watch_check_update, label: tr! { "zh-Hans" => "检查更新", "en" => "Check for Updates" }, icon: "arrow.clockwise", width: fill) => app.check_update()
             }
@@ -7936,14 +8300,14 @@ pub fn mini_window(app: enji::Client, #[session] draft: MiniDraft) -> impl View 
                         }
                     }
                     Row(gap: 4, align: center) {
-                        Stack(width: 26, height: 26, align: center, opacity: if app.login == Login::In && app.current_id > 0 { 1.0 } else { 0.38 }) {
+                        Stack(width: 26, height: 26, align: center, opacity: if app.current_id != 0 { 1.0 } else { 0.38 }) {
                             if app.current_liked {
-                                IconButton(id: mini_win_unlike, icon: "heart.fill", font_size: 13, height: 26, prominence: plain, variant: mini_btn_on, enabled: app.login == Login::In && app.current_id > 0, label: tr! { "zh-Hans" => "取消喜欢", "en" => "Unlike" }, nudge: app.current_liked) => app.toggle_like()
+                                IconButton(id: mini_win_unlike, icon: "heart.fill", font_size: 13, height: 26, prominence: plain, variant: mini_btn_on, enabled: app.current_id != 0, label: tr! { "zh-Hans" => "取消喜欢", "en" => "Unlike" }, nudge: app.current_liked) => app.toggle_like()
                             } else {
-                                IconButton(id: mini_win_like, icon: "heart", font_size: 13, height: 26, prominence: plain, variant: mini_btn, enabled: app.login == Login::In && app.current_id > 0, label: tr! { "zh-Hans" => "喜欢", "en" => "Like" }) => app.toggle_like()
+                                IconButton(id: mini_win_like, icon: "heart", font_size: 13, height: 26, prominence: plain, variant: mini_btn, enabled: app.current_id != 0, label: tr! { "zh-Hans" => "喜欢", "en" => "Like" }) => app.toggle_like()
                             }
                             ContextMenu {
-                                MenuItem(id: mini_like_add_to_playlist, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus", enabled: app.login == Login::In && app.current_id > 0) => app.choose_current_playlist()
+                                MenuItem(id: mini_like_add_to_playlist, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus", enabled: app.current_id != 0) => app.choose_current_playlist()
                             }
                         }
                         mini_volume_button(app: app)
@@ -8087,6 +8451,9 @@ pub fn mini_playlist_drawer(app: enji::Client, #[session] draft: MiniDraft) -> i
                                             Text(content: row.duration, font_size: 11, emphasis: tertiary, lines: 1)
                                         }
                                     }
+                                }
+                                ContextMenu {
+                                    MenuItem(id: mini_queue_add_playlist, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus") => app.choose_playlist(Source::Queue, row.index)
                                 }
                             } => app.play_queued(row.index)
                         }

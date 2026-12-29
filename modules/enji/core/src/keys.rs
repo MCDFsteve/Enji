@@ -458,9 +458,6 @@ pub(crate) fn os_bindings(state: &State) -> Vec<OsBinding> {
         if !global_available(state, action) {
             continue;
         }
-        if matches!(action, GlobalKeyAction::ToggleLike) && !state.netease {
-            continue;
-        }
         let keys = global_keys_of(&state.global_keys, action);
         if !keys.is_empty() {
             out.push(OsBinding {

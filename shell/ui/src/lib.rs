@@ -266,9 +266,7 @@ pub fn app(
                     CommandItem(id: menu_mute, label: tr! { "zh-Hans" => "静音", "en" => "Mute" }, shortcut: app.keys.mute, checked: app.volume < 1.0) => app.toggle_mute()
                     Divider
                     CommandItem(id: menu_mode, label: tr! { "zh-Hans" => "切换播放方式", "en" => "Next Play Mode" }, shortcut: app.keys.next_mode) => app.next_mode()
-                    if app.netease {
-                        CommandItem(id: menu_like, label: tr! { "zh-Hans" => "喜欢 / 取消喜欢", "en" => "Like / Unlike" }, shortcut: app.keys.toggle_like, enabled: app.login == Login::In) => app.toggle_like()
-                    }
+                    CommandItem(id: menu_like, label: tr! { "zh-Hans" => "喜欢 / 取消喜欢", "en" => "Like / Unlike" }, shortcut: app.keys.toggle_like, enabled: app.current_id != 0) => app.toggle_like()
                     if app.desktop_lyrics_supported || app.mini_window_supported {
                         Divider
                     }
@@ -389,9 +387,7 @@ pub fn main_window(
                 Shortcut(key: app.keys.volume_down) => app.step_volume(false)
                 Shortcut(key: app.keys.mute) => app.toggle_mute()
                 Shortcut(key: app.keys.next_mode) => app.next_mode()
-                if app.netease {
-                    Shortcut(key: app.keys.toggle_like, enabled: app.login == Login::In) => app.toggle_like()
-                }
+                Shortcut(key: app.keys.toggle_like, enabled: app.current_id != 0) => app.toggle_like()
                 if app.desktop_lyrics_supported {
                     Shortcut(key: app.keys.desktop_lyrics) => app.set_desktop_lyrics(!app.desktop_lyrics)
                 }
@@ -455,8 +451,10 @@ pub fn main_window(
             if app.login != Login::Out && app.login != Login::In {
                 sign_in(app: app)
             }
-            if let Some(song) = app.adding {
-                playlist_chooser(app: app, song: song)
+            if !app.naming {
+                if let Some(song) = app.adding {
+                    playlist_chooser(app: app, song: song)
+                }
             }
             if app.naming {
                 naming_dialog(app: app)
@@ -559,10 +557,8 @@ pub fn desktop_shell(
                 Pages(slot: main)
                 SidebarItem(value: Page::Local, label: tr! { "zh-Hans" => "本地音乐", "en" => "Local Music" }, icon: "music.note")
                 SidebarItem(value: Page::History, label: tr! { "zh-Hans" => "播放记录", "en" => "History" }, icon: "clock.arrow.circlepath")
-                if app.netease {
-                    SidebarItem(value: Page::Library, label: tr! { "zh-Hans" => "我的歌单", "en" => "My Playlists" }, icon: "music.note.list")
-                }
-                SidebarItem(value: Page::Settings, label: tr! { "zh-Hans" => "设置", "en" => "Settings" }, icon: "gearshape")
+                SidebarItem(value: Page::Library, label: tr! { "zh-Hans" => "我的歌单", "en" => "My Playlists" }, icon: "music.note.list")
+                SidebarItem(value: Page::Settings, label: tr! { "zh-Hans" => "设置", "en" => "Settings" }, icon: "gearshape", badge: app.update_badge)
                 SidebarFooter {
                     if app.netease {
                         account(app: app)
@@ -732,13 +728,14 @@ pub fn page_view(app: enji::Client, page: Page, active: bool) -> impl View {
         } else {
             match page {
                 Page::Library => {
-                    if app.library_page_active || !app.netease || app.login != Login::In || app.default_playlist == 0 {
+                    if app.library_page_active
+                        || app.default_playlist == 0
+                        || (app.default_playlist > 0 && (!app.netease || app.login != Login::In))
+                    {
                         if window.watch || window.compact || window.short && !window.tv {
                             mine_page(app: app)
-                        } else if app.netease || window.tv {
-                            library_page(app: app)
                         } else {
-                            local_page(app: app)
+                            library_page(app: app)
                         }
                     }
                 }

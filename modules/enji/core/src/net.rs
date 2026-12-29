@@ -174,9 +174,30 @@ pub enum Job {
     SetMiniWindowLyricEffect(DesktopLyricEffect),
     SetBernCredit(bool),
     OpenBernHomepage,
+    SetAutoCheckUpdates(bool),
     CheckUpdate,
-    UpdateChecked(Result<update::Release, String>),
+    UpdateChecked {
+        silent: bool,
+        result: Result<update::Release, String>,
+    },
+    OpenUpdateModal,
     DismissUpdateModal,
+    StartUpdateDownload,
+    CancelUpdateDownload,
+    UpdateDownloadProgress {
+        generation: u64,
+        downloaded: u64,
+        total: u64,
+    },
+    UpdateDownloadVerifying {
+        generation: u64,
+    },
+    UpdateDownloadFinished {
+        generation: u64,
+        result: Result<PathBuf, String>,
+    },
+    ApplyDownloadedUpdate,
+    UpdateApplied(Result<update::installer::ApplyOutcome, String>),
     OpenUpdateRelease,
     OpenGithubRepo,
     CopyExternalAiPrompt,
@@ -267,6 +288,9 @@ pub enum Job {
     /// A folder that cannot be read here was not added.
     RefuseFolder,
     Naming(bool),
+    BeginNamingLocal,
+    SetNamingLocal(bool),
+    LocalPlaylistCoverSaved { id: i64, result: Result<String, String> },
     RemoveFolder(usize),
     AutoScanLocal,
     Rescan,
@@ -500,6 +524,9 @@ fn state_from_settings(saved: &Value) -> State {
         has_collected: false,
         collected_albums: Vec::new(),
         has_collected_albums: false,
+        local_liked_list: None,
+        local_playlists: Vec::new(),
+        has_local_playlists: false,
         default_playlist: saved["default_playlist"].as_i64().unwrap_or(0),
         detail: Detail::Page,
         overlay_detail: Detail::Page,
@@ -598,6 +625,7 @@ fn state_from_settings(saved: &Value) -> State {
         delete_download_title: String::new(),
         delete_download_open: false,
         naming: false,
+        naming_local: false,
         current: None,
         current_id: 0,
         current_liked: false,
@@ -753,11 +781,25 @@ fn state_from_settings(saved: &Value) -> State {
         bern_link_supported: false,
         github_link_supported: false,
         external_ai_available: bern::external_ai::available(),
+        auto_check_updates: saved["auto_check_updates"].as_bool().unwrap_or(true),
         update_checking: false,
+        update_available: false,
+        update_badge: 0,
         update_modal_open: false,
         update_version: String::new(),
         update_notes: String::new(),
         update_url: String::new(),
+        update_can_download: false,
+        update_asset_name: String::new(),
+        update_asset_size: 0,
+        update_stage: String::new(),
+        update_progress: 0.0,
+        update_downloaded_bytes: 0,
+        update_progress_text: String::new(),
+        update_status_text: String::new(),
+        update_download_label: String::new(),
+        update_action_label: String::new(),
+        update_saved_path: String::new(),
         speaker_lyrics: saved["speaker_lyrics"].as_bool().unwrap_or(true),
         phone: cfg!(any(target_os = "ios", target_os = "android")),
         appearance: match pick("appearance").as_str() {
@@ -1097,6 +1139,7 @@ fn settings_value(state: &State) -> Value {
         json!(format!("{:?}", state.mini_window_lyric_effect)),
     );
     set("bern_credit", json!(state.bern_credit));
+    set("auto_check_updates", json!(state.auto_check_updates));
     set("speaker_lyrics", json!(state.speaker_lyrics));
     set(
         "plugins",
@@ -1585,6 +1628,8 @@ struct Worker {
     album_sub_generation: u64,
     /// The songs the account likes.
     liked: std::collections::HashSet<i64>,
+    /// Local playlists and local liked songs kept on this device.
+    local_playlists: crate::playlists::LocalPlaylists,
     /// The volume before muting, to come back to.
     unmuted: f64,
     /// The local library as it is kept.
@@ -1739,6 +1784,14 @@ struct Worker {
     playlists_pending: bool,
     /// User or feature has requested playlists in this session.
     playlists_requested: bool,
+    /// Latest update metadata discovered from mirror / GitHub.
+    update_release: Option<update::Release>,
+    /// Verified local path of the downloaded update package.
+    update_downloaded_path: Option<PathBuf>,
+    /// Cancellation flag for an active update download.
+    update_download_cancel: Option<Arc<AtomicBool>>,
+    /// Generation guard so cancelled download tasks drop late events.
+    update_download_gen: u64,
 }
 
 pub struct PlaylistBatch {
@@ -2117,6 +2170,7 @@ pub async fn run(
         album_comments_generation: 0,
         album_sub_generation: 0,
         liked: Default::default(),
+        local_playlists: crate::playlists::LocalPlaylists::load(),
         unmuted: if volume >= 1.0 { volume } else { 80.0 },
         library: initial_library,
         downloaded: initial_downloaded,
@@ -2201,6 +2255,10 @@ pub async fn run(
         account_sync_pending: false,
         playlists_pending: false,
         playlists_requested: false,
+        update_release: None,
+        update_downloaded_path: None,
+        update_download_cancel: None,
+        update_download_gen: 0,
     };
     if worker.shared.read(|s| s.accounts.is_empty() && !worker.accounts.accounts.is_empty()) {
         worker.publish_accounts();
@@ -2215,7 +2273,11 @@ pub async fn run(
             s.account_scroll_key = scroll_key("account", active.uid);
         });
     }
+    worker.publish_local_playlists();
     worker.open_left();
+    if worker.configured_default_playlist().is_some_and(crate::playlists::is_local) {
+        worker.ensure_background_default_library();
+    }
     let netease_on = worker.shared.read(|s| s.netease);
     let start_local = starts_on_local_page(netease_on);
     let needs_local_now = start_local
@@ -2239,6 +2301,18 @@ pub async fn run(
         }
     } else if worker.in_heart_mode() {
         worker.set_mode(PlayMode::RepeatAll);
+    }
+    if worker.shared.read(|s| s.auto_check_updates) {
+        let http = worker.http().clone();
+        let jobs = worker.jobs.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            let result = update::fetch_latest(&http, env!("CARGO_PKG_VERSION")).await;
+            let _ = jobs.send(Job::UpdateChecked {
+                silent: true,
+                result,
+            });
+        });
     }
     let mut tick = tokio::time::interval(Duration::from_millis(200));
     // Plugins hear the music's loudness and answer more often than that:
@@ -2520,6 +2594,24 @@ impl Worker {
                 }
             },
             Job::UploadPlaylistCover(url) => self.upload_playlist_cover(url),
+            Job::LocalPlaylistCoverSaved { id, result } => match result {
+                Ok(cover_url) => {
+                    if self.local_playlists.set_cover(id, cover_url).is_some() {
+                        self.publish_local_playlists();
+                        self.refresh_opened_local_playlist(id);
+                    }
+                    self.shared.update(|s| {
+                        s.playlist_edit_busy = false;
+                        s.playlist_edit_notice = "歌单封面已更新".into();
+                    });
+                }
+                Err(message) => {
+                    self.shared.update(|s| {
+                        s.playlist_edit_busy = false;
+                        s.playlist_edit_notice = message;
+                    });
+                }
+            },
             Job::PlaylistCoverUploaded { id, result } => match result {
                 Ok(animated) => {
                     let notice = if animated { "动态歌单封面已更新" } else { "歌单封面已更新" };
@@ -2545,13 +2637,20 @@ impl Worker {
                 if self.in_heart_mode() {
                     self.set_mode(PlayMode::RepeatAll);
                 }
-                if self.base_is_default_library {
+                if self.base_is_default_library
+                    && !self
+                        .details
+                        .base
+                        .first()
+                        .is_some_and(|(kind, id)| *kind == Detail::Playlist && crate::playlists::is_local(*id))
+                {
                     self.base_is_default_library = false;
                     self.default_library_bg_failed = None;
                     self.details.base.clear();
                     self.sync_details();
                 }
                 self.publish_accounts();
+                self.sync_current_liked();
             }
             Job::PlaylistsRefreshed => {
                 if self.in_heart_mode() {
@@ -2592,9 +2691,7 @@ impl Worker {
             }
             Job::Liked(ids) => {
                 self.liked = ids.into_iter().collect();
-                let liked = &self.liked;
-                self.shared.update(|s| s.current_liked = liked.contains(&s.current_id));
-                self.show_now_playing(None);
+                self.sync_current_liked();
             }
             Job::ToggleLike => self.toggle_like(),
             Job::Shuffle(source) => {
@@ -2616,12 +2713,16 @@ impl Worker {
                 }
             }
             Job::Open(id) => {
-                self.ensure_online();
+                if !crate::playlists::is_local(id) {
+                    self.ensure_online();
+                }
                 self.push(Detail::Playlist, id);
                 self.open(id, None);
             }
             Job::Show(list) => {
-                self.ensure_online();
+                if !crate::playlists::is_local(list.id) {
+                    self.ensure_online();
+                }
                 self.push(Detail::Playlist, list.id);
                 self.open(list.id, Some(list));
             }
@@ -3134,17 +3235,14 @@ impl Worker {
                     && self.details.base.first() == Some(&(Detail::Playlist, id));
                 let was_bg_default =
                     self.base_is_default_library && !on_library && !self.details.overlay_active;
+                let local_exists = crate::playlists::is_local(id) && self.local_playlists.exists(id);
                 self.default_library_bg_failed = None;
                 self.shared.update(|s| {
                     s.default_playlist = id;
                     s.opened_is_default =
                         id != 0 && s.opened.as_ref().is_some_and(|list| list.id == id);
-                    if id != 0
-                        && s.netease
-                        && s.login == Login::In
-                        && on_library
-                        && single_matching_base
-                    {
+                    let valid_default = local_exists || (id > 0 && s.netease && s.login == Login::In);
+                    if valid_default && on_library && single_matching_base {
                         s.detail_default_library = true;
                     } else if !s.opened_is_default || id == 0 {
                         s.detail_default_library = false;
@@ -3503,6 +3601,10 @@ impl Worker {
                     self.shared.fail(error.message);
                 }
             }
+            Job::SetAutoCheckUpdates(enabled) => self.shared.update(|s| {
+                s.auto_check_updates = enabled;
+                save_settings(s);
+            }),
             Job::CheckUpdate => {
                 if self.shared.read(|s| s.update_checking) {
                     return;
@@ -3511,31 +3613,326 @@ impl Worker {
                 let (http, jobs) = (self.http().clone(), self.jobs.clone());
                 tokio::spawn(async move {
                     let result = update::fetch_latest(&http, env!("CARGO_PKG_VERSION")).await;
-                    let _ = jobs.send(Job::UpdateChecked(result));
+                    let _ = jobs.send(Job::UpdateChecked {
+                        silent: false,
+                        result,
+                    });
                 });
             }
-            Job::UpdateChecked(result) => match result {
+            Job::UpdateChecked { silent, result } => match result {
                 Ok(release) => {
                     if update::is_newer(&release.version, env!("CARGO_PKG_VERSION")) {
+                        let version_changed = self
+                            .update_release
+                            .as_ref()
+                            .is_none_or(|prev| prev.version != release.version);
+                        if version_changed {
+                            if let Some(cancel) = self.update_download_cancel.take() {
+                                cancel.store(true, Ordering::Relaxed);
+                                self.update_download_gen = self.update_download_gen.wrapping_add(1);
+                            }
+                            self.update_downloaded_path = None;
+                        }
+                        let is_english = bern::platform::ui_language()
+                            .to_ascii_lowercase()
+                            .starts_with("en");
+                        let asset = release.asset.as_ref();
+                        let can_download =
+                            asset.is_some_and(|a| a.install_mode.supports_in_app_download());
+                        let asset_name = asset.map(|a| a.name.clone()).unwrap_or_default();
+                        let asset_size = asset.map(|a| a.size as i64).unwrap_or(0);
+                        let download_label = asset
+                            .map(|a| a.install_mode.download_label(is_english))
+                            .unwrap_or(if is_english {
+                                "Download Update"
+                            } else {
+                                "下载更新"
+                            })
+                            .to_string();
+                        let action_label = asset
+                            .map(|a| a.install_mode.action_label(is_english))
+                            .unwrap_or(if is_english {
+                                "Install Update"
+                            } else {
+                                "立即安装"
+                            })
+                            .to_string();
+                        self.update_release = Some(release.clone());
                         self.shared.update(|s| {
                             s.update_checking = false;
+                            s.update_available = true;
+                            s.update_badge = 1;
                             s.update_version = release.version;
                             s.update_notes = release.notes;
                             s.update_url = release.url;
-                            s.update_modal_open = true;
+                            s.update_can_download = can_download;
+                            s.update_asset_name = asset_name;
+                            s.update_asset_size = asset_size;
+                            s.update_download_label = download_label;
+                            s.update_action_label = action_label;
+                            if version_changed {
+                                s.update_stage.clear();
+                                s.update_progress = 0.0;
+                                s.update_downloaded_bytes = 0;
+                                s.update_progress_text.clear();
+                                s.update_status_text.clear();
+                                s.update_saved_path.clear();
+                            }
+                            if !silent {
+                                s.update_modal_open = true;
+                            }
                         });
                     } else {
-                        self.shared.update(|s| s.update_checking = false);
-                        self.shared.tell("已是最新版本");
+                        self.update_release = None;
+                        self.shared.update(|s| {
+                            s.update_checking = false;
+                            s.update_available = false;
+                            s.update_badge = 0;
+                        });
+                        if !silent {
+                            self.shared.tell("已是最新版本");
+                        }
                     }
                 }
                 Err(message) => {
                     self.shared.update(|s| s.update_checking = false);
-                    self.shared.fail(message);
+                    if !silent {
+                        self.shared.fail(message);
+                    }
                 }
             },
+            Job::OpenUpdateModal => {
+                if self.shared.read(|s| s.update_available) {
+                    self.shared.update(|s| s.update_modal_open = true);
+                } else {
+                    let _ = self.jobs.send(Job::CheckUpdate);
+                }
+            }
             Job::DismissUpdateModal => {
                 self.shared.update(|s| s.update_modal_open = false);
+            }
+            Job::StartUpdateDownload => {
+                let busy = self.shared.read(|s| {
+                    matches!(
+                        s.update_stage.as_str(),
+                        "downloading" | "verifying" | "installing"
+                    )
+                });
+                if busy {
+                    return;
+                }
+                let Some(asset) = self
+                    .update_release
+                    .as_ref()
+                    .and_then(|r| r.asset.clone())
+                    .filter(|a| a.install_mode.supports_in_app_download())
+                else {
+                    return;
+                };
+                if let Some(prev) = self.update_download_cancel.take() {
+                    prev.store(true, Ordering::Relaxed);
+                }
+                self.update_download_gen = self.update_download_gen.wrapping_add(1);
+                let generation = self.update_download_gen;
+                let cancel = Arc::new(AtomicBool::new(false));
+                self.update_download_cancel = Some(cancel.clone());
+                let total_size = asset.size;
+
+                self.shared.update(|s| {
+                    s.update_stage = "downloading".to_string();
+                    s.update_progress = 0.0;
+                    s.update_downloaded_bytes = 0;
+                    s.update_progress_text = update::format_progress(0, total_size);
+                    s.update_status_text.clear();
+                });
+
+                let http = self.http().clone();
+                let jobs = self.jobs.clone();
+                let jobs_progress = self.jobs.clone();
+                tokio::spawn(async move {
+                    let result = update::download_asset(
+                        &http,
+                        env!("CARGO_PKG_VERSION"),
+                        &asset,
+                        cancel,
+                        move |event| match event {
+                            update::DownloadEvent::Progress { downloaded, total } => {
+                                let _ = jobs_progress.send(Job::UpdateDownloadProgress {
+                                    generation,
+                                    downloaded,
+                                    total,
+                                });
+                            }
+                            update::DownloadEvent::Verifying => {
+                                let _ = jobs_progress
+                                    .send(Job::UpdateDownloadVerifying { generation });
+                            }
+                        },
+                    )
+                    .await;
+                    let _ = jobs.send(Job::UpdateDownloadFinished { generation, result });
+                });
+            }
+            Job::CancelUpdateDownload => {
+                if let Some(cancel) = self.update_download_cancel.take() {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+                self.update_download_gen = self.update_download_gen.wrapping_add(1);
+                self.shared.update(|s| {
+                    if matches!(s.update_stage.as_str(), "downloading" | "verifying") {
+                        s.update_stage.clear();
+                        s.update_progress = 0.0;
+                        s.update_downloaded_bytes = 0;
+                        s.update_progress_text.clear();
+                        s.update_status_text.clear();
+                    }
+                });
+            }
+            Job::UpdateDownloadProgress {
+                generation,
+                downloaded,
+                total,
+            } => {
+                if generation != self.update_download_gen {
+                    return;
+                }
+                let ratio = if total > 0 {
+                    (downloaded as f64 / total as f64).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let text = update::format_progress(downloaded, total);
+                self.shared.update(|s| {
+                    s.update_progress = ratio;
+                    s.update_downloaded_bytes = downloaded as i64;
+                    s.update_progress_text = text;
+                });
+            }
+            Job::UpdateDownloadVerifying { generation } => {
+                if generation != self.update_download_gen {
+                    return;
+                }
+                self.shared.update(|s| {
+                    s.update_stage = "verifying".to_string();
+                    s.update_progress = 1.0;
+                });
+            }
+            Job::UpdateDownloadFinished { generation, result } => {
+                if generation != self.update_download_gen {
+                    return;
+                }
+                self.update_download_cancel = None;
+                match result {
+                    Ok(path) => {
+                        let mode = self
+                            .update_release
+                            .as_ref()
+                            .and_then(|r| r.asset.as_ref())
+                            .map(|a| a.install_mode)
+                            .unwrap_or(update::InstallMode::OpenReleasePage);
+                        let is_english = bern::platform::ui_language()
+                            .to_ascii_lowercase()
+                            .starts_with("en");
+                        let saved_str = path.to_string_lossy().to_string();
+                        self.update_downloaded_path = Some(path);
+                        self.shared.update(|s| {
+                            s.update_progress = 1.0;
+                            s.update_saved_path = saved_str;
+                            if mode == update::InstallMode::IosIpaToFiles {
+                                s.update_stage = "saved".to_string();
+                                s.update_status_text = if is_english {
+                                    "Saved to Files › Enji Music › Updates".to_string()
+                                } else {
+                                    "已保存到「文件」› Enji Music › Updates".to_string()
+                                };
+                            } else {
+                                s.update_stage = "ready".to_string();
+                                s.update_status_text.clear();
+                            }
+                        });
+                    }
+                    Err(err) => {
+                        self.shared.update(|s| {
+                            s.update_stage = "error".to_string();
+                            s.update_status_text = err;
+                        });
+                    }
+                }
+            }
+            Job::ApplyDownloadedUpdate => {
+                if self.shared.read(|s| s.update_stage == "installing") {
+                    return;
+                }
+                let Some(path) = self.update_downloaded_path.clone() else {
+                    return;
+                };
+                let Some(mode) = self
+                    .update_release
+                    .as_ref()
+                    .and_then(|r| r.asset.as_ref())
+                    .map(|a| a.install_mode)
+                else {
+                    return;
+                };
+                self.shared.update(|s| {
+                    s.update_stage = "installing".to_string();
+                    s.update_status_text.clear();
+                });
+                let jobs = self.jobs.clone();
+                tokio::spawn(async move {
+                    let result = tokio::task::spawn_blocking(move || {
+                        update::installer::apply_update(mode, &path)
+                    })
+                    .await
+                    .unwrap_or_else(|e| Err(format!("启动安装失败：{e}")));
+                    let _ = jobs.send(Job::UpdateApplied(result));
+                });
+            }
+            Job::UpdateApplied(result) => {
+                let is_ios_saved = self
+                    .update_release
+                    .as_ref()
+                    .and_then(|r| r.asset.as_ref())
+                    .is_some_and(|a| a.install_mode == update::InstallMode::IosIpaToFiles);
+                match result {
+                    Ok(update::installer::ApplyOutcome::ExitNow) => {
+                        // Give the detached updater script a moment to start cleanly,
+                        // then exit so it can swap files and relaunch Enji.
+                        tokio::spawn(async {
+                            tokio::time::sleep(Duration::from_millis(150)).await;
+                            std::process::exit(0);
+                        });
+                    }
+                    Ok(update::installer::ApplyOutcome::OpenedExternal) => {
+                        let is_english = bern::platform::ui_language()
+                            .to_ascii_lowercase()
+                            .starts_with("en");
+                        self.shared.update(|s| {
+                            s.update_stage = if is_ios_saved {
+                                "saved".to_string()
+                            } else {
+                                "ready".to_string()
+                            };
+                            if is_ios_saved {
+                                s.update_status_text = if is_english {
+                                    "Saved to Files › Enji Music › Updates".to_string()
+                                } else {
+                                    "已保存到「文件」› Enji Music › Updates".to_string()
+                                };
+                            }
+                        });
+                    }
+                    Err(err) => {
+                        self.shared.update(|s| {
+                            s.update_stage = if is_ios_saved {
+                                "saved".to_string()
+                            } else {
+                                "ready".to_string()
+                            };
+                            s.update_status_text = err;
+                        });
+                    }
+                }
             }
             Job::OpenUpdateRelease => {
                 let url = self.shared.read(|s| {
@@ -4055,9 +4452,28 @@ impl Worker {
             }),
             Job::Naming(naming) => {
                 if naming {
-                    self.ensure_playlists();
+                    let can_netease = self.shared.read(|s| s.netease && s.login == Login::In);
+                    if can_netease {
+                        self.ensure_playlists();
+                    }
+                    self.shared.update(|s| {
+                        s.naming_local = !can_netease;
+                        s.naming = true;
+                    });
+                } else {
+                    self.shared.update(|s| s.naming = false);
                 }
-                self.shared.update(|s| s.naming = naming);
+            }
+            Job::BeginNamingLocal => {
+                self.shared.update(|s| {
+                    s.naming_local = true;
+                    s.naming = true;
+                });
+            }
+            Job::SetNamingLocal(local) => {
+                self.shared.update(|s| {
+                    s.naming_local = if s.netease && s.login == Login::In { local } else { true };
+                });
             }
             Job::ScanRead { tracks, done, total } => {
                 self.ensure_downloaded();
@@ -4494,24 +4910,22 @@ impl Worker {
             }
             Job::ChoosePlaylist(source, index) => {
                 self.ensure_source(&source);
-                self.ensure_playlists();
-                let Some(song) = self.song_at(&source, index) else { return };
-                if song.id <= 0 {
-                    return self.shared.fail("本地歌曲还不能加入网易云歌单");
+                if self.shared.read(|s| s.netease && s.login == Login::In) {
+                    self.ensure_playlists();
                 }
-                if self.uid == 0 {
-                    return self.shared.fail("登录后才能把歌曲加入歌单");
+                let Some(song) = self.song_at(&source, index) else { return };
+                if song.id == 0 && song.file.is_empty() {
+                    return;
                 }
                 self.shared.update(|s| s.adding = Some(song));
             }
             Job::ChooseCurrentPlaylist => {
-                self.ensure_playlists();
-                let Some(song) = self.shared.read(|s| s.current.clone()) else { return };
-                if song.id <= 0 {
-                    return self.shared.fail("本地歌曲还不能加入网易云歌单");
+                if self.shared.read(|s| s.netease && s.login == Login::In) {
+                    self.ensure_playlists();
                 }
-                if self.uid == 0 {
-                    return self.shared.fail("登录后才能把歌曲加入歌单");
+                let Some(song) = self.shared.read(|s| s.current.clone()) else { return };
+                if song.id == 0 && song.file.is_empty() {
+                    return;
                 }
                 self.shared.update(|s| s.adding = Some(song));
             }
@@ -4519,9 +4933,19 @@ impl Worker {
             Job::AddToPlaylist(id) => self.add_to_playlist(id),
             Job::RemoveFromPlaylist(index) => self.remove_from_playlist(index),
             Job::CreatePlaylist(name) => self.create_playlist(name),
-            Job::AskDelete(id) => self.shared.update(|s| {
-                s.deleting = s.mine.iter().find(|list| list.id == id && list.owned).cloned();
-            }),
+            Job::AskDelete(id) => {
+                let target = if crate::playlists::is_local(id) && !crate::playlists::is_local_liked(id) {
+                    self.local_playlists.summary(id)
+                } else {
+                    self.shared.read(|s| {
+                        s.mine
+                            .iter()
+                            .find(|list| list.id == id && list.owned && !list.liked)
+                            .cloned()
+                    })
+                };
+                self.shared.update(|s| s.deleting = target);
+            }
             Job::CancelDelete => self.shared.update(|s| s.deleting = None),
             Job::ConfirmDelete => self.delete_playlist(),
             Job::AskDeleteDownload { url, title } => {
@@ -4707,35 +5131,48 @@ impl Worker {
                 }
             }
             Job::SetNetease(on) => {
-                if !on {
+                let opened_local = self
+                    .shared
+                    .read(|s| s.opened.as_ref().is_some_and(|p| crate::playlists::is_local(p.id)));
+                let base_local = self
+                    .details
+                    .base
+                    .first()
+                    .is_some_and(|(kind, id)| *kind == Detail::Playlist && crate::playlists::is_local(*id));
+                if !on && !opened_local {
                     self.cancel_open();
                     self.open_incomplete = None;
                     self.clear_opened_locate_state();
-                    if self.base_is_default_library {
-                        self.base_is_default_library = false;
-                        self.default_library_bg_failed = None;
-                        self.details.base.clear();
-                    }
+                }
+                if !on && self.base_is_default_library && !base_local {
+                    self.base_is_default_library = false;
+                    self.default_library_bg_failed = None;
+                    self.details.base.clear();
                 }
                 let base_detail = self.details.base_detail();
                 self.shared.update(|s| {
                     s.netease = on;
                     if !on {
                         s.detail = base_detail;
-                        s.detail_default_library = false;
+                        if !base_local {
+                            s.detail_default_library = false;
+                        }
                         s.artist_picker_open = false;
                         s.album_comments_open = false;
-                        s.opened = None;
-                        s.opened_scroll_key.clear();
-                        s.opened_loading = false;
-                        s.opened_more = false;
-                        s.opened_loaded = 0;
-                        s.opened_total = 0;
-                        s.opened_has_current = false;
-                        s.opened_locating = false;
+                        if !opened_local {
+                            s.opened = None;
+                            s.opened_scroll_key.clear();
+                            s.opened_loading = false;
+                            s.opened_more = false;
+                            s.opened_loaded = 0;
+                            s.opened_total = 0;
+                            s.opened_has_current = false;
+                            s.opened_locating = false;
+                        }
                     }
                     save_settings(s);
                 });
+                self.sync_current_liked();
                 let updated_for_keys = self.shared.read(|s| s.clone());
                 let _ = keys::sync_os_global_shortcuts(&updated_for_keys);
                 if !on {
@@ -5149,6 +5586,7 @@ impl Worker {
                 Source::Top => &s.top_songs,
                 Source::Artist => &s.artist_songs,
                 Source::UserTop => &s.user_top_songs,
+                Source::Queue => &self.queue,
             };
             select(&mut songs.iter())
         })
@@ -5441,7 +5879,7 @@ impl Worker {
                     self.start(self.at);
                 } else {
                     let next = self.queue[self.at].clone();
-                    let liked = self.liked.contains(&next.id);
+                    let liked = self.is_song_liked(&next);
                     self.lines.clear();
                     self.shared.update(|s| {
                         s.current = Some(next.clone());
@@ -6128,6 +6566,17 @@ impl Worker {
         self.ensure_downloaded();
         let mut songs = local::library_songs(&self.library.tracks, &self.downloaded);
         enji_kit::copies::set_copies(&songs);
+        if self.local_playlists.sync_with_library(&songs) {
+            self.publish_local_playlists();
+            if let Some(id) = self
+                .shared
+                .read(|s| s.opened.as_ref().map(|list| list.id))
+                .filter(|&id| crate::playlists::is_local(id))
+            {
+                self.refresh_opened_local_playlist(id);
+            }
+            self.sync_current_liked();
+        }
         self.redress();
         let seconds: f64 = songs.iter().map(|song| song.seconds).sum();
         let minutes = (seconds / 60.0).round() as i64;
@@ -6397,10 +6846,15 @@ impl Worker {
     // MARK: Albums and singers
 
     fn configured_default_playlist(&self) -> Option<i64> {
-        self.shared.read(|s| {
-            (s.netease && s.login == Login::In && s.default_playlist != 0)
-                .then_some(s.default_playlist)
-        })
+        let (netease, signed_in, id) =
+            self.shared.read(|s| (s.netease, s.login == Login::In, s.default_playlist));
+        if crate::playlists::is_local(id) {
+            self.local_playlists.exists(id).then_some(id)
+        } else if id > 0 && netease && signed_in {
+            Some(id)
+        } else {
+            None
+        }
     }
 
     fn base_matches_default_library(&self, id: i64) -> bool {
@@ -7038,11 +7492,103 @@ impl Worker {
         });
     }
 
-    // MARK: Playlists of the account
+    // MARK: Playlists of the account & device
+
+    fn publish_local_playlists(&self) {
+        let liked = self.local_playlists.liked_summary();
+        let lists = self.local_playlists.list_summaries();
+        self.shared.update(|s| {
+            s.local_liked_list = Some(liked);
+            s.has_local_playlists = !lists.is_empty();
+            s.local_playlists = lists;
+        });
+    }
+
+    fn refresh_opened_local_playlist(&mut self, id: i64) {
+        if !crate::playlists::is_local(id) {
+            return;
+        }
+        if !self.shared.read(|s| s.opened.as_ref().is_some_and(|list| list.id == id)) {
+            return;
+        }
+        let Some(rec) = self.local_playlists.record(id) else {
+            return;
+        };
+        let summary = rec.summary();
+        let description = rec.description.clone();
+        let meta = rec.meta();
+        let mut songs = self.local_playlists.songs(id).unwrap_or_default();
+        self.shared.update(|s| {
+            if !s.opened.as_ref().is_some_and(|list| list.id == id) {
+                return;
+            }
+            s.opened = Some(summary);
+            s.opened_scroll_key = scroll_key("playlist", id);
+            s.opened_description = description;
+            s.opened_owner_id = 0;
+            s.opened_owner.clear();
+            s.opened_owner_avatar = MediaSource::new("");
+            s.opened_meta = meta;
+            s.opened_owned = true;
+            s.opened_is_default = s.default_playlist == id;
+            arrange(&mut songs, &s.order, s.order_reversed);
+            let len = songs.len() as i64;
+            s.opened_songs = songs;
+            s.opened_loading = false;
+            s.opened_more = false;
+            s.opened_loaded = len;
+            s.opened_total = len;
+            s.opened_has_current = opened_has_current_in(s, &HashSet::new());
+            s.opened_locating = false;
+        });
+    }
+
+    fn is_song_liked(&self, song: &Song) -> bool {
+        if song.id == 0 && song.file.is_empty() {
+            return false;
+        }
+        let use_netease = song.id > 0 && self.shared.read(|s| s.netease && s.login == Login::In);
+        if use_netease {
+            self.liked.contains(&song.id)
+        } else {
+            self.local_playlists.is_liked(song)
+        }
+    }
+
+    fn sync_current_liked(&self) {
+        let current = self.shared.read(|s| s.current.clone());
+        let liked = current.as_ref().is_some_and(|song| self.is_song_liked(song));
+        self.shared.update(|s| s.current_liked = liked);
+        self.show_now_playing(None);
+    }
 
     /// Add the song being chosen for to the playlist `id`.
     fn add_to_playlist(&mut self, id: i64) {
         let Some(song) = self.shared.read(|s| s.adding.clone()) else { return };
+        if crate::playlists::is_local(id) {
+            self.shared.update(|s| s.adding = None);
+            match self.local_playlists.add_song(id, song) {
+                Ok((name, true)) => {
+                    self.publish_local_playlists();
+                    self.refresh_opened_local_playlist(id);
+                    if crate::playlists::is_local_liked(id) {
+                        self.sync_current_liked();
+                    }
+                    self.shared.tell(format!("已加入歌单「{name}」"));
+                }
+                Ok((name, false)) => {
+                    self.shared.tell(format!("已在歌单「{name}」中"));
+                }
+                Err(message) => self.shared.fail(message),
+            }
+            return;
+        }
+        if song.id <= 0 {
+            return self.shared.fail("本地歌曲需先匹配网易云歌曲，或加入本地歌单");
+        }
+        if self.uid == 0 {
+            return self.shared.fail("登录后才能把歌曲加入网易云歌单");
+        }
         self.mark_playlist_dirty(id);
         let name = self.shared.read(|s| s.mine.iter().find(|list| list.id == id).map(|list| list.name.clone()).unwrap_or_default());
         self.shared.update(|s| s.adding = None);
@@ -7067,6 +7613,16 @@ impl Worker {
             Some((list.id, s.opened_songs.get(index)?.clone()))
         });
         let Some((id, song)) = found else { return };
+        if crate::playlists::is_local(id) {
+            if let Some((_, true)) = self.local_playlists.remove_song(id, &song) {
+                self.publish_local_playlists();
+                self.refresh_opened_local_playlist(id);
+                if crate::playlists::is_local_liked(id) {
+                    self.sync_current_liked();
+                }
+            }
+            return;
+        }
         self.mark_playlist_dirty(id);
         let (client, shared, kept, uid) = (enji_kit::client(), self.shared.clone(), self.kept.clone(), self.uid);
         tokio::spawn(async move {
@@ -7096,10 +7652,27 @@ impl Worker {
         });
     }
 
-    fn create_playlist(&self, name: String) {
+    fn create_playlist(&mut self, name: String) {
+        let (local, pending_song) = self.shared.read(|s| {
+            let local = s.naming_local || !s.netease || s.login != Login::In;
+            (local, s.adding.clone())
+        });
         self.shared.update(|s| s.naming = false);
+        if local {
+            let created = self.local_playlists.create(name.clone());
+            if let Some(song) = pending_song {
+                let _ = self.local_playlists.add_song(created.id, song);
+                self.shared.update(|s| s.adding = None);
+                self.publish_local_playlists();
+                self.shared.tell(format!("已新建并加入歌单「{name}」"));
+            } else {
+                self.publish_local_playlists();
+                self.shared.tell(format!("已新建歌单「{name}」"));
+            }
+            return;
+        }
         if self.uid == 0 {
-            return self.shared.fail("登录后才能新建歌单");
+            return self.shared.fail("登录后才能新建网易云歌单");
         }
         let (client, shared, jobs) = (enji_kit::client(), self.shared.clone(), self.jobs.clone());
         tokio::spawn(async move {
@@ -7118,6 +7691,48 @@ impl Worker {
     fn delete_playlist(&mut self) {
         let Some(list) = self.shared.read(|s| s.deleting.clone()) else { return };
         self.shared.update(|s| s.deleting = None);
+        if crate::playlists::is_local(list.id) {
+            if self.local_playlists.delete(list.id).is_none() {
+                return;
+            }
+            let was_opened = self.shared.read(|s| s.opened.as_ref().is_some_and(|one| one.id == list.id));
+            if was_opened {
+                self.cancel_open();
+                self.open_incomplete = None;
+                self.clear_opened_locate_state();
+            }
+            let was_default = self.shared.read(|s| s.default_playlist == list.id);
+            if was_default && self.base_is_default_library {
+                self.base_is_default_library = false;
+                self.default_library_bg_failed = None;
+                self.details.base.clear();
+            } else if was_opened {
+                self.details.remove_kind(&Detail::Playlist);
+            }
+            self.publish_local_playlists();
+            self.shared.update(|s| {
+                if s.default_playlist == list.id {
+                    s.default_playlist = 0;
+                    s.opened_is_default = false;
+                    s.detail_default_library = false;
+                    save_settings(s);
+                }
+                if s.opened.as_ref().is_some_and(|one| one.id == list.id) {
+                    s.opened = None;
+                    s.opened_scroll_key.clear();
+                    s.opened_loading = false;
+                    s.opened_more = false;
+                    s.opened_loaded = 0;
+                    s.opened_total = 0;
+                    s.opened_has_current = false;
+                    s.opened_locating = false;
+                    s.playlist_edit_open = false;
+                }
+            });
+            self.sync_details();
+            self.shared.tell(format!("已删除歌单「{}」", list.name));
+            return;
+        }
         if self.shared.read(|s| s.opened.as_ref().is_some_and(|one| one.id == list.id)) {
             self.cancel_open();
             self.open_incomplete = None;
@@ -7372,6 +7987,62 @@ impl Worker {
     }
 
     fn open_playlist(&mut self, id: i64, known: Option<Playlist>, as_default_library: bool) {
+        if crate::playlists::is_local(id) {
+            self.cancel_open();
+            self.last_playlist_locate = None;
+            self.open_incomplete = None;
+            let Some(rec) = self.local_playlists.record(id) else {
+                self.shared.fail("本地歌单不存在");
+                return;
+            };
+            let summary = rec.summary();
+            let description = rec.description.clone();
+            let meta = rec.meta();
+            let mut songs = self.local_playlists.songs(id).unwrap_or_default();
+            let base_detail = self.details.base_detail();
+            let overlay_detail = self.details.overlay_detail();
+            let overlay_active = self.details.overlay_active;
+            let library_page_active = self.on_library_page;
+            self.shared.update(|s| {
+                if as_default_library {
+                    s.detail = base_detail;
+                    s.overlay_detail = overlay_detail;
+                    s.detail_overlay = overlay_active;
+                    s.detail_default_library = true;
+                    s.library_page_active = library_page_active;
+                    if !overlay_active {
+                        s.album = None;
+                        s.album_scroll_key.clear();
+                        s.artist = None;
+                        s.artist_scroll_key.clear();
+                        s.user = None;
+                        s.user_scroll_key.clear();
+                        s.user_loading = false;
+                        s.user_error.clear();
+                    }
+                }
+                s.opened = Some(summary);
+                s.opened_scroll_key = scroll_key("playlist", id);
+                s.opened_description = description;
+                s.opened_owner_id = 0;
+                s.opened_owner.clear();
+                s.opened_owner_avatar = MediaSource::new("");
+                s.opened_meta = meta;
+                s.opened_owned = true;
+                s.opened_is_default = s.default_playlist == id;
+                arrange(&mut songs, &s.order, s.order_reversed);
+                let len = songs.len() as i64;
+                s.opened_songs = songs;
+                s.opened_loading = false;
+                s.opened_more = false;
+                s.opened_loaded = len;
+                s.opened_total = len;
+                s.opened_has_current = opened_has_current_in(s, &HashSet::new());
+                s.opened_locating = false;
+            });
+            let _ = self.jobs.send(Job::Opened(id));
+            return;
+        }
         self.cancel_open();
         self.last_playlist_locate = None;
         let generation = self.open_generation;
@@ -7839,7 +8510,7 @@ impl Worker {
             s.collected_albums.clear();
             s.has_collected_albums = false;
         });
-        self.show_now_playing(None);
+        self.sync_current_liked();
     }
 
     fn complete_sign_out(&mut self) {
@@ -7847,7 +8518,13 @@ impl Worker {
         store::forget_cookie();
         enji_kit::set_cookie(None);
         self.details.remove_kind(&Detail::Account);
-        if self.base_is_default_library {
+        if self.base_is_default_library
+            && !self
+                .details
+                .base
+                .first()
+                .is_some_and(|(kind, id)| *kind == Detail::Playlist && crate::playlists::is_local(*id))
+        {
             self.base_is_default_library = false;
             self.default_library_bg_failed = None;
             self.details.base.clear();
@@ -7859,6 +8536,7 @@ impl Worker {
         });
         self.sync_details();
         self.publish_accounts();
+        self.sync_current_liked();
     }
 
     fn activate_stored_account(&mut self, account: accounts::StoredAccount, welcome: bool) {
@@ -7948,7 +8626,7 @@ impl Worker {
         });
     }
 
-    fn update_playlist_info(&self, id: i64, name: String, description: String) {
+    fn update_playlist_info(&mut self, id: i64, name: String, description: String) {
         let (cur_id, cur_owned, cur_name, cur_desc) = self.shared.read(|s| {
             (
                 s.opened.as_ref().map_or(0, |p| p.id),
@@ -7957,8 +8635,8 @@ impl Worker {
                 s.opened_description.clone(),
             )
         });
-        let target_id = if id > 0 { id } else { cur_id };
-        if target_id <= 0 || (cur_id == target_id && !cur_owned) {
+        let target_id = if id != 0 { id } else { cur_id };
+        if target_id == 0 || (cur_id == target_id && !cur_owned) {
             return;
         }
         let name = name.trim().to_string();
@@ -7971,6 +8649,19 @@ impl Worker {
         let desc_changed = description != cur_desc;
         if !name_changed && !desc_changed {
             self.shared.update(|s| s.playlist_edit_open = false);
+            return;
+        }
+        if crate::playlists::is_local(target_id) {
+            if self.local_playlists.update_info(target_id, name, description).is_some() {
+                self.publish_local_playlists();
+                self.refresh_opened_local_playlist(target_id);
+                self.shared.update(|s| {
+                    s.playlist_edit_busy = false;
+                    s.playlist_edit_open = false;
+                    s.playlist_edit_notice.clear();
+                });
+                self.shared.tell("歌单信息已更新");
+            }
             return;
         }
         self.shared.update(|s| {
@@ -8008,7 +8699,24 @@ impl Worker {
 
     fn upload_playlist_cover(&self, url: String) {
         let (id, owned) = self.shared.read(|s| (s.opened.as_ref().map_or(0, |p| p.id), s.opened_owned));
-        if id <= 0 || !owned {
+        if id == 0 || !owned {
+            return;
+        }
+        if crate::playlists::is_local(id) {
+            self.shared.update(|s| {
+                s.playlist_edit_busy = true;
+                s.playlist_edit_notice = "正在更新封面…".into();
+            });
+            let jobs = self.jobs.clone();
+            tokio::spawn(async move {
+                let result = tokio::task::spawn_blocking(move || {
+                    let bytes = accounts::read_image_bytes(&url)?;
+                    crate::playlists::save_cover_bytes(id, &bytes)
+                })
+                .await
+                .unwrap_or_else(|_| Err("读取图片失败".to_string()));
+                let _ = jobs.send(Job::LocalPlaylistCoverSaved { id, result });
+            });
             return;
         }
         self.shared.update(|s| {
@@ -8192,10 +8900,12 @@ impl Worker {
         let Some(song) = self.queue.get(self.at).cloned().map(crate::covers::localized) else { return };
         self.paused = true;
         self.resume.restore(&self.queue, self.play_next_count);
+        let liked = self.is_song_liked(&song);
         self.shared.update(|s| {
             s.current = Some(song.clone());
             s.current_id = song.id;
             downloads_changed(s);
+            s.current_liked = liked;
             s.queue_at = self.at as i64;
             s.total = song.duration.clone();
         });
@@ -8291,7 +9001,7 @@ impl Worker {
         self.comments_generation += 1;
         self.details_generation += 1;
         let quality = self.shared.read(|s| s.quality.clone());
-        let liked = self.liked.contains(&song.id);
+        let liked = self.is_song_liked(&song);
         self.shared.update(|s| {
             // Only songs on NetEase have comments and details.
             if song.id < 0 {
@@ -8815,7 +9525,8 @@ impl Worker {
         self.shared.read(|s| {
             s.liked_list
                 .as_ref()
-                .or_else(|| s.mine.first())
+                .filter(|list| list.id > 0)
+                .or_else(|| s.mine.iter().find(|list| list.id > 0))
                 .map_or(0, |list| list.id)
         })
     }
@@ -9341,16 +10052,26 @@ impl Worker {
     }
 
     fn set_like(&mut self, want: Option<bool>) {
-        self.ensure_online();
-        let (song, signed_in) = self.shared.read(|s| (s.current_id, s.login == Login::In));
-        // Local songs, below 0, are not on NetEase.
-        if song <= 0 {
+        let (current, netease_signed_in) = self.shared.read(|s| {
+            (s.current.clone(), s.netease && s.login == Login::In)
+        });
+        let Some(current_song) = current else {
+            return;
+        };
+        if !netease_signed_in || current_song.id <= 0 {
+            let currently = self.local_playlists.is_liked(&current_song);
+            let like = want.unwrap_or(!currently);
+            if like != currently {
+                self.local_playlists.set_liked(&current_song, like);
+                self.publish_local_playlists();
+                self.refresh_opened_local_playlist(crate::playlists::LOCAL_LIKED_ID);
+            }
+            self.shared.update(|s| s.current_liked = like);
+            self.show_now_playing(None);
             return;
         }
-        if !signed_in {
-            self.show_now_playing(None);
-            return self.shared.fail("登录后才能收藏歌曲");
-        }
+        self.ensure_online();
+        let song = current_song.id;
         let currently = self.liked.contains(&song);
         let like = want.unwrap_or(!currently);
         if like == currently {
@@ -10201,7 +10922,7 @@ async fn songs_of(client: &ApiClient, ids: &[i64]) -> Vec<Song> {
 /// Namespaced scroll restore key for a detail view (`"{prefix}:{id}"`), or
 /// empty when no valid id is open (which disables persistence in Bern).
 fn scroll_key(prefix: &str, id: i64) -> String {
-    if id > 0 {
+    if id != 0 {
         format!("{prefix}:{id}")
     } else {
         String::new()

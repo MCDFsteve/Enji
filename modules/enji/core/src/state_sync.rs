@@ -179,6 +179,9 @@ fn sync_fields(src: &State, dst: &mut State, check_vecs: bool, dirty: &mut Vec<u
         has_collected,
         collected_albums,
         has_collected_albums,
+        local_liked_list,
+        local_playlists,
+        has_local_playlists,
         default_playlist,
         detail,
         overlay_detail,
@@ -271,6 +274,7 @@ fn sync_fields(src: &State, dst: &mut State, check_vecs: bool, dirty: &mut Vec<u
         delete_download_title,
         delete_download_open,
         naming,
+        naming_local,
         current,
         current_id,
         current_liked,
@@ -399,11 +403,25 @@ fn sync_fields(src: &State, dst: &mut State, check_vecs: bool, dirty: &mut Vec<u
         bern_link_supported,
         github_link_supported,
         external_ai_available,
+        auto_check_updates,
         update_checking,
+        update_available,
+        update_badge,
         update_modal_open,
         update_version,
         update_notes,
         update_url,
+        update_can_download,
+        update_asset_name,
+        update_asset_size,
+        update_stage,
+        update_progress,
+        update_downloaded_bytes,
+        update_progress_text,
+        update_status_text,
+        update_download_label,
+        update_action_label,
+        update_saved_path,
         speaker_lyrics,
         phone,
         appearance,
@@ -509,6 +527,13 @@ fn sync_fields(src: &State, dst: &mut State, check_vecs: bool, dirty: &mut Vec<u
         has_collected_albums,
         src.has_collected_albums,
         F::HAS_COLLECTED_ALBUMS,
+        dirty,
+    );
+    sync_eq(local_liked_list, &src.local_liked_list, F::LOCAL_LIKED_LIST, dirty);
+    sync_copy(
+        has_local_playlists,
+        src.has_local_playlists,
+        F::HAS_LOCAL_PLAYLISTS,
         dirty,
     );
     sync_copy(default_playlist, src.default_playlist, F::DEFAULT_PLAYLIST, dirty);
@@ -625,6 +650,7 @@ fn sync_fields(src: &State, dst: &mut State, check_vecs: bool, dirty: &mut Vec<u
     sync_eq(delete_download_title, &src.delete_download_title, F::DELETE_DOWNLOAD_TITLE, dirty);
     sync_copy(delete_download_open, src.delete_download_open, F::DELETE_DOWNLOAD_OPEN, dirty);
     sync_copy(naming, src.naming, F::NAMING, dirty);
+    sync_copy(naming_local, src.naming_local, F::NAMING_LOCAL, dirty);
     sync_eq(current, &src.current, F::CURRENT, dirty);
     sync_copy(current_id, src.current_id, F::CURRENT_ID, dirty);
     sync_copy(current_liked, src.current_liked, F::CURRENT_LIKED, dirty);
@@ -754,11 +780,75 @@ fn sync_fields(src: &State, dst: &mut State, check_vecs: bool, dirty: &mut Vec<u
         F::EXTERNAL_AI_AVAILABLE,
         dirty,
     );
+    sync_copy(
+        auto_check_updates,
+        src.auto_check_updates,
+        F::AUTO_CHECK_UPDATES,
+        dirty,
+    );
     sync_copy(update_checking, src.update_checking, F::UPDATE_CHECKING, dirty);
+    sync_copy(update_available, src.update_available, F::UPDATE_AVAILABLE, dirty);
+    sync_copy(update_badge, src.update_badge, F::UPDATE_BADGE, dirty);
     sync_copy(update_modal_open, src.update_modal_open, F::UPDATE_MODAL_OPEN, dirty);
     sync_eq(update_version, &src.update_version, F::UPDATE_VERSION, dirty);
     sync_eq(update_notes, &src.update_notes, F::UPDATE_NOTES, dirty);
     sync_eq(update_url, &src.update_url, F::UPDATE_URL, dirty);
+    sync_copy(
+        update_can_download,
+        src.update_can_download,
+        F::UPDATE_CAN_DOWNLOAD,
+        dirty,
+    );
+    sync_eq(
+        update_asset_name,
+        &src.update_asset_name,
+        F::UPDATE_ASSET_NAME,
+        dirty,
+    );
+    sync_copy(
+        update_asset_size,
+        src.update_asset_size,
+        F::UPDATE_ASSET_SIZE,
+        dirty,
+    );
+    sync_eq(update_stage, &src.update_stage, F::UPDATE_STAGE, dirty);
+    sync_f64(update_progress, src.update_progress, F::UPDATE_PROGRESS, dirty);
+    sync_copy(
+        update_downloaded_bytes,
+        src.update_downloaded_bytes,
+        F::UPDATE_DOWNLOADED_BYTES,
+        dirty,
+    );
+    sync_eq(
+        update_progress_text,
+        &src.update_progress_text,
+        F::UPDATE_PROGRESS_TEXT,
+        dirty,
+    );
+    sync_eq(
+        update_status_text,
+        &src.update_status_text,
+        F::UPDATE_STATUS_TEXT,
+        dirty,
+    );
+    sync_eq(
+        update_download_label,
+        &src.update_download_label,
+        F::UPDATE_DOWNLOAD_LABEL,
+        dirty,
+    );
+    sync_eq(
+        update_action_label,
+        &src.update_action_label,
+        F::UPDATE_ACTION_LABEL,
+        dirty,
+    );
+    sync_eq(
+        update_saved_path,
+        &src.update_saved_path,
+        F::UPDATE_SAVED_PATH,
+        dirty,
+    );
     sync_copy(speaker_lyrics, src.speaker_lyrics, F::SPEAKER_LYRICS, dirty);
     sync_copy(phone, src.phone, F::PHONE, dirty);
     sync_eq(appearance, &src.appearance, F::APPEARANCE, dirty);
@@ -874,6 +964,12 @@ fn sync_fields(src: &State, dst: &mut State, check_vecs: bool, dirty: &mut Vec<u
         collected_albums,
         &src.collected_albums,
         F::COLLECTED_ALBUMS,
+        dirty,
+    );
+    sync_eq(
+        local_playlists,
+        &src.local_playlists,
+        F::LOCAL_PLAYLISTS,
         dirty,
     );
     sync_eq(

@@ -11,7 +11,7 @@
 use crate::{audio::loudness::{self, Info}, lyrics, store};
 use enji_kit::{
     convert,
-    copies::{name_key, near},
+    copies::name_key,
 };
 use bern::{files::Entry, media::MediaSource};
 use enji_protocol::enji::Song;
@@ -26,21 +26,29 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicUsize, Ordering},
-        mpsc,
+        mpsc, Mutex,
     },
     time::{Duration, Instant, UNIX_EPOCH},
 };
 
 /// The longer side of a cover as lists show it, in pixels.
 const THUMB: u32 = 256;
+/// Maximum embedded picture payload decoded into a thumbnail (25 MiB).
+const MAX_THUMB_BYTES: usize = 25 * 1024 * 1024;
+/// Serialize cover image decoding across scan workers so mobile devices do not
+/// spike RAM decoding multiple multi-megapixel covers simultaneously.
+static THUMB_DECODE_LOCK: Mutex<()> = Mutex::new(());
 /// Read files are reported at least this often while a scan goes on.
 const REPORT_EVERY: Duration = Duration::from_millis(400);
 /// Bump when tag-reading semantics change so affected cached entries re-read once.
 const LIBRARY_VERSION: u64 = 3;
 const TEXT_REPAIR_VERSION: u64 = 2;
 
-/// The kinds of files read as music.
-const KINDS: &[&str] = &["mp3", "flac", "m4a", "aac", "wav", "ogg", "oga", "aif", "aiff", "alac", "av3a"];
+/// The kinds of files read as music (all decoded by symphonia/rodio or av3a).
+const KINDS: &[&str] = &[
+    "mp3", "mp2", "mp1", "flac", "m4a", "m4b", "m4r", "aac", "wav", "ogg", "oga", "aif", "aiff",
+    "alac", "av3a",
+];
 
 /// Minimum file size (bytes) and duration (seconds) kept during automatic
 /// whole-device / home-directory scans; filters out notifications, voice clips
@@ -48,18 +56,24 @@ const KINDS: &[&str] = &["mp3", "flac", "m4a", "aac", "wav", "ogg", "oga", "aif"
 const AUTO_SCAN_MIN_BYTES: u64 = 100 * 1024;
 const AUTO_SCAN_MIN_SECONDS: f64 = 30.0;
 
-/// Directory names skipped during Android whole-storage auto scans (case-insensitive).
-const ANDROID_NOISE_DIRS: &[&str] = &[
-    "android",
+/// Top-level directory names skipped during Android whole-storage auto scans
+/// (case-insensitive). Keeping these top-level prevents false pruning of user
+/// music subfolders like `Music/Movies`, while allowing `Android/media`,
+/// `Sounds`, `Telegram`, and QQ/WeChat download folders to be discovered.
+const ANDROID_TOP_NOISE_DIRS: &[&str] = &[
     "alarms",
     "notifications",
     "ringtones",
     "recordings",
     "callrecordings",
-    "sounds",
     "dcim",
     "pictures",
     "movies",
+    "whatsapp",
+];
+
+/// Directory names skipped at any depth during Android whole-storage auto scans.
+const ANDROID_ANY_NOISE_DIRS: &[&str] = &[
     "thumbnails",
     "cache",
     "caches",
@@ -67,27 +81,53 @@ const ANDROID_NOISE_DIRS: &[&str] = &[
     "tmp",
     "log",
     "logs",
-    "wechat",
-    "micromsg",
-    "tencent",
     "qq_images",
-    "whatsapp",
-    "telegram",
+    "voice2",
+    "emoji",
+    "avatar",
+    "image2",
+    "shortvideo",
+    "ptt",
+    "sns",
+    "thumb",
+    "crash",
+    "tombstones",
 ];
 
-/// Relative path suffixes skipped during Android whole-storage auto scans (lowercase, `/`).
-const ANDROID_NOISE_PATHS: &[&str] = &["miui/sound_recorder"];
+/// Relative path prefixes/suffixes skipped during Android whole-storage auto scans (lowercase, `/`).
+const ANDROID_NOISE_PATHS: &[&str] = &[
+    "miui/sound_recorder",
+    "android/obb",
+    "android/data",
+];
 
-/// Directory names skipped during desktop home-directory auto scans (case-insensitive).
-const DESKTOP_NOISE_DIRS: &[&str] = &[
+/// Top-level directory names skipped during desktop home-directory auto scans
+/// (case-insensitive). Kept top-level so OST folders like `Music/Games` or
+/// `Music/Movies` are never pruned.
+const DESKTOP_TOP_NOISE_DIRS: &[&str] = &[
     "library",
     "appdata",
     "application data",
     "programdata",
+    "applications",
+    "pictures",
+    "movies",
+    "photos library.photoslibrary",
+    "steam",
+    "steamlibrary",
+    "epic games",
+    "games",
+    "xcode",
+    "android",
+    "trash",
+    "recycle.bin",
+    "$recycle.bin",
+];
+
+/// Directory names skipped at any depth during desktop home-directory auto scans.
+const DESKTOP_ANY_NOISE_DIRS: &[&str] = &[
     "node_modules",
     "target",
-    "build",
-    "dist",
     "venv",
     ".venv",
     "__pycache__",
@@ -97,23 +137,10 @@ const DESKTOP_NOISE_DIRS: &[&str] = &[
     "tmp",
     "logs",
     "log",
-    "steam",
-    "steamlibrary",
-    "epic games",
-    "games",
-    "applications",
-    "trash",
-    "recycle.bin",
-    "$recycle.bin",
-    "pictures",
-    "movies",
-    "photos library.photoslibrary",
-    "xcode",
-    "android",
     "pods",
     "deriveddata",
-    "vendor",
-    "pkg",
+    "recycle.bin",
+    "$recycle.bin",
 ];
 
 /// A music file as it was last read.
@@ -276,21 +303,26 @@ pub fn auto_scan_roots() -> Vec<Folder> {
 /// Whether a directory should be skipped during an `auto_scan` walk.
 fn is_noise_dir(name: &str, rel_path: &str, android: bool) -> bool {
     let lower_name = name.to_ascii_lowercase();
+    let normalized = rel_path.replace('\\', "/").to_ascii_lowercase();
+    let normalized = normalized.trim_matches('/');
+    let top_level = !normalized.contains('/');
     if android {
-        if ANDROID_NOISE_DIRS.contains(&lower_name.as_str()) {
+        if top_level && ANDROID_TOP_NOISE_DIRS.contains(&lower_name.as_str()) {
             return true;
         }
-        let normalized = rel_path.replace('\\', "/").to_ascii_lowercase();
-        let normalized = normalized.trim_matches('/');
+        if ANDROID_ANY_NOISE_DIRS.contains(&lower_name.as_str()) {
+            return true;
+        }
         if ANDROID_NOISE_PATHS
             .iter()
-            .any(|suffix| normalized == *suffix || normalized.ends_with(&format!("/{suffix}")))
+            .any(|path| normalized == *path || normalized.ends_with(&format!("/{path}")))
         {
             return true;
         }
         false
     } else {
-        DESKTOP_NOISE_DIRS.contains(&lower_name.as_str())
+        (top_level && DESKTOP_TOP_NOISE_DIRS.contains(&lower_name.as_str()))
+            || DESKTOP_ANY_NOISE_DIRS.contains(&lower_name.as_str())
     }
 }
 
@@ -762,7 +794,10 @@ impl Library {
                             let added = known.map_or(now - place as i64, |track| track.added);
                             let mut track = read(&found[place], modified, added);
                             if let Some(track) = track.as_mut()
-                                && let Some(known) = known.filter(|known| known.hash == track.hash)
+                                && let Some(known) = known.filter(|known| {
+                                    known.hash == track.hash
+                                        || (known.size == track.size && known.modified == track.modified)
+                                })
                             {
                                 track.online_cover = known.online_cover.clone();
                                 track.netease_id = known.netease_id;
@@ -904,11 +939,60 @@ fn without_extension(path: &str) -> &str {
     }
 }
 
-/// The SHA-1 of the first 10 KB `file` holds from where it is, in hex.
-fn hash(file: impl Read) -> Option<String> {
-    let mut start = Vec::with_capacity(10 * 1024);
-    file.take(10 * 1024).read_to_end(&mut start).ok()?;
-    Some(Sha1::digest(&start).iter().map(|byte| format!("{byte:02x}")).collect())
+/// Content fingerprint of `file`: SHA-1 over head (8 KB) + middle (8 KB) +
+/// tail (8 KB) + total byte length when seekable, preventing same-album tracks
+/// sharing an embedded >10 KB cover header from colliding on identical hashes.
+/// Falls back to the first 10 KB for non-seekable streams.
+fn hash(file: &mut (impl Read + Seek)) -> Option<String> {
+    const CHUNK: usize = 8 * 1024;
+    let mut hasher = Sha1::new();
+    let len = file.seek(SeekFrom::End(0)).ok();
+    let _ = file.seek(SeekFrom::Start(0));
+    match len {
+        Some(total) if total > (CHUNK * 3) as u64 => {
+            let mut buf = [0u8; CHUNK];
+            let n = read_chunk(file, &mut buf)?;
+            hasher.update(&buf[..n]);
+
+            let mid = (total / 2).saturating_sub((CHUNK / 2) as u64);
+            if file.seek(SeekFrom::Start(mid)).is_ok() {
+                let n = read_chunk(file, &mut buf)?;
+                hasher.update(&buf[..n]);
+            }
+
+            let tail = total.saturating_sub(CHUNK as u64);
+            if file.seek(SeekFrom::Start(tail)).is_ok() {
+                let n = read_chunk(file, &mut buf)?;
+                hasher.update(&buf[..n]);
+            }
+            hasher.update(total.to_le_bytes());
+        }
+        Some(total) => {
+            let mut all = Vec::with_capacity(total as usize);
+            file.take((CHUNK * 3) as u64).read_to_end(&mut all).ok()?;
+            hasher.update(&all);
+            hasher.update(total.to_le_bytes());
+        }
+        None => {
+            let mut start = Vec::with_capacity(10 * 1024);
+            file.take(10 * 1024).read_to_end(&mut start).ok()?;
+            hasher.update(&start);
+        }
+    }
+    Some(hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+fn read_chunk(file: &mut impl Read, buf: &mut [u8]) -> Option<usize> {
+    let mut total = 0;
+    while total < buf.len() {
+        match file.read(&mut buf[total..]) {
+            Ok(0) => break,
+            Ok(n) => total += n,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        }
+    }
+    Some(total)
 }
 
 fn has_latin1_supplement(text: &str) -> bool {
@@ -1267,29 +1351,15 @@ pub fn opened_loudness(
     Ok((key, tag))
 }
 
-/// The tags, length and pictures of the music file `file`, named `name`:
-/// of the kind its name says, or else the one its first bytes show.
-/// ID3v1 and ID3v2 Latin-1 frames carrying GBK/GB18030 (or UTF-8) bytes are
-/// repaired before converting to a generic `TaggedFile`.
-fn tagged(file: impl Read + Seek, name: &str) -> Option<lofty::file::TaggedFile> {
+fn read_tagged_as(
+    reader: &mut BufReader<impl Read + Seek>,
+    kind: lofty::file::FileType,
+) -> Option<lofty::file::TaggedFile> {
     use lofty::{config::ParseOptions, file::FileType};
-    // lofty has no AV3A reader; its duration comes from the container instead.
-    if extension(name) == "av3a" {
-        return None;
-    }
-
-    let probe = lofty::probe::Probe::new(BufReader::new(file));
-    let probe = match FileType::from_ext(extension(name)) {
-        Some(kind) => probe.set_file_type(kind),
-        None => probe.guess_file_type().ok()?,
-    };
-    let kind = probe.file_type()?;
-    let mut reader = probe.into_inner();
     let options = ParseOptions::default();
-
     let tagged = match kind {
         FileType::Mpeg => {
-            let mut file = lofty::mpeg::MpegFile::read_from(&mut reader, options).ok()?;
+            let mut file = lofty::mpeg::MpegFile::read_from(reader, options).ok()?;
             if let Some(tag) = file.id3v2_mut() {
                 repair_id3v2(tag);
             }
@@ -1299,14 +1369,14 @@ fn tagged(file: impl Read + Seek, name: &str) -> Option<lofty::file::TaggedFile>
             file.into()
         }
         FileType::Flac => {
-            let mut file = lofty::flac::FlacFile::read_from(&mut reader, options).ok()?;
+            let mut file = lofty::flac::FlacFile::read_from(reader, options).ok()?;
             if let Some(tag) = file.id3v2_mut() {
                 repair_id3v2(tag);
             }
             file.into()
         }
         FileType::Aac => {
-            let mut file = lofty::aac::AacFile::read_from(&mut reader, options).ok()?;
+            let mut file = lofty::aac::AacFile::read_from(reader, options).ok()?;
             if let Some(tag) = file.id3v2_mut() {
                 repair_id3v2(tag);
             }
@@ -1316,21 +1386,21 @@ fn tagged(file: impl Read + Seek, name: &str) -> Option<lofty::file::TaggedFile>
             file.into()
         }
         FileType::Wav => {
-            let mut file = lofty::iff::wav::WavFile::read_from(&mut reader, options).ok()?;
+            let mut file = lofty::iff::wav::WavFile::read_from(reader, options).ok()?;
             if let Some(tag) = file.id3v2_mut() {
                 repair_id3v2(tag);
             }
             file.into()
         }
         FileType::Aiff => {
-            let mut file = lofty::iff::aiff::AiffFile::read_from(&mut reader, options).ok()?;
+            let mut file = lofty::iff::aiff::AiffFile::read_from(reader, options).ok()?;
             if let Some(tag) = file.id3v2_mut() {
                 repair_id3v2(tag);
             }
             file.into()
         }
         FileType::Ape => {
-            let mut file = lofty::ape::ApeFile::read_from(&mut reader, options).ok()?;
+            let mut file = lofty::ape::ApeFile::read_from(reader, options).ok()?;
             if let Some(tag) = file.id3v2_mut() {
                 repair_id3v2(tag);
             }
@@ -1340,7 +1410,7 @@ fn tagged(file: impl Read + Seek, name: &str) -> Option<lofty::file::TaggedFile>
             file.into()
         }
         FileType::Mpc => {
-            let mut file = lofty::musepack::MpcFile::read_from(&mut reader, options).ok()?;
+            let mut file = lofty::musepack::MpcFile::read_from(reader, options).ok()?;
             if let Some(tag) = file.id3v2_mut() {
                 repair_id3v2(tag);
             }
@@ -1350,7 +1420,7 @@ fn tagged(file: impl Read + Seek, name: &str) -> Option<lofty::file::TaggedFile>
             file.into()
         }
         FileType::WavPack => {
-            let mut file = lofty::wavpack::WavPackFile::read_from(&mut reader, options).ok()?;
+            let mut file = lofty::wavpack::WavPackFile::read_from(reader, options).ok()?;
             if let Some(tag) = file.id3v1_mut() {
                 repair_id3v1(tag);
             }
@@ -1359,6 +1429,40 @@ fn tagged(file: impl Read + Seek, name: &str) -> Option<lofty::file::TaggedFile>
         _ => lofty::probe::Probe::new(reader).set_file_type(kind).read().ok()?,
     };
     Some(tagged)
+}
+
+/// The tags, length and pictures of the music file `file`, named `name`:
+/// tries the extension's format first and falls back to content sniffing when
+/// a file's extension disagrees with its real container (e.g. FLAC/M4A saved
+/// as `.mp3`). ID3v1 and ID3v2 Latin-1 frames carrying GBK/GB18030 (or UTF-8)
+/// bytes are repaired before converting to a generic `TaggedFile`.
+fn tagged(file: impl Read + Seek, name: &str) -> Option<lofty::file::TaggedFile> {
+    use lofty::file::FileType;
+    // lofty has no AV3A reader; its duration comes from the container instead.
+    if extension(name) == "av3a" {
+        return None;
+    }
+
+    let mut reader = BufReader::new(file);
+    let ext_kind = FileType::from_ext(extension(name));
+    if let Some(kind) = ext_kind {
+        if let Some(parsed) = read_tagged_as(&mut reader, kind) {
+            return Some(parsed);
+        }
+        if reader.seek(SeekFrom::Start(0)).is_err() {
+            return None;
+        }
+    }
+    let probed = lofty::probe::Probe::new(reader).guess_file_type().ok()?;
+    let guessed = probed.file_type()?;
+    if ext_kind == Some(guessed) {
+        return None;
+    }
+    let mut reader = probed.into_inner();
+    if reader.seek(SeekFrom::Start(0)).is_err() {
+        return None;
+    }
+    read_tagged_as(&mut reader, guessed)
 }
 
 /// A music file's tags, length and picture; its name for a title when it
@@ -1428,12 +1532,20 @@ fn picture_key(data: &[u8]) -> String {
 /// The small cover lists show for a picture, written once: its longer side
 /// `THUMB` pixels, as a JPEG.
 fn thumbnail(data: &[u8]) -> Option<PathBuf> {
+    if data.is_empty() || data.len() > MAX_THUMB_BYTES {
+        return None;
+    }
     let path = thumbs_dir().join(format!("{}.jpg", picture_key(data)));
+    if path.exists() {
+        return Some(path);
+    }
+    let _decode_guard = THUMB_DECODE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if path.exists() {
         return Some(path);
     }
     let picture = image::load_from_memory(data).ok()?;
     let small = picture.thumbnail(THUMB, THUMB).into_rgb8();
+    drop(picture);
     fs::create_dir_all(thumbs_dir()).ok()?;
     // Written aside and moved in, so a thread reading the same picture
     // never finds half a file.
@@ -1442,8 +1554,17 @@ fn thumbnail(data: &[u8]) -> Option<PathBuf> {
         let mut out = BufWriter::new(file);
         image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85).encode_image(&small).ok()
     });
-    if written.is_none() || fs::rename(&partial, &path).is_err() {
+    if written.is_none() {
         let _ = fs::remove_file(&partial);
+        return None;
+    }
+    if fs::rename(&partial, &path).is_err() {
+        let _ = fs::remove_file(&partial);
+        // On Windows, a concurrent rename or open reader on an already-written
+        // thumbnail can reject `rename`; reuse the existing file when present.
+        if path.is_file() {
+            return Some(path);
+        }
         return None;
     }
     Some(path)
@@ -1559,6 +1680,44 @@ pub fn id(hash: &str) -> i64 {
     -(high.max(1))
 }
 
+/// Derive a deterministic negative id that does not collide with `used`.
+fn unique_local_id(hash: &str, url: &str, used: &HashSet<i64>) -> i64 {
+    let mut salt: u32 = 0;
+    loop {
+        let mut hasher = Sha1::new();
+        hasher.update(hash.as_bytes());
+        hasher.update([0]);
+        hasher.update(url.as_bytes());
+        if salt > 0 {
+            hasher.update(salt.to_le_bytes());
+        }
+        let hex: String = hasher.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect();
+        let candidate = id(&hex);
+        if !used.contains(&candidate) {
+            return candidate;
+        }
+        salt = salt.wrapping_add(1);
+    }
+}
+
+fn normalized_album(album: &str) -> String {
+    album
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn albums_compatible(a: &str, b: &str) -> bool {
+    let na = normalized_album(a);
+    let nb = normalized_album(b);
+    na.is_empty() || nb.is_empty() || na == nb
+}
+
+fn both_durations_near(a: f64, b: f64) -> bool {
+    a > 0.0 && b > 0.0 && (a - b).abs() < 3.0
+}
+
 /// A track as a song of the library at `index`.
 pub fn song(track: &Track, index: usize, downloaded: &crate::downloads::Index) -> Song {
     let (cover, artwork) = match (&track.cover, track.online_cover.is_empty()) {
@@ -1624,11 +1783,17 @@ fn av3a_seconds(file: &mut (impl Read + Seek)) -> Option<f64> {
 }
 
 /// The tracks as songs of the library, the newest first: copies of one
-/// song — the same NetEase song, or the same name, singer and length —
-/// shown once, by their best file.
+/// song — the same NetEase song, or the same name, singer, album and positive
+/// length — shown once, by their best file. Guarantees every returned `Song`
+/// has a unique `id` so virtualized UI lists never receive duplicate keys.
 pub fn library_songs(tracks: &[Track], downloaded: &crate::downloads::Index) -> Vec<Song> {
     let mut sorted: Vec<&Track> = tracks.iter().collect();
-    sorted.sort_by(|a, b| b.added.cmp(&a.added).then_with(|| a.title.cmp(&b.title)));
+    sorted.sort_by(|a, b| {
+        b.added
+            .cmp(&a.added)
+            .then_with(|| a.title.cmp(&b.title))
+            .then_with(|| a.url.cmp(&b.url))
+    });
     let mut kept: Vec<&Track> = Vec::new();
     // The kept songs by NetEase id, and by name and singer.
     let mut by_id: HashMap<i64, usize> = HashMap::new();
@@ -1641,11 +1806,26 @@ pub fn library_songs(tracks: &[Track], downloaded: &crate::downloads::Index) -> 
             None
         }
         .or_else(|| {
-            // The same name and length, unless both are NetEase songs and
-            // so told apart by their ids.
+            // The same name, singer, compatible album, and known near length,
+            // unless both are NetEase songs and so told apart by their ids.
+            // Untracked/untagged files with empty artists or unknown (0s)
+            // duration are never merged across different files just by title.
             by_name.get(&key)?.iter().copied().find(|&place| {
                 let other = kept[place];
-                !(track.netease_id > 0 && other.netease_id > 0) && near(track.seconds, other.seconds)
+                if track.netease_id > 0 && other.netease_id > 0 {
+                    return false;
+                }
+                let exact_file_copy = !track.hash.is_empty()
+                    && track.hash == other.hash
+                    && track.size > 0
+                    && track.size == other.size;
+                if exact_file_copy {
+                    return true;
+                }
+                let has_artist = !track.artists.trim().is_empty() || !other.artists.trim().is_empty();
+                has_artist
+                    && albums_compatible(&track.album, &other.album)
+                    && both_durations_near(track.seconds, other.seconds)
             })
         });
         match same {
@@ -1667,7 +1847,19 @@ pub fn library_songs(tracks: &[Track], downloaded: &crate::downloads::Index) -> 
             }
         }
     }
-    let mut out: Vec<Song> = kept.iter().enumerate().map(|(i, track)| song(track, i, downloaded)).collect();
+    let mut used_ids: HashSet<i64> = HashSet::with_capacity(kept.len());
+    let mut out: Vec<Song> = kept
+        .iter()
+        .enumerate()
+        .map(|(i, track)| {
+            let mut s = song(track, i, downloaded);
+            if !used_ids.insert(s.id) {
+                s.id = unique_local_id(&track.hash, &track.url, &used_ids);
+                used_ids.insert(s.id);
+            }
+            s
+        })
+        .collect();
     out.shrink_to_fit();
     out
 }
@@ -2117,17 +2309,65 @@ mod tests {
 
     #[test]
     fn noise_directory_filter_matches_android_and_desktop_lists() {
-        assert!(is_noise_dir("Android", "Android", true));
+        assert!(is_noise_dir("obb", "Android/obb", true));
+        assert!(is_noise_dir("data", "Android/data", true));
+        assert!(!is_noise_dir("media", "Android/media", true));
         assert!(is_noise_dir("Ringtones", "Ringtones", true));
-        assert!(is_noise_dir("WeChat", "Download/WeChat", true));
+        assert!(!is_noise_dir("WeChat", "Download/WeChat", true));
+        assert!(is_noise_dir("voice2", "tencent/MicroMsg/voice2", true));
         assert!(is_noise_dir("sound_recorder", "MIUI/sound_recorder", true));
         assert!(!is_noise_dir("Music", "Music", true));
+        assert!(!is_noise_dir("Movies", "Music/Movies", true));
 
         assert!(is_noise_dir("Library", "Library", false));
         assert!(is_noise_dir("node_modules", "code/app/node_modules", false));
         assert!(is_noise_dir("AppData", "AppData", false));
         assert!(is_noise_dir("SteamLibrary", "SteamLibrary", false));
+        assert!(!is_noise_dir("Games", "Music/Games", false));
+        assert!(!is_noise_dir("Movies", "Music/Movies", false));
         assert!(!is_noise_dir("Music", "Music", false));
+    }
+
+    #[test]
+    fn library_songs_never_emits_duplicate_ids_and_preserves_distinct_tracks() {
+        let mut a = track("file:///a/01.mp3", "Track 1", 200.0, 0, 500);
+        a.hash = "deadbeef0123456789abcdef0123456789abcdef".into();
+        let mut b = track("file:///b/02.mp3", "Track 2", 200.0, 0, 600);
+        // Same hash prefix as `a` (e.g. legacy 10 KB cache hit from shared album cover).
+        b.hash = a.hash.clone();
+        // Zero-duration tracks with the same title must not swallow each other.
+        let mut z1 = track("file:///c/intro.mp3", "Intro", 0.0, 0, 100);
+        z1.artists.clear();
+        let mut z2 = track("file:///d/intro.mp3", "Intro", 0.0, 0, 200);
+        z2.artists.clear();
+        // Same title/artist/duration across different albums stay distinct.
+        let mut alb1 = track("file:///e/live.flac", "Song", 200.0, 0, 300);
+        alb1.album = "Album A".into();
+        let mut alb2 = track("file:///f/live.flac", "Song", 200.0, 0, 400);
+        alb2.album = "Album B".into();
+
+        let songs = library_songs(&[a, b, z1, z2, alb1, alb2], &crate::downloads::Index::default());
+        assert_eq!(songs.len(), 6);
+        let unique_ids: HashSet<i64> = songs.iter().map(|s| s.id).collect();
+        assert_eq!(unique_ids.len(), songs.len(), "every Song.id in app.local must be unique");
+    }
+
+    #[test]
+    fn hash_distinguishes_same_header_files_and_tagged_falls_back_to_content_sniffing() {
+        let mut file_a = vec![0xAA; 16 * 1024];
+        file_a.extend_from_slice(&vec![0x11; 16 * 1024]);
+        let mut file_b = vec![0xAA; 16 * 1024];
+        file_b.extend_from_slice(&vec![0x22; 16 * 1024]);
+        let ha = hash(&mut io::Cursor::new(&file_a)).unwrap();
+        let hb = hash(&mut io::Cursor::new(&file_b)).unwrap();
+        assert_ne!(ha, hb);
+
+        // An MP3 stream saved with a wrong `.flac` extension still parses via content sniffing.
+        let v2 = id3v23_tag(&[id3v23_text_frame(b"TIT2", 3, "真实标题".as_bytes())]);
+        let mp3_bytes = minimal_mp3(Some(&v2), None);
+        let parsed = tagged(io::Cursor::new(mp3_bytes), "misnamed.flac").unwrap();
+        let tag = parsed.primary_tag().or_else(|| parsed.first_tag()).unwrap();
+        assert_eq!(tag.title().as_deref(), Some("真实标题"));
     }
 
     #[test]

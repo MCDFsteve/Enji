@@ -20,6 +20,7 @@ members = [
     "modules/search/core",
     "modules/search/ui",
 ]
+exclude = ["server/update-mirror"]
 
 [workspace.package]
 version = "0.8.0"
@@ -41,8 +42,8 @@ codegen-units = 1
 
 [workspace.dependencies]
 # Framework and build tool use the same immutable source commit.
-bern = { git = "https://github.com/AimesSoft/Bern.git", rev = "90eee20a9a58f3133693d25ccdbfc2651d10d764" }
-bern-script = { git = "https://github.com/AimesSoft/Bern.git", rev = "90eee20a9a58f3133693d25ccdbfc2651d10d764" }
+bern = { git = "https://github.com/AimesSoft/Bern.git", rev = "acc089f119a5e178d888366ea591284205fc9794" }
+bern-script = { git = "https://github.com/AimesSoft/Bern.git", rev = "acc089f119a5e178d888366ea591284205fc9794" }
 aimes-plugin-mirror-client = { git = "https://github.com/AimesSoft/plugin-mirror.git", rev = "cf426735c8641c9a2baa5f5e07642fe189754782", features = ["reqwest"] }
 # AV3A (臻音全景声) decoder without bundled UWA normative assets; the four
 # data files (~149 KiB) are downloaded on demand and SHA-256 verified when the

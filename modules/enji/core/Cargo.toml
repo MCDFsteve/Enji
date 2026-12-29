@@ -28,6 +28,9 @@ lofty = "0.25.5"
 ebur128 = "0.1.11"
 encoding_rs = "0.8"
 sha1 = "0.11.0"
+sha2 = "0.10"
+ed25519-dalek = "2"
+hex = "0.4"
 # Plugins: their packages.
 zip = { version = "2", default-features = false, features = ["deflate"] }
 rand = "0.8"

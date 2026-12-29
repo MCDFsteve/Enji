@@ -18,6 +18,7 @@ mod listens;
 mod local;
 mod lyrics;
 mod net;
+mod playlists;
 mod plugins;
 mod resume;
 mod shuffle;
@@ -430,6 +431,12 @@ impl enji::Commands for EnjiEngine {
     fn begin_naming(&mut self) -> Result<(), CommandError> {
         self.submit(Job::Naming(true))
     }
+    fn begin_naming_local(&mut self) -> Result<(), CommandError> {
+        self.submit(Job::BeginNamingLocal)
+    }
+    fn set_naming_local(&mut self, local: bool) -> Result<(), CommandError> {
+        self.submit(Job::SetNamingLocal(local))
+    }
     fn cancel_naming(&mut self) -> Result<(), CommandError> {
         self.submit(Job::Naming(false))
     }
@@ -799,11 +806,26 @@ impl enji::Commands for EnjiEngine {
     fn open_bern_homepage(&mut self) -> Result<(), CommandError> {
         self.submit(Job::OpenBernHomepage)
     }
+    fn set_auto_check_updates(&mut self, enabled: bool) -> Result<(), CommandError> {
+        self.submit(Job::SetAutoCheckUpdates(enabled))
+    }
     fn check_update(&mut self) -> Result<(), CommandError> {
         self.submit(Job::CheckUpdate)
     }
+    fn open_update_modal(&mut self) -> Result<(), CommandError> {
+        self.submit(Job::OpenUpdateModal)
+    }
     fn dismiss_update_modal(&mut self) -> Result<(), CommandError> {
         self.submit(Job::DismissUpdateModal)
+    }
+    fn start_update_download(&mut self) -> Result<(), CommandError> {
+        self.submit(Job::StartUpdateDownload)
+    }
+    fn cancel_update_download(&mut self) -> Result<(), CommandError> {
+        self.submit(Job::CancelUpdateDownload)
+    }
+    fn apply_downloaded_update(&mut self) -> Result<(), CommandError> {
+        self.submit(Job::ApplyDownloadedUpdate)
     }
     fn open_update_release(&mut self) -> Result<(), CommandError> {
         self.submit(Job::OpenUpdateRelease)

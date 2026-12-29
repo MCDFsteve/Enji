@@ -690,6 +690,8 @@ pub mod enji {
         Artist,
         #[label(tr! { "zh-Hans" => "用户听歌排行", "en" => "User's Most Played" })]
         UserTop,
+        #[label(tr! { "zh-Hans" => "播放列表", "en" => "Queue" })]
+        Queue,
     }
 
     #[value]
@@ -879,6 +881,12 @@ pub mod enji {
         #[keyed(id)]
         pub collected_albums: Vec<Album>,
         pub has_collected_albums: bool,
+        /// Local playlists kept on this device: the local liked list (`id == -1`)
+        /// and user-created local playlists (`id <= -2`).
+        pub local_liked_list: Option<Playlist>,
+        #[keyed(id)]
+        pub local_playlists: Vec<Playlist>,
+        pub has_local_playlists: bool,
         /// The playlist the account's page opens straight into; 0 for none.
         pub default_playlist: i64,
 
@@ -1048,6 +1056,8 @@ pub mod enji {
         pub delete_download_open: bool,
         /// A new playlist is being named.
         pub naming: bool,
+        /// Whether the new playlist being named will be created locally.
+        pub naming_local: bool,
 
         pub current: Option<Song>,
         /// The playing song's id, 0 without one, to mark its row in a list.
@@ -1315,8 +1325,14 @@ pub mod enji {
         pub github_link_supported: bool,
         /// Whether this build exposes a local `SKILL.md` for external AI assistants.
         pub external_ai_available: bool,
-        /// Checking GitHub releases for a newer version of Enji.
+        /// Automatically check for updates in the background at startup.
+        pub auto_check_updates: bool,
+        /// Checking for a newer version of Enji.
         pub update_checking: bool,
+        /// A newer version is available (drives lightweight indicator in Settings/sidebar).
+        pub update_available: bool,
+        /// Numeric badge for sidebar navigation (`1` when an update is available, else `0`).
+        pub update_badge: i64,
         /// A newer version was found and its modal is open.
         pub update_modal_open: bool,
         #[content]
@@ -1325,6 +1341,26 @@ pub mod enji {
         pub update_notes: String,
         #[content]
         pub update_url: String,
+        /// Whether a downloadable package for this platform/arch was matched.
+        pub update_can_download: bool,
+        #[content]
+        pub update_asset_name: String,
+        pub update_asset_size: i64,
+        /// Current update pipeline stage: "", "downloading", "verifying", "ready", "installing", "saved", "error".
+        #[content]
+        pub update_stage: String,
+        pub update_progress: f64,
+        pub update_downloaded_bytes: i64,
+        #[content]
+        pub update_progress_text: String,
+        #[content]
+        pub update_status_text: String,
+        #[content]
+        pub update_download_label: String,
+        #[content]
+        pub update_action_label: String,
+        #[content]
+        pub update_saved_path: String,
         /// On Windows, the sung line on a connected speaker with a screen.
         pub speaker_lyrics: bool,
         /// A phone: its playing page can show the sung line under the
@@ -1550,6 +1586,10 @@ pub mod enji {
         fn remove_from_playlist(&mut self, index: i64) -> Result<(), CommandError>;
         /// Ask for a new playlist's name; `create_playlist` makes it.
         fn begin_naming(&mut self) -> Result<(), CommandError>;
+        /// Ask for a new local playlist's name; `create_playlist` makes it.
+        fn begin_naming_local(&mut self) -> Result<(), CommandError>;
+        /// Choose whether the playlist being named will be created locally.
+        fn set_naming_local(&mut self, local: bool) -> Result<(), CommandError>;
         fn cancel_naming(&mut self) -> Result<(), CommandError>;
         fn create_playlist(&mut self, name: String) -> Result<(), CommandError>;
         /// Ask before deleting the playlist `id`; `confirm_delete` deletes it.
@@ -1686,9 +1726,14 @@ pub mod enji {
         fn set_desktop_lyric_effect(&mut self, effect: DesktopLyricEffect) -> Result<(), CommandError>;
         fn set_bern_credit(&mut self, on: bool) -> Result<(), CommandError>;
         fn open_bern_homepage(&mut self) -> Result<(), CommandError>;
-        /// Check GitHub releases for a newer version of Enji.
+        fn set_auto_check_updates(&mut self, enabled: bool) -> Result<(), CommandError>;
+        /// Check mirror / GitHub releases for a newer version of Enji.
         fn check_update(&mut self) -> Result<(), CommandError>;
+        fn open_update_modal(&mut self) -> Result<(), CommandError>;
         fn dismiss_update_modal(&mut self) -> Result<(), CommandError>;
+        fn start_update_download(&mut self) -> Result<(), CommandError>;
+        fn cancel_update_download(&mut self) -> Result<(), CommandError>;
+        fn apply_downloaded_update(&mut self) -> Result<(), CommandError>;
         fn open_update_release(&mut self) -> Result<(), CommandError>;
         fn open_github_repo(&mut self) -> Result<(), CommandError>;
         /// Copy a localized prompt pointing external AI assistants to this build's `SKILL.md`.
