@@ -674,7 +674,7 @@ pub fn mine_page(app: enji::Client, #[session] draft: MainDraft) -> impl View {
                                 Row(gap: 12, align: center) {
                                     Text(content: tr! { "zh-Hans" => "我的歌单", "en" => "My Playlists" }, style: title2, bold: true)
                                     Spacer
-                                    IconButton(id: new_playlist_phone, icon: "plus", font_size: 18, prominence: plain, label: tr! { "zh-Hans" => "新建歌单", "en" => "New Playlist" }) => app.begin_naming_local()
+                                    IconButton(id: new_playlist_phone_local, icon: "plus", font_size: 18, prominence: plain, label: tr! { "zh-Hans" => "新建歌单", "en" => "New Playlist" }) => app.begin_naming_local()
                                 }
                                 if let Some(liked) = app.local_liked_list {
                                     liked_card(app: app, list: liked)
