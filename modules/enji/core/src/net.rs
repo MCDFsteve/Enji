@@ -780,6 +780,7 @@ fn state_from_settings(saved: &Value) -> State {
         web_ui_running: false,
         web_ui_local_url: String::new(),
         web_ui_lan_url: String::new(),
+        web_ui_qr: MediaSource::new(""),
         web_ui_can_open: false,
         web_ui_error: String::new(),
         notice: String::new(),
@@ -1798,6 +1799,7 @@ fn sync_web_ui_state(shared: &Shared, available: bool, status: &bern::web_ui::St
             s.web_ui_running = false;
             s.web_ui_local_url.clear();
             s.web_ui_lan_url.clear();
+            s.web_ui_qr = MediaSource::new("");
             s.web_ui_can_open = false;
             s.web_ui_error.clear();
         });
@@ -1807,12 +1809,21 @@ fn sync_web_ui_state(shared: &Shared, available: bool, status: &bern::web_ui::St
         bern::web_ui::Status::Running { port } => {
             let local_url = format!("http://127.0.0.1:{port}/");
             let lan_url = lan_web_ui_url(*port);
+            let qr_url = if lan_url.is_empty() {
+                local_url.as_str()
+            } else {
+                lan_url.as_str()
+            };
+            let qr = store::web_ui_qr_png(qr_url)
+                .map(|path| MediaSource::file(&path))
+                .unwrap_or_else(|_| MediaSource::new(""));
             let can_open = bern::platform::can_open_local_http(&local_url);
             shared.update(|s| {
                 s.web_ui_available = true;
                 s.web_ui_running = true;
                 s.web_ui_local_url = local_url;
                 s.web_ui_lan_url = lan_url;
+                s.web_ui_qr = qr;
                 s.web_ui_can_open = can_open;
                 s.web_ui_error.clear();
             });
@@ -1824,6 +1835,7 @@ fn sync_web_ui_state(shared: &Shared, available: bool, status: &bern::web_ui::St
                 s.web_ui_running = false;
                 s.web_ui_local_url.clear();
                 s.web_ui_lan_url.clear();
+                s.web_ui_qr = MediaSource::new("");
                 s.web_ui_can_open = false;
                 s.web_ui_error = err;
             });
@@ -1834,6 +1846,7 @@ fn sync_web_ui_state(shared: &Shared, available: bool, status: &bern::web_ui::St
                 s.web_ui_running = false;
                 s.web_ui_local_url.clear();
                 s.web_ui_lan_url.clear();
+                s.web_ui_qr = MediaSource::new("");
                 s.web_ui_can_open = false;
                 s.web_ui_error.clear();
             });

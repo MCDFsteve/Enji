@@ -183,9 +183,7 @@ pub fn forget_cookie() {
     let _ = fs::remove_file(cookie_path());
 }
 
-/// `text` as a QR code in a PNG, eight pixels a module with a quiet zone of
-/// four; a new file each time, so the picture is never an old one.
-pub fn qr_png(text: &str, serial: u64) -> Result<PathBuf, String> {
+fn write_qr_png(text: &str, path: &PathBuf) -> Result<(), String> {
     let code = qrcode::QrCode::new(text.as_bytes()).map_err(|e| e.to_string())?;
     let modules = code.width();
     let colors = code.to_colors();
@@ -204,18 +202,33 @@ pub fn qr_png(text: &str, serial: u64) -> Result<PathBuf, String> {
         }
     }
     fs::create_dir_all(dir()).map_err(|e| e.to_string())?;
+    let file = fs::File::create(path).map_err(|e| e.to_string())?;
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), side as u32, side as u32);
+    encoder.set_color(png::ColorType::Grayscale);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
+    writer.write_image_data(&pixels).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// `text` as a QR code in a PNG, eight pixels a module with a quiet zone of
+/// four; a new file each time, so the picture is never an old one.
+pub fn qr_png(text: &str, serial: u64) -> Result<PathBuf, String> {
+    fs::create_dir_all(dir()).map_err(|e| e.to_string())?;
     for old in fs::read_dir(dir()).into_iter().flatten().flatten() {
         if old.file_name().to_string_lossy().starts_with("qr-") {
             let _ = fs::remove_file(old.path());
         }
     }
     let path = dir().join(format!("qr-{serial}.png"));
-    let file = fs::File::create(&path).map_err(|e| e.to_string())?;
-    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), side as u32, side as u32);
-    encoder.set_color(png::ColorType::Grayscale);
-    encoder.set_depth(png::BitDepth::Eight);
-    let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
-    writer.write_image_data(&pixels).map_err(|e| e.to_string())?;
+    write_qr_png(text, &path)?;
+    Ok(path)
+}
+
+/// QR code PNG for the LAN WebUI URL, kept separate from sign-in `qr-*.png`.
+pub fn web_ui_qr_png(text: &str) -> Result<PathBuf, String> {
+    let path = dir().join("webui-qr.png");
+    write_qr_png(text, &path)?;
     Ok(path)
 }
 

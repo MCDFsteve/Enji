@@ -399,6 +399,9 @@ pub fn main_window(
                     Shortcut(key: app.keys.mini_window) => app.toggle_mini_window()
                 }
             }
+            if window.tv {
+                Shortcut(key: "space") => app.toggle()
+            }
             // While a song plays, its cover blurred behind the whole window,
             // under the title bar too, washed so the pages stay easy to read;
             // hidden while the playing sheet covers the whole window.
@@ -495,6 +498,12 @@ pub fn main_window(
             }
             if app.artist_picker_open {
                 artist_picker_dialog(app: app)
+            }
+            if window.tv && draft.tv_web_ui_qr_open {
+                tv_web_ui_qr_dialog(app: app)
+            }
+            if window.tv && draft.tv_sleep_timer_open {
+                tv_sleep_timer_dialog(app: app)
             }
             // On a phone, over the small player and the tabs.
             if app.has_notice {
@@ -607,8 +616,8 @@ pub fn phone_shell(
     }
 }
 
-/// The pages in tabs across the top, for a remote: the playing song is one
-/// of them, and the rest stand under it.
+/// The pages in tabs for a remote: the playing song has its own tab, plus a
+/// compact floating now-playing bar while browsing other tabs.
 #[component]
 pub fn tv_shell(
     app: enji::Client,
@@ -625,6 +634,41 @@ pub fn tv_shell(
             }
             Tab(value: Page::Settings, label: tr! { "zh-Hans" => "设置", "en" => "Settings" }, icon: "gearshape") {
                 page_view(app: app, page: Page::Settings, active: nav.page == Page::Settings)
+            }
+            TabAccessory(shown: nav.page != Page::Playing && app.current_id != 0) {
+                if let Some(song) = app.current {
+                    Row(gap: if window.short { 10 } else { 18 }, align: center) {
+                        Button(id: tv_mini_open, label: tr! { "zh-Hans" => "正在播放：{name}", "en" => "Now playing: {name}"; name: song.name }, variant: bare, width: fill) {
+                            Row(gap: if window.short { 10 } else { 16 }, align: center) {
+                                Image(source: song.cover, width: if window.short { 40 } else { 52 }, height: if window.short { 40 } else { 52 }, fit: cover, corner: if window.short { 8 } else { 10 })
+                                Column(gap: 2, align: leading) {
+                                    if window.short {
+                                        Text(content: song.name, style: subheadline, bold: true, lines: 1, font_family: app.track_font)
+                                    } else {
+                                        Text(content: song.name, style: headline, bold: true, lines: 1, font_family: app.track_font)
+                                    }
+                                    Text(content: song.artists, style: caption, emphasis: secondary, lines: 1, font_family: app.track_font)
+                                }
+                                Spacer
+                            }
+                        } => nav.page.set(Page::Playing)
+                        if window.short {
+                            if app.playing {
+                                IconButton(id: tv_mini_pause_small, icon: "pause.fill", height: 40, font_size: 18, label: tr! { "zh-Hans" => "暂停", "en" => "Pause" }) => app.toggle()
+                            } else {
+                                IconButton(id: tv_mini_play_small, icon: "play.fill", height: 40, font_size: 18, label: tr! { "zh-Hans" => "播放", "en" => "Play" }) => app.toggle()
+                            }
+                            IconButton(id: tv_mini_next_small, icon: "forward.end.fill", height: 40, font_size: 18, label: tr! { "zh-Hans" => "下一首", "en" => "Next" }) => app.next_song()
+                        } else {
+                            if app.playing {
+                                IconButton(id: tv_mini_pause, icon: "pause.fill", height: 56, font_size: 24, label: tr! { "zh-Hans" => "暂停", "en" => "Pause" }) => app.toggle()
+                            } else {
+                                IconButton(id: tv_mini_play, icon: "play.fill", height: 56, font_size: 24, label: tr! { "zh-Hans" => "播放", "en" => "Play" }) => app.toggle()
+                            }
+                            IconButton(id: tv_mini_next, icon: "forward.end.fill", height: 56, font_size: 24, label: tr! { "zh-Hans" => "下一首", "en" => "Next" }) => app.next_song()
+                        }
+                    }
+                }
             }
         }
     }

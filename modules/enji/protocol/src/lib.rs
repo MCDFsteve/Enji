@@ -1350,6 +1350,8 @@ pub mod enji {
         pub web_ui_local_url: String,
         #[content]
         pub web_ui_lan_url: String,
+        /// QR code image pointing at `web_ui_lan_url` (or local URL fallback).
+        pub web_ui_qr: MediaSource,
         /// The host can hand `web_ui_local_url` to a local browser.
         pub web_ui_can_open: bool,
         #[content]

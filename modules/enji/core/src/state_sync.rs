@@ -415,6 +415,7 @@ fn sync_fields(src: &State, dst: &mut State, check_vecs: bool, dirty: &mut Vec<u
         web_ui_running,
         web_ui_local_url,
         web_ui_lan_url,
+        web_ui_qr,
         web_ui_can_open,
         web_ui_error,
         notice,
@@ -769,6 +770,7 @@ fn sync_fields(src: &State, dst: &mut State, check_vecs: bool, dirty: &mut Vec<u
     sync_copy(web_ui_running, src.web_ui_running, F::WEB_UI_RUNNING, dirty);
     sync_eq(web_ui_local_url, &src.web_ui_local_url, F::WEB_UI_LOCAL_URL, dirty);
     sync_eq(web_ui_lan_url, &src.web_ui_lan_url, F::WEB_UI_LAN_URL, dirty);
+    sync_eq(web_ui_qr, &src.web_ui_qr, F::WEB_UI_QR, dirty);
     sync_copy(web_ui_can_open, src.web_ui_can_open, F::WEB_UI_CAN_OPEN, dirty);
     sync_eq(web_ui_error, &src.web_ui_error, F::WEB_UI_ERROR, dirty);
     sync_eq(notice, &src.notice, F::NOTICE, dirty);
