@@ -1112,6 +1112,10 @@ pub mod enji {
         /// The report's own close button, as a CSS selector.
         #[content]
         pub report_close: String,
+        /// Document-start bridge shim so NetEase annual reports play HTML5
+        /// audio instead of stalling on an absent native app JSBridge.
+        #[content]
+        pub report_init_script: String,
         /// The plugins' window is open.
         pub plugins_open: bool,
         /// The installed plugins, by name.

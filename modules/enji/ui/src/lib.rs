@@ -4336,7 +4336,7 @@ pub fn report_dialog(app: enji::Client) -> impl View {
                     Spacer
                     IconButton(id: close_report, icon: "xmark", prominence: plain, label: tr! { "zh-Hans" => "关闭", "en" => "Close" }) => app.close_report()
                 }
-                WebPage(url: app.report_url, cookies_file: app.cookie_file, cookie_domain: app.cookie_domain, user_agent: app.report_agent, content_mode: mobile, close_on: app.report_close, label: tr! { "zh-Hans" => "年度听歌报告", "en" => "Annual Report" }) => app.close_report()
+                WebPage(url: app.report_url, cookies_file: app.cookie_file, cookie_domain: app.cookie_domain, user_agent: app.report_agent, content_mode: mobile, close_on: app.report_close, init_script: app.report_init_script, label: tr! { "zh-Hans" => "年度听歌报告", "en" => "Annual Report" }) => app.close_report()
             }
             Shortcut(key: "escape") => app.close_report()
         }

@@ -302,6 +302,7 @@ fn sync_fields(src: &State, dst: &mut State, check_vecs: bool, dirty: &mut Vec<u
         cookie_domain,
         report_agent,
         report_close,
+        report_init_script,
         plugins_open,
         plugins,
         has_plugins,
@@ -655,6 +656,7 @@ fn sync_fields(src: &State, dst: &mut State, check_vecs: bool, dirty: &mut Vec<u
     sync_eq(cookie_domain, &src.cookie_domain, F::COOKIE_DOMAIN, dirty);
     sync_eq(report_agent, &src.report_agent, F::REPORT_AGENT, dirty);
     sync_eq(report_close, &src.report_close, F::REPORT_CLOSE, dirty);
+    sync_eq(report_init_script, &src.report_init_script, F::REPORT_INIT_SCRIPT, dirty);
     sync_copy(plugins_open, src.plugins_open, F::PLUGINS_OPEN, dirty);
     sync_copy(has_plugins, src.has_plugins, F::HAS_PLUGINS, dirty);
     sync_copy(has_gain_plugins, src.has_gain_plugins, F::HAS_GAIN_PLUGINS, dirty);

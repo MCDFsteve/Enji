@@ -641,6 +641,7 @@ fn state_from_settings(saved: &Value) -> State {
         cookie_domain: ".music.163.com".into(),
         report_close: ".btn-close".into(),
         report_agent: annual_report::REPORT_AGENT.into(),
+        report_init_script: annual_report::REPORT_INIT_SCRIPT.into(),
         plugins_open: false,
         loudness_enabled: saved["loudness_enabled"].as_bool().unwrap_or(false),
         loudness_provider: pick("loudness_provider"),
@@ -4850,6 +4851,10 @@ impl Worker {
                 }
                 if start_paused {
                     self.audio.pause();
+                    #[cfg(target_os = "ios")]
+                    if self.shared.read(|s| !s.report_url.is_empty()) {
+                        self.audio.allow_webview_audio();
+                    }
                     self.resume.place(self.at, from);
                     self.shared.live(|live| {
                         live.since = 0.0;

@@ -23,9 +23,99 @@ use std::{
 use tokio::task::JoinSet;
 
 /// Mobile WebView user agent shared by annual report API queries and rendering.
-pub(super) const REPORT_AGENT: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 NeteaseMusic/9.4.30";
+pub(super) const REPORT_AGENT: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 NeteaseMusic/9.6.40";
 
-const REPORT_APPVER: &str = "9.4.30";
+/// Minimal NetEase MNB JSBridge shim injected at document start in the embedded
+/// `WebPage`. Annual report pages detect `NeteaseMusic/9.6.40` in `REPORT_AGENT`
+/// and route audio playback through MNB (`nm.playView.getCurrentUIMode`,
+/// `html.audio.play`, `html.video.play`). Without a bridge, MNB never marks
+/// itself ready and every audio request hangs forever without calling HTML5
+/// `<audio>.play()`. Returning a blocked UIModeID (`521001`) steers the page
+/// away from the native MiniBar straight to HTML5 `<audio>`, and handling
+/// `html.audio.play`/`html.video.play` invokes `el.play()` directly.
+pub(super) const REPORT_INIT_SCRIPT: &str = r#"(function(){
+if(window.__enjiReportBridgeInstalled)return;
+window.__enjiReportBridgeInstalled=true;
+try{if(navigator.audioSession)navigator.audioSession.type='playback';}catch(e){}
+var pendingMedia=new Set();
+var unlockBound=false;
+function flushPendingMedia(){
+if(!pendingMedia.size)return;
+var list=Array.from(pendingMedia);
+pendingMedia.clear();
+for(var i=0;i<list.length;i++){
+var el=list[i];
+if(!el||!el.isConnected||!el.src)continue;
+try{var p=el.play();if(p&&typeof p.catch==='function')p.catch(function(){});}catch(e){}
+}
+}
+function scheduleMediaUnlock(el){
+pendingMedia.add(el);
+if(unlockBound)return;
+unlockBound=true;
+var once=function(){
+unlockBound=false;
+document.removeEventListener('touchstart',once,true);
+document.removeEventListener('pointerdown',once,true);
+document.removeEventListener('click',once,true);
+flushPendingMedia();
+};
+document.addEventListener('touchstart',once,true);
+document.addEventListener('pointerdown',once,true);
+document.addEventListener('click',once,true);
+}
+function playElementById(id){
+if(!id)return;
+var el=document.getElementById(id);
+if(!el||typeof el.play!=='function')return;
+try{
+var p=el.play();
+if(p&&typeof p.catch==='function'){p.catch(function(){scheduleMediaUnlock(el);});}
+}catch(e){scheduleMediaUnlock(el);}
+}
+function reply(seq,err,res){
+if(seq===undefined||seq===null)return;
+setTimeout(function(){
+try{if(typeof window.MNBCallback==='function')window.MNBCallback(seq,err,res);}catch(e){}
+},0);
+}
+window.WebViewBridge={
+postMessage:function(msg){
+if(!msg||typeof msg!=='object')return;
+var seq=msg.seq;
+var rawMethod=msg.method||'';
+var method=msg.class&&rawMethod&&rawMethod.charAt(0)!=='_'?(msg.class+'.'+rawMethod):rawMethod;
+var params=msg.params||{};
+if(method==='_bridgeBuild'){reply(seq,null,{});return;}
+if(method==='_addEventListener'||method==='_removeEventListener'){return;}
+if(method==='html.audio.play'||method==='html.video.play'){
+playElementById(params.id);
+reply(seq,null,{});
+return;
+}
+if(method==='nm.playView.getCurrentUIMode'){
+reply(seq,null,{UIModeID:'521001'});
+return;
+}
+reply(seq,{code:501,message:'unsupported'},null);
+}
+};
+var readyFn=window.MNBDidBuild;
+try{
+Object.defineProperty(window,'MNBDidBuild',{
+configurable:true,
+enumerable:true,
+get:function(){return readyFn;},
+set:function(fn){
+readyFn=fn;
+if(typeof fn==='function'){setTimeout(function(){try{fn({});}catch(e){}},0);}
+}
+});
+}catch(e){}
+if(typeof readyFn==='function'){setTimeout(function(){try{readyFn({});}catch(e){}},0);}
+})();"#;
+
+const REPORT_APPVER: &str = "9.6.40";
 const REPORT_CACHE_FILE: &str = "annual_reports.json";
 const FIRST_FALLBACK_REPORT: i64 = 2023;
 const FIRST_HISTORY_YEAR: i64 = 2017;
