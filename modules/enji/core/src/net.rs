@@ -1860,7 +1860,12 @@ fn apply_web_ui(shared: &Shared) -> bern::web_ui::Status {
     if enabled {
         match parse_web_ui_port(&port_raw) {
             Ok((port, _)) => {
-                bern::web_ui::set(Some(bern::web_ui::Options { port, routes: None }));
+                if !matches!(
+                    bern::web_ui::status(),
+                    bern::web_ui::Status::Running { port: active } if active == port
+                ) {
+                    bern::web_ui::set(Some(bern::web_ui::Options { port, routes: None }));
+                }
             }
             Err(err) => {
                 bern::web_ui::set(None);

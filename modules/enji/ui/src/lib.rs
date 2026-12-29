@@ -4291,25 +4291,25 @@ pub fn tv_now_secondary_actions(
     #[session] draft: MainDraft,
 ) -> impl View {
     ui! {
-        Flow(gap: if window.short { 8 } else { 14 }) {
+        Flow(gap: if window.short { 8 } else { 12 }) {
             if draft.tv_panel == TvNowPanel::Lyrics {
-                Button(id: tv_panel_lyrics_on, label: tr! { "zh-Hans" => "歌词", "en" => "Lyrics" }, icon: "quote.bubble.fill", prominence: prominent, shape: capsule, height: if window.short { 36 } else { 58 }) => draft.tv_panel.set(TvNowPanel::Lyrics)
+                Button(id: tv_panel_lyrics_on, label: tr! { "zh-Hans" => "歌词", "en" => "Lyrics" }, icon: "quote.bubble.fill", prominence: prominent, shape: capsule, height: if window.short { 36 } else { 50 }) => draft.tv_panel.set(TvNowPanel::Lyrics)
             } else {
-                Button(id: tv_panel_lyrics_off, label: tr! { "zh-Hans" => "歌词", "en" => "Lyrics" }, icon: "quote.bubble", shape: capsule, height: if window.short { 36 } else { 58 }) => draft.tv_panel.set(TvNowPanel::Lyrics)
+                Button(id: tv_panel_lyrics_off, label: tr! { "zh-Hans" => "歌词", "en" => "Lyrics" }, icon: "quote.bubble", shape: capsule, height: if window.short { 36 } else { 50 }) => draft.tv_panel.set(TvNowPanel::Lyrics)
             }
             if draft.tv_panel == TvNowPanel::Queue {
-                Button(id: tv_panel_queue_on, label: tr! { "zh-Hans" => "列表", "en" => "Queue" }, icon: "list.bullet", prominence: prominent, shape: capsule, height: if window.short { 36 } else { 58 }) => draft.tv_panel.set(TvNowPanel::Queue)
+                Button(id: tv_panel_queue_on, label: tr! { "zh-Hans" => "列表", "en" => "Queue" }, icon: "list.bullet", prominence: prominent, shape: capsule, height: if window.short { 36 } else { 50 }) => draft.tv_panel.set(TvNowPanel::Queue)
             } else {
-                Button(id: tv_panel_queue_off, label: tr! { "zh-Hans" => "列表", "en" => "Queue" }, icon: "list.bullet", shape: capsule, height: if window.short { 36 } else { 58 }) => draft.tv_panel.set(TvNowPanel::Queue)
+                Button(id: tv_panel_queue_off, label: tr! { "zh-Hans" => "列表", "en" => "Queue" }, icon: "list.bullet", shape: capsule, height: if window.short { 36 } else { 50 }) => draft.tv_panel.set(TvNowPanel::Queue)
             }
             if app.netease && app.comments_enabled && app.current_id > 0 {
                 if draft.tv_panel == TvNowPanel::Comments {
-                    Button(id: tv_panel_comments_on, label: tr! { "zh-Hans" => "评论", "en" => "Comments" }, icon: "text.bubble.fill", prominence: prominent, shape: capsule, height: if window.short { 36 } else { 58 }) => draft.tv_panel.set(TvNowPanel::Comments)
+                    Button(id: tv_panel_comments_on, label: tr! { "zh-Hans" => "评论", "en" => "Comments" }, icon: "text.bubble.fill", prominence: prominent, shape: capsule, height: if window.short { 36 } else { 50 }) => draft.tv_panel.set(TvNowPanel::Comments)
                 } else {
-                    Button(id: tv_panel_comments_off, label: tr! { "zh-Hans" => "评论", "en" => "Comments" }, icon: "text.bubble", shape: capsule, height: if window.short { 36 } else { 58 }) => draft.tv_panel.set(TvNowPanel::Comments)
+                    Button(id: tv_panel_comments_off, label: tr! { "zh-Hans" => "评论", "en" => "Comments" }, icon: "text.bubble", shape: capsule, height: if window.short { 36 } else { 50 }) => draft.tv_panel.set(TvNowPanel::Comments)
                 }
             }
-            Menu(id: tv_now_more, label: tr! { "zh-Hans" => "更多", "en" => "More" }, icon: "ellipsis", style: icon, shape: capsule, height: if window.short { 36 } else { 58 }) {
+            Menu(id: tv_now_more, label: tr! { "zh-Hans" => "更多", "en" => "More" }, icon: "ellipsis", style: icon, shape: capsule, height: if window.short { 36 } else { 50 }) {
                 if app.login == Login::In && app.current_id > 0 {
                     MenuItem(id: tv_now_add_playlist, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus") => app.choose_current_playlist()
                 }
@@ -4331,7 +4331,7 @@ pub fn tv_now_cover(app: enji::Client, song: enji::Song) -> impl View {
         Stack(nudge_key: app.cover_pulse_strong, nudge_scale: 1.055, nudge_motion: beat) {
             Stack(nudge_key: app.cover_pulse, nudge_scale: 1.035, nudge_motion: beat) {
                 Stack(nudge_key: app.cover_pulse_soft, nudge_scale: 1.018, nudge_motion: beat) {
-                    Image(source: song.artwork, width: if window.short { 216 } else { 420 }, height: if window.short { 216 } else { 420 }, fit: cover, corner: if window.short { 12 } else { 20 }, label: song.name)
+                    Image(source: song.artwork, width: if window.short { 216 } else { 480 }, height: if window.short { 216 } else { 480 }, fit: cover, corner: if window.short { 12 } else { 22 }, label: song.name)
                 }
             }
         }
@@ -4358,7 +4358,7 @@ pub fn tv_lyrics_panel(
     ui! {
         if app.has_lyrics {
             ScrollView(scroll_to: app.scroll_to, scroll_key: app.scroll_tick, anchor: 0.35, indicators: hidden) {
-                Column(gap: if window.short { 8 } else { 18 }, align: leading, padding_x: if window.short { 6 } else { 12 }, padding_y: if window.short { 36 } else { 72 }) {
+                Column(gap: if window.short { 8 } else { 18 }, align: leading, padding_x: if window.short { 6 } else { 12 }, padding_y: if window.short { 20 } else { 28 }) {
                     ForEach(items: app.lyrics, key: key) |line| {
                         Button(id: tv_lyric_line, label: line.text, variant: lyric, width: fill) {
                             Column(gap: if window.short { 4 } else { 8 }, padding_x: if window.short { 8 } else { 14 }, padding_y: if window.short { 4 } else { 8 }, align: leading) {
@@ -4506,7 +4506,7 @@ pub fn tv_now_playing(
         if let Some(song) = app.current {
             Row(gap: if window.short { 32 } else { 88 }, padding_x: if window.short { 32 } else { 96 }, padding_y: if window.short { 12 } else { 24 }, align: center) {
                 Watch(value: true) => app.ensure_lyrics()
-                Column(gap: if window.short { 10 } else { 18 }, width: if window.short { 364 } else { 560 }, align: leading) {
+                Column(gap: if window.short { 10 } else { 16 }, width: if window.short { 364 } else { 516 }, align: leading) {
                     tv_now_cover(app: app, song: song)
                     Column(gap: 2, align: leading) {
                         if window.short {
@@ -4527,6 +4527,9 @@ pub fn tv_now_playing(
                     tv_now_secondary_actions(app: app, song: song)
                 }
                 Column(gap: 0) {
+                    if !window.short {
+                        Column(height: 112) { Spacer }
+                    }
                     Row(gap: 0) { Spacer }
                     match draft.tv_panel {
                         TvNowPanel::Lyrics => { tv_lyrics_panel(app: app) }
@@ -4592,29 +4595,35 @@ pub fn tv_web_ui_qr_dialog(
     #[session] draft: MainDraft,
 ) -> impl View {
     ui! {
-        Modal(width: if window.short { 480 } else { 680 }) {
-            Column(gap: 18, padding: 28, align: center) {
-                Watch(value: true) => app.set_web_ui_enabled(true)
-                Text(content: tr! { "zh-Hans" => "手机扫码点歌", "en" => "Phone Control" }, style: title2, bold: true)
-                if app.web_ui_error != "" {
-                    Text(content: app.web_ui_error, style: callout, color: status.error, lines: 2)
-                } else if app.web_ui_running && app.web_ui_qr.url != "" {
-                    Stack(variant: qr, appearance: light) {
-                        Column(padding: 16) {
-                            Image(source: app.web_ui_qr, width: if window.short { 180 } else { 240 }, height: if window.short { 180 } else { 240 }, label: tr! { "zh-Hans" => "网页控制二维码", "en" => "WebUI QR Code" })
+        Modal(width: if window.short { 480 } else { 620 }) {
+            Row(padding_x: if window.short { 24 } else { 40 }, padding_y: if window.short { 28 } else { 44 }) {
+                Spacer
+                Column(gap: if window.short { 16 } else { 24 }, align: center) {
+                    if !app.web_ui_running {
+                        Watch(value: true) => app.set_web_ui_enabled(true)
+                    }
+                    Text(content: tr! { "zh-Hans" => "手机扫码点歌", "en" => "Phone Control" }, style: title2, bold: true)
+                    if app.web_ui_error != "" {
+                        Text(content: app.web_ui_error, style: callout, color: status.error, lines: 2)
+                    } else if app.web_ui_running && app.web_ui_qr.url != "" {
+                        Stack(variant: qr, appearance: light) {
+                            Column(padding: if window.short { 14 } else { 20 }) {
+                                Image(source: app.web_ui_qr, width: if window.short { 180 } else { 280 }, height: if window.short { 180 } else { 280 }, label: tr! { "zh-Hans" => "网页控制二维码", "en" => "WebUI QR Code" })
+                            }
+                        }
+                        if app.web_ui_lan_url != "" {
+                            Text(content: app.web_ui_lan_url, style: callout, emphasis: secondary, lines: 1)
+                        } else if app.web_ui_local_url != "" {
+                            Text(content: app.web_ui_local_url, style: callout, emphasis: secondary, lines: 1)
+                        }
+                    } else {
+                        Column(padding_y: 48, align: center) {
+                            Progress(label: tr! { "zh-Hans" => "正在启动网页控制", "en" => "Starting WebUI" })
                         }
                     }
-                    if app.web_ui_lan_url != "" {
-                        Text(content: app.web_ui_lan_url, style: callout, emphasis: secondary, lines: 1)
-                    } else if app.web_ui_local_url != "" {
-                        Text(content: app.web_ui_local_url, style: callout, emphasis: secondary, lines: 1)
-                    }
-                } else {
-                    Column(padding_y: 48, align: center) {
-                        Progress(label: tr! { "zh-Hans" => "正在启动网页控制", "en" => "Starting WebUI" })
-                    }
+                    Button(id: tv_web_ui_qr_close, label: tr! { "zh-Hans" => "完成", "en" => "Done" }, prominence: prominent, shape: capsule, height: if window.short { 44 } else { 62 }, default_focus: true) => draft.tv_web_ui_qr_open.set(false)
                 }
-                Button(id: tv_web_ui_qr_close, label: tr! { "zh-Hans" => "完成", "en" => "Done" }, prominence: prominent, shape: capsule, default_focus: true) => draft.tv_web_ui_qr_open.set(false)
+                Spacer
             }
             Shortcut(key: "escape") => draft.tv_web_ui_qr_open.set(false)
         }
@@ -5915,10 +5924,14 @@ pub fn settings_page(app: enji::Client, #[session] draft: MainDraft) -> impl Vie
                         Stack(variant: card) {
                             Column(gap: 0) {
                                 NavLink(id: settings_playback, route: SettingsRoute::Playback) {
-                                    Row(gap: 12, align: center) {
-                                        Column(width: 22, align: center) {
+                                    Row(gap: if window.tv && !window.short { 18 } else { 12 }, align: center) {
+                                        Column(width: if window.tv && !window.short { 36 } else { 22 }, align: center) {
                                             Stack(variant: quiet) {
-                                                Label(title: tr! { "zh-Hans" => "播放与音频", "en" => "Playback & Audio" }, icon: "headphones", display: icon, font_size: 15)
+                                                if window.tv && !window.short {
+                                                    Label(title: tr! { "zh-Hans" => "播放与音频", "en" => "Playback & Audio" }, icon: "headphones", display: icon, font_size: 26)
+                                                } else {
+                                                    Label(title: tr! { "zh-Hans" => "播放与音频", "en" => "Playback & Audio" }, icon: "headphones", display: icon, font_size: 15)
+                                                }
                                             }
                                         }
                                         Text(content: tr! { "zh-Hans" => "播放与音频", "en" => "Playback & Audio" })
@@ -5926,10 +5939,14 @@ pub fn settings_page(app: enji::Client, #[session] draft: MainDraft) -> impl Vie
                                 }
                                 Column(padding_x: 16) { Divider }
                                 NavLink(id: settings_lyrics, route: SettingsRoute::Lyrics) {
-                                    Row(gap: 12, align: center) {
-                                        Column(width: 22, align: center) {
+                                    Row(gap: if window.tv && !window.short { 18 } else { 12 }, align: center) {
+                                        Column(width: if window.tv && !window.short { 36 } else { 22 }, align: center) {
                                             Stack(variant: quiet) {
-                                                Label(title: tr! { "zh-Hans" => "歌词", "en" => "Lyrics" }, icon: "quote.bubble", display: icon, font_size: 15)
+                                                if window.tv && !window.short {
+                                                    Label(title: tr! { "zh-Hans" => "歌词", "en" => "Lyrics" }, icon: "quote.bubble", display: icon, font_size: 26)
+                                                } else {
+                                                    Label(title: tr! { "zh-Hans" => "歌词", "en" => "Lyrics" }, icon: "quote.bubble", display: icon, font_size: 15)
+                                                }
                                             }
                                         }
                                         Text(content: tr! { "zh-Hans" => "歌词", "en" => "Lyrics" })
@@ -5963,10 +5980,14 @@ pub fn settings_page(app: enji::Client, #[session] draft: MainDraft) -> impl Vie
                                 }
                                 Column(padding_x: 16) { Divider }
                                 NavLink(id: settings_appearance, route: SettingsRoute::Appearance) {
-                                    Row(gap: 12, align: center) {
-                                        Column(width: 22, align: center) {
+                                    Row(gap: if window.tv && !window.short { 18 } else { 12 }, align: center) {
+                                        Column(width: if window.tv && !window.short { 36 } else { 22 }, align: center) {
                                             Stack(variant: quiet) {
-                                                Label(title: tr! { "zh-Hans" => "外观与语言", "en" => "Appearance & Language" }, icon: "paintpalette", display: icon, font_size: 15)
+                                                if window.tv && !window.short {
+                                                    Label(title: tr! { "zh-Hans" => "外观与语言", "en" => "Appearance & Language" }, icon: "paintpalette", display: icon, font_size: 26)
+                                                } else {
+                                                    Label(title: tr! { "zh-Hans" => "外观与语言", "en" => "Appearance & Language" }, icon: "paintpalette", display: icon, font_size: 15)
+                                                }
                                             }
                                         }
                                         Text(content: tr! { "zh-Hans" => "外观与语言", "en" => "Appearance & Language" })
@@ -6016,10 +6037,14 @@ pub fn settings_page(app: enji::Client, #[session] draft: MainDraft) -> impl Vie
                         Stack(variant: card) {
                             Column(gap: 0) {
                                 NavLink(id: settings_features, route: SettingsRoute::Features) {
-                                    Row(gap: 12, align: center) {
-                                        Column(width: 22, align: center) {
+                                    Row(gap: if window.tv && !window.short { 18 } else { 12 }, align: center) {
+                                        Column(width: if window.tv && !window.short { 36 } else { 22 }, align: center) {
                                             Stack(variant: quiet) {
-                                                Label(title: tr! { "zh-Hans" => "可选功能", "en" => "Optional Features" }, icon: "switch.2", display: icon, font_size: 15)
+                                                if window.tv && !window.short {
+                                                    Label(title: tr! { "zh-Hans" => "可选功能", "en" => "Optional Features" }, icon: "switch.2", display: icon, font_size: 26)
+                                                } else {
+                                                    Label(title: tr! { "zh-Hans" => "可选功能", "en" => "Optional Features" }, icon: "switch.2", display: icon, font_size: 15)
+                                                }
                                             }
                                         }
                                         Text(content: tr! { "zh-Hans" => "可选功能", "en" => "Optional Features" })
@@ -6027,10 +6052,14 @@ pub fn settings_page(app: enji::Client, #[session] draft: MainDraft) -> impl Vie
                                 }
                                 Column(padding_x: 16) { Divider }
                                 NavLink(id: settings_plugins, route: SettingsRoute::Plugins) {
-                                    Row(gap: 12, align: center) {
-                                        Column(width: 22, align: center) {
+                                    Row(gap: if window.tv && !window.short { 18 } else { 12 }, align: center) {
+                                        Column(width: if window.tv && !window.short { 36 } else { 22 }, align: center) {
                                             Stack(variant: quiet) {
-                                                Label(title: tr! { "zh-Hans" => "插件", "en" => "Plugins" }, icon: "puzzlepiece.extension", display: icon, font_size: 15)
+                                                if window.tv && !window.short {
+                                                    Label(title: tr! { "zh-Hans" => "插件", "en" => "Plugins" }, icon: "puzzlepiece.extension", display: icon, font_size: 26)
+                                                } else {
+                                                    Label(title: tr! { "zh-Hans" => "插件", "en" => "Plugins" }, icon: "puzzlepiece.extension", display: icon, font_size: 15)
+                                                }
                                             }
                                         }
                                         Text(content: tr! { "zh-Hans" => "插件", "en" => "Plugins" })
@@ -6039,10 +6068,14 @@ pub fn settings_page(app: enji::Client, #[session] draft: MainDraft) -> impl Vie
                                 if app.web_ui_available {
                                     Column(padding_x: 16) { Divider }
                                     NavLink(id: settings_web_ui, route: SettingsRoute::WebUi) {
-                                        Row(gap: 12, align: center) {
-                                            Column(width: 22, align: center) {
+                                        Row(gap: if window.tv && !window.short { 18 } else { 12 }, align: center) {
+                                            Column(width: if window.tv && !window.short { 36 } else { 22 }, align: center) {
                                                 Stack(variant: quiet) {
-                                                    Label(title: tr! { "zh-Hans" => "网页控制", "en" => "WebUI" }, icon: "globe", display: icon, font_size: 15)
+                                                    if window.tv && !window.short {
+                                                        Label(title: tr! { "zh-Hans" => "网页控制", "en" => "WebUI" }, icon: "globe", display: icon, font_size: 26)
+                                                    } else {
+                                                        Label(title: tr! { "zh-Hans" => "网页控制", "en" => "WebUI" }, icon: "globe", display: icon, font_size: 15)
+                                                    }
                                                 }
                                             }
                                             Text(content: tr! { "zh-Hans" => "网页控制", "en" => "WebUI" })
@@ -6051,10 +6084,14 @@ pub fn settings_page(app: enji::Client, #[session] draft: MainDraft) -> impl Vie
                                 }
                                 Column(padding_x: 16) { Divider }
                                 NavLink(id: settings_runtime_logs, route: SettingsRoute::RuntimeLogs) {
-                                    Row(gap: 12, align: center) {
-                                        Column(width: 22, align: center) {
+                                    Row(gap: if window.tv && !window.short { 18 } else { 12 }, align: center) {
+                                        Column(width: if window.tv && !window.short { 36 } else { 22 }, align: center) {
                                             Stack(variant: quiet) {
-                                                Label(title: tr! { "zh-Hans" => "运行日志", "en" => "Runtime Logs" }, icon: "list.bullet.rectangle", display: icon, font_size: 15)
+                                                if window.tv && !window.short {
+                                                    Label(title: tr! { "zh-Hans" => "运行日志", "en" => "Runtime Logs" }, icon: "list.bullet.rectangle", display: icon, font_size: 26)
+                                                } else {
+                                                    Label(title: tr! { "zh-Hans" => "运行日志", "en" => "Runtime Logs" }, icon: "list.bullet.rectangle", display: icon, font_size: 15)
+                                                }
                                             }
                                         }
                                         Text(content: tr! { "zh-Hans" => "运行日志", "en" => "Runtime Logs" })
@@ -6200,11 +6237,15 @@ pub fn settings_account_entry(app: enji::Client) -> impl View {
                 }
             } => app.open_account()
         } else {
-            Row(gap: 14, padding: 16, align: center) {
-                Image(source: "assets/mark.png", width: 44, height: 44, label: tr! { "zh-Hans" => "Enji Music", "en" => "Enji Music" })
+            Row(gap: 14, padding: if window.tv && !window.short { 24 } else { 16 }, align: center) {
+                Image(source: "assets/mark.png", width: if window.tv && !window.short { 56 } else { 44 }, height: if window.tv && !window.short { 56 } else { 44 }, label: tr! { "zh-Hans" => "Enji Music", "en" => "Enji Music" })
                 Text(content: tr! { "zh-Hans" => "未登录", "en" => "Not Signed In" }, style: headline)
                 Spacer
-                Button(id: settings_sign_in, label: tr! { "zh-Hans" => "扫码登录", "en" => "Sign In" }, icon: "qrcode", prominence: prominent, shape: capsule) => app.sign_in()
+                if window.tv {
+                    Button(id: tv_settings_sign_in, label: tr! { "zh-Hans" => "扫码登录", "en" => "Sign In" }, icon: "qrcode", prominence: prominent, shape: capsule, height: if window.short { 42 } else { 58 }) => app.sign_in()
+                } else {
+                    Button(id: settings_sign_in, label: tr! { "zh-Hans" => "扫码登录", "en" => "Sign In" }, icon: "qrcode", prominence: prominent, shape: capsule) => app.sign_in()
+                }
             }
         }
     }

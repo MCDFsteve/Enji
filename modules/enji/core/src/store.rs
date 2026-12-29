@@ -202,12 +202,16 @@ fn write_qr_png(text: &str, path: &PathBuf) -> Result<(), String> {
         }
     }
     fs::create_dir_all(dir()).map_err(|e| e.to_string())?;
-    let file = fs::File::create(path).map_err(|e| e.to_string())?;
-    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), side as u32, side as u32);
-    encoder.set_color(png::ColorType::Grayscale);
-    encoder.set_depth(png::BitDepth::Eight);
-    let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
-    writer.write_image_data(&pixels).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension("png.tmp");
+    {
+        let file = fs::File::create(&tmp).map_err(|e| e.to_string())?;
+        let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), side as u32, side as u32);
+        encoder.set_color(png::ColorType::Grayscale);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
+        writer.write_image_data(&pixels).map_err(|e| e.to_string())?;
+    }
+    fs::rename(&tmp, path).map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -226,9 +230,27 @@ pub fn qr_png(text: &str, serial: u64) -> Result<PathBuf, String> {
 }
 
 /// QR code PNG for the LAN WebUI URL, kept separate from sign-in `qr-*.png`.
+/// Uses a content-derived filename and atomic write so UI image loaders never
+/// race against an in-place truncation or cache a stale URL's code.
 pub fn web_ui_qr_png(text: &str) -> Result<PathBuf, String> {
-    let path = dir().join("webui-qr.png");
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
+    let hash = hasher.finish();
+    let filename = format!("webui-qr-{hash:016x}.png");
+    let path = dir().join(&filename);
+    if path.is_file() {
+        return Ok(path);
+    }
+    fs::create_dir_all(dir()).map_err(|e| e.to_string())?;
     write_qr_png(text, &path)?;
+    for old in fs::read_dir(dir()).into_iter().flatten().flatten() {
+        let name = old.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with("webui-qr") && name != filename {
+            let _ = fs::remove_file(old.path());
+        }
+    }
     Ok(path)
 }
 
