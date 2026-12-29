@@ -242,7 +242,9 @@ if [ ! -f "$BUILT_APPIMAGE" ]; then
 	exit 1
 fi
 
-if [ "${SKIP_APPIMAGE_TEST:-0}" != "1" ] && command -v xvfb-run >/dev/null 2>&1; then
+# GPUI (md3e) requires an EGL/Vulkan/Wayland compositor and panics under
+# headless Xvfb, so skip the Xvfb smoke test for md3e builds.
+if [ "${SKIP_APPIMAGE_TEST:-0}" != "1" ] && [ "$LINUX_UI" != "md3e" ] && command -v xvfb-run >/dev/null 2>&1; then
 	(
 		cd "$WORK_DIR"
 		TMPDIR="$SHARUN_TMP" \
