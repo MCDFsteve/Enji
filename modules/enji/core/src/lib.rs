@@ -36,16 +36,23 @@ mod usb_audio;
 mod watch_audio;
 
 use bern::{CommandError, media::MediaSource, prelude::Answer};
-use enji_kit::{convert, plays};
+use enji_kit::{convert, plays, search::FilterQuery};
 use enji_protocol::enji::{
-    self, Appearance, CloseAction, CopyKind, DesktopLyricEffect, GlobalKeyAction, KeyAction, Login,
-    LyricAlign, LyricSize, MiniWindowTheme, Panel, Playlist, Quality, RuntimeLogEntry,
-    RuntimeLogLevel, RuntimeLogSnapshot, Song, SongOrder, Source, State, TopRange,
+    self, Album, Appearance, CloseAction, CopyKind, CustomFont, DesktopLyricEffect, FilteredArtist,
+    FilteredChooser, FilteredFonts, FilteredHistory, FilteredLibrary, FilteredMiniQueue,
+    FilteredPlugins, FilteredSongs, FilteredUser, Folder, FontOption, GlobalKeyAction, KeyAction,
+    Login, LyricAlign, LyricSize, MiniQueueRow, MiniWindowTheme, Offer, Panel, Played, Playlist,
+    Plugin, Quality, RuntimeLogEntry, RuntimeLogLevel, RuntimeLogSnapshot, Song, SongOrder, Source,
+    State, TopRange,
 };
 use net::Job;
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use tokio::sync::mpsc;
 
@@ -869,6 +876,14 @@ impl enji::Commands for EnjiEngine {
     fn shuffle(&mut self, source: Source) -> Result<(), CommandError> {
         self.submit(Job::Shuffle(source))
     }
+    fn play_filtered(
+        &mut self,
+        source: Source,
+        keyword: String,
+        shuffle: bool,
+    ) -> Result<(), CommandError> {
+        self.submit(Job::PlayFiltered(source, keyword, shuffle))
+    }
     fn open_album(&mut self, id: i64) -> Result<(), CommandError> {
         self.submit(Job::OpenAlbum(id))
     }
@@ -1034,6 +1049,549 @@ impl enji::Queries for EnjiEngine {
         answer: Answer<RuntimeLogSnapshot>,
     ) {
         answer.ok(build_runtime_log_snapshot(level, &keyword, limit));
+    }
+
+    fn filter_playlist(&self, keyword: String, answer: Answer<FilteredSongs>) {
+        answer.ok(build_filtered_songs(&self.state.opened_songs, &keyword));
+    }
+
+    fn filter_local(&self, keyword: String, answer: Answer<FilteredSongs>) {
+        answer.ok(build_filtered_local(
+            &self.state.local,
+            &self.state.folders,
+            &keyword,
+        ));
+    }
+
+    fn filter_history(&self, keyword: String, answer: Answer<FilteredHistory>) {
+        answer.ok(build_filtered_history(&self.state.history, &keyword));
+    }
+
+    fn filter_queue(&self, keyword: String, answer: Answer<FilteredSongs>) {
+        answer.ok(build_filtered_songs(&self.state.queue, &keyword));
+    }
+
+    fn filter_mini_queue(&self, keyword: String, answer: Answer<FilteredMiniQueue>) {
+        answer.ok(build_filtered_mini_queue(
+            &self.state.mini_queue,
+            &self.state.queue,
+            &keyword,
+        ));
+    }
+
+    fn filter_library(&self, keyword: String, answer: Answer<FilteredLibrary>) {
+        answer.ok(build_filtered_library(&self.state, &keyword));
+    }
+
+    fn filter_playlist_chooser(&self, keyword: String, answer: Answer<FilteredChooser>) {
+        answer.ok(build_filtered_chooser(&self.state, &keyword));
+    }
+
+    fn filter_artist(&self, keyword: String, answer: Answer<FilteredArtist>) {
+        answer.ok(build_filtered_artist(
+            &self.state.artist_songs,
+            &self.state.artist_albums,
+            &keyword,
+        ));
+    }
+
+    fn filter_user(&self, keyword: String, answer: Answer<FilteredUser>) {
+        answer.ok(build_filtered_user(
+            &self.state.user_created_playlists,
+            &self.state.user_subscribed_playlists,
+            &self.state.user_top_songs,
+            &keyword,
+        ));
+    }
+
+    fn filter_fonts(&self, keyword: String, answer: Answer<FilteredFonts>) {
+        answer.ok(build_filtered_fonts(
+            &self.state.font_options,
+            &self.state.custom_fonts,
+            &keyword,
+        ));
+    }
+
+    fn filter_plugins(&self, keyword: String, answer: Answer<FilteredPlugins>) {
+        answer.ok(build_filtered_plugins(
+            &self.state.plugins,
+            &self.state.offers,
+            &keyword,
+        ));
+    }
+}
+
+struct PreparedFolder<'a> {
+    name: &'a str,
+    path: Option<PathBuf>,
+}
+
+fn prepare_folders(folders: &[Folder]) -> Vec<PreparedFolder<'_>> {
+    folders
+        .iter()
+        .filter(|folder| !folder.name.is_empty())
+        .map(|folder| PreparedFolder {
+            name: folder.name.as_str(),
+            path: (!folder.path.is_empty()).then(|| PathBuf::from(&folder.path)),
+        })
+        .collect()
+}
+
+fn collect_matching_folders<'a>(
+    song_file: &str,
+    folders: &[PreparedFolder<'a>],
+    unpathed_count: usize,
+    out: &mut Vec<&'a str>,
+) {
+    out.clear();
+    if song_file.is_empty() || folders.is_empty() {
+        return;
+    }
+    let decoded = bern::files::file_path(song_file);
+    let song_path = decoded.as_deref().unwrap_or_else(|| Path::new(song_file));
+    for folder in folders {
+        if let Some(folder_path) = &folder.path
+            && song_path.starts_with(folder_path)
+        {
+            out.push(folder.name);
+        }
+    }
+    if !out.is_empty() || unpathed_count == 0 {
+        return;
+    }
+    // Fallback for system-managed folders without a local filesystem path (e.g. Android SAF).
+    for folder in folders {
+        if folder.path.is_none()
+            && (unpathed_count == 1
+                || song_file
+                    .split(['/', '\\', '?', '#'])
+                    .any(|seg| seg == folder.name))
+        {
+            out.push(folder.name);
+        }
+    }
+}
+
+pub(crate) fn filter_local_songs(
+    songs: &[Song],
+    folders: &[Folder],
+    fq: &FilterQuery,
+) -> Vec<Song> {
+    if fq.is_empty() {
+        return songs.to_vec();
+    }
+    let prepared = prepare_folders(folders);
+    let unpathed_count = prepared.iter().filter(|f| f.path.is_none()).count();
+    let mut extra: Vec<&str> = Vec::new();
+    songs
+        .iter()
+        .filter(|song| {
+            collect_matching_folders(&song.file, &prepared, unpathed_count, &mut extra);
+            fq.matches_song(song, &extra)
+        })
+        .cloned()
+        .collect()
+}
+
+fn build_filtered_songs(songs: &[Song], keyword: &str) -> FilteredSongs {
+    let fq = FilterQuery::parse(keyword);
+    let total = songs.len() as i64;
+    if fq.is_empty() {
+        return FilteredSongs {
+            songs: songs.to_vec(),
+            matched: total,
+            total,
+        };
+    }
+    let matched_songs: Vec<Song> = songs
+        .iter()
+        .filter(|song| fq.matches_song(song, &[]))
+        .cloned()
+        .collect();
+    let matched = matched_songs.len() as i64;
+    FilteredSongs {
+        songs: matched_songs,
+        matched,
+        total,
+    }
+}
+
+fn build_filtered_local(songs: &[Song], folders: &[Folder], keyword: &str) -> FilteredSongs {
+    let fq = FilterQuery::parse(keyword);
+    let total = songs.len() as i64;
+    let matched_songs = filter_local_songs(songs, folders, &fq);
+    let matched = matched_songs.len() as i64;
+    FilteredSongs {
+        songs: matched_songs,
+        matched,
+        total,
+    }
+}
+
+fn build_filtered_history(history: &[Played], keyword: &str) -> FilteredHistory {
+    let fq = FilterQuery::parse(keyword);
+    let total = history.len() as i64;
+    if fq.is_empty() {
+        return FilteredHistory {
+            items: history.to_vec(),
+            matched: total,
+            total,
+        };
+    }
+    let items: Vec<Played> = history
+        .iter()
+        .filter(|played| fq.matches_song(&played.song, &[]))
+        .cloned()
+        .collect();
+    let matched = items.len() as i64;
+    FilteredHistory {
+        items,
+        matched,
+        total,
+    }
+}
+
+fn build_filtered_mini_queue(
+    mini_queue: &[MiniQueueRow],
+    queue: &[Song],
+    keyword: &str,
+) -> FilteredMiniQueue {
+    let fq = FilterQuery::parse(keyword);
+    let total = mini_queue.len() as i64;
+    if fq.is_empty() {
+        return FilteredMiniQueue {
+            rows: mini_queue.to_vec(),
+            matched: total,
+            total,
+        };
+    }
+    let aligned = mini_queue.len() == queue.len()
+        && mini_queue
+            .iter()
+            .zip(queue.iter())
+            .all(|(row, song)| row.index == song.index);
+    let by_index: HashMap<i64, &Song> = if aligned {
+        HashMap::new()
+    } else {
+        queue.iter().map(|song| (song.index, song)).collect()
+    };
+    let rows: Vec<MiniQueueRow> = mini_queue
+        .iter()
+        .enumerate()
+        .filter(|(pos, row)| {
+            let song = if aligned {
+                queue.get(*pos)
+            } else {
+                by_index.get(&row.index).copied()
+            };
+            if let Some(song) = song {
+                fq.matches_song(song, &[])
+            } else {
+                fq.matches_fields(&[&row.name, &row.artists])
+            }
+        })
+        .map(|(_, row)| row.clone())
+        .collect();
+    let matched = rows.len() as i64;
+    FilteredMiniQueue {
+        rows,
+        matched,
+        total,
+    }
+}
+
+fn matches_playlist(fq: &FilterQuery, list: &Playlist) -> bool {
+    fq.matches_fields(&[&list.name, &list.detail])
+}
+
+fn matches_album(fq: &FilterQuery, album: &Album) -> bool {
+    fq.matches_fields(&[&album.name, &album.detail])
+}
+
+fn build_filtered_library(state: &State, keyword: &str) -> FilteredLibrary {
+    let fq = FilterQuery::parse(keyword);
+    let total = (state.liked_list.is_some() as i64)
+        + (state.created.len() as i64)
+        + (state.collected.len() as i64)
+        + (state.collected_albums.len() as i64)
+        + (state.local_liked_list.is_some() as i64)
+        + (state.local_playlists.len() as i64);
+    if fq.is_empty() {
+        return FilteredLibrary {
+            liked_list: state.liked_list.clone(),
+            created: state.created.clone(),
+            collected: state.collected.clone(),
+            collected_albums: state.collected_albums.clone(),
+            local_liked_list: state.local_liked_list.clone(),
+            local_playlists: state.local_playlists.clone(),
+            matched: total,
+            total,
+        };
+    }
+    let liked_list = state
+        .liked_list
+        .as_ref()
+        .filter(|list| matches_playlist(&fq, list))
+        .cloned();
+    let created: Vec<Playlist> = state
+        .created
+        .iter()
+        .filter(|list| matches_playlist(&fq, list))
+        .cloned()
+        .collect();
+    let collected: Vec<Playlist> = state
+        .collected
+        .iter()
+        .filter(|list| matches_playlist(&fq, list))
+        .cloned()
+        .collect();
+    let collected_albums: Vec<Album> = state
+        .collected_albums
+        .iter()
+        .filter(|album| matches_album(&fq, album))
+        .cloned()
+        .collect();
+    let local_liked_list = state
+        .local_liked_list
+        .as_ref()
+        .filter(|list| matches_playlist(&fq, list))
+        .cloned();
+    let local_playlists: Vec<Playlist> = state
+        .local_playlists
+        .iter()
+        .filter(|list| matches_playlist(&fq, list))
+        .cloned()
+        .collect();
+    let matched = (liked_list.is_some() as i64)
+        + (created.len() as i64)
+        + (collected.len() as i64)
+        + (collected_albums.len() as i64)
+        + (local_liked_list.is_some() as i64)
+        + (local_playlists.len() as i64);
+    FilteredLibrary {
+        liked_list,
+        created,
+        collected,
+        collected_albums,
+        local_liked_list,
+        local_playlists,
+        matched,
+        total,
+    }
+}
+
+fn build_filtered_chooser(state: &State, keyword: &str) -> FilteredChooser {
+    let fq = FilterQuery::parse(keyword);
+    let owned_cloud_total = state.mine.iter().filter(|list| list.owned).count() as i64;
+    let total = (state.local_liked_list.is_some() as i64)
+        + (state.local_playlists.len() as i64)
+        + owned_cloud_total;
+    if fq.is_empty() {
+        let owned_cloud: Vec<Playlist> = state
+            .mine
+            .iter()
+            .filter(|list| list.owned)
+            .cloned()
+            .collect();
+        return FilteredChooser {
+            local_liked_list: state.local_liked_list.clone(),
+            local_playlists: state.local_playlists.clone(),
+            owned_cloud,
+            matched: total,
+            total,
+        };
+    }
+    let local_liked_list = state
+        .local_liked_list
+        .as_ref()
+        .filter(|list| matches_playlist(&fq, list))
+        .cloned();
+    let local_playlists: Vec<Playlist> = state
+        .local_playlists
+        .iter()
+        .filter(|list| matches_playlist(&fq, list))
+        .cloned()
+        .collect();
+    let owned_cloud: Vec<Playlist> = state
+        .mine
+        .iter()
+        .filter(|list| list.owned && matches_playlist(&fq, list))
+        .cloned()
+        .collect();
+    let matched = (local_liked_list.is_some() as i64)
+        + (local_playlists.len() as i64)
+        + (owned_cloud.len() as i64);
+    FilteredChooser {
+        local_liked_list,
+        local_playlists,
+        owned_cloud,
+        matched,
+        total,
+    }
+}
+
+fn build_filtered_artist(
+    artist_songs: &[Song],
+    artist_albums: &[Album],
+    keyword: &str,
+) -> FilteredArtist {
+    let fq = FilterQuery::parse(keyword);
+    let total_songs = artist_songs.len() as i64;
+    let total_albums = artist_albums.len() as i64;
+    if fq.is_empty() {
+        return FilteredArtist {
+            songs: artist_songs.to_vec(),
+            albums: artist_albums.to_vec(),
+            matched_songs: total_songs,
+            matched_albums: total_albums,
+            total_songs,
+            total_albums,
+        };
+    }
+    let songs: Vec<Song> = artist_songs
+        .iter()
+        .filter(|song| fq.matches_song(song, &[]))
+        .cloned()
+        .collect();
+    let albums: Vec<Album> = artist_albums
+        .iter()
+        .filter(|album| matches_album(&fq, album))
+        .cloned()
+        .collect();
+    let matched_songs = songs.len() as i64;
+    let matched_albums = albums.len() as i64;
+    FilteredArtist {
+        songs,
+        albums,
+        matched_songs,
+        matched_albums,
+        total_songs,
+        total_albums,
+    }
+}
+
+fn build_filtered_user(
+    created: &[Playlist],
+    subscribed: &[Playlist],
+    top_songs: &[Song],
+    keyword: &str,
+) -> FilteredUser {
+    let fq = FilterQuery::parse(keyword);
+    let total = (created.len() + subscribed.len() + top_songs.len()) as i64;
+    if fq.is_empty() {
+        return FilteredUser {
+            created_playlists: created.to_vec(),
+            subscribed_playlists: subscribed.to_vec(),
+            top_songs: top_songs.to_vec(),
+            matched: total,
+            total,
+        };
+    }
+    let created_playlists: Vec<Playlist> = created
+        .iter()
+        .filter(|list| matches_playlist(&fq, list))
+        .cloned()
+        .collect();
+    let subscribed_playlists: Vec<Playlist> = subscribed
+        .iter()
+        .filter(|list| matches_playlist(&fq, list))
+        .cloned()
+        .collect();
+    let matched_top_songs: Vec<Song> = top_songs
+        .iter()
+        .filter(|song| fq.matches_song(song, &[]))
+        .cloned()
+        .collect();
+    let matched =
+        (created_playlists.len() + subscribed_playlists.len() + matched_top_songs.len()) as i64;
+    FilteredUser {
+        created_playlists,
+        subscribed_playlists,
+        top_songs: matched_top_songs,
+        matched,
+        total,
+    }
+}
+
+fn matches_custom_font(fq: &FilterQuery, font: &CustomFont) -> bool {
+    let mut fields: Vec<&str> = Vec::with_capacity(2 + font.families.len());
+    fields.push(&font.family);
+    fields.push(&font.file);
+    for family in &font.families {
+        fields.push(family.as_str());
+    }
+    fq.matches_fields(&fields)
+}
+
+fn build_filtered_fonts(
+    options: &[FontOption],
+    custom: &[CustomFont],
+    keyword: &str,
+) -> FilteredFonts {
+    let fq = FilterQuery::parse(keyword);
+    let total = (options.len() + custom.len()) as i64;
+    if fq.is_empty() {
+        return FilteredFonts {
+            font_options: options.to_vec(),
+            custom_fonts: custom.to_vec(),
+            matched: total,
+            total,
+        };
+    }
+    let font_options: Vec<FontOption> = options
+        .iter()
+        .filter(|opt| fq.matches_fields(&[&opt.label, &opt.family]))
+        .cloned()
+        .collect();
+    let custom_fonts: Vec<CustomFont> = custom
+        .iter()
+        .filter(|font| matches_custom_font(&fq, font))
+        .cloned()
+        .collect();
+    let matched = (font_options.len() + custom_fonts.len()) as i64;
+    FilteredFonts {
+        font_options,
+        custom_fonts,
+        matched,
+        total,
+    }
+}
+
+fn build_filtered_plugins(
+    plugins: &[Plugin],
+    offers: &[Offer],
+    keyword: &str,
+) -> FilteredPlugins {
+    let fq = FilterQuery::parse(keyword);
+    let total = (plugins.len() + offers.len()) as i64;
+    if fq.is_empty() {
+        return FilteredPlugins {
+            plugins: plugins.to_vec(),
+            offers: offers.to_vec(),
+            matched: total,
+            total,
+        };
+    }
+    let matched_plugins: Vec<Plugin> = plugins
+        .iter()
+        .filter(|p| {
+            fq.matches_fields(&[&p.name, &p.id, &p.description, &p.author, &p.platforms])
+        })
+        .cloned()
+        .collect();
+    let matched_offers: Vec<Offer> = offers
+        .iter()
+        .filter(|o| {
+            fq.matches_fields(&[&o.name, &o.id, &o.description, &o.author, &o.platforms])
+        })
+        .cloned()
+        .collect();
+    let matched = (matched_plugins.len() + matched_offers.len()) as i64;
+    FilteredPlugins {
+        plugins: matched_plugins,
+        offers: matched_offers,
+        matched,
+        total,
     }
 }
 

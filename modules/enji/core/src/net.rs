@@ -258,6 +258,7 @@ pub enum Job {
     TriggerGlobalShortcut(GlobalKeyAction),
     ToggleLike,
     Shuffle(Source),
+    PlayFiltered(Source, String, bool),
     OpenAlbum(i64),
     OpenArtist(i64),
     ToggleAlbumSubscribe,
@@ -2757,23 +2758,9 @@ impl Worker {
                 self.sync_current_liked();
             }
             Job::ToggleLike => self.toggle_like(),
-            Job::Shuffle(source) => {
-                self.ensure_source(&source);
-                let list = self.list_of(&source);
-                if !list.is_empty() {
-                    self.failures = 0;
-                    self.queue_list = if source == Source::Playlist { self.shared.read(|s| s.opened.as_ref().map_or(0, |list| list.id)) } else { 0 };
-                    self.shared.update(|s| {
-                        s.mode = PlayMode::Shuffle;
-                        save_settings(s);
-                    });
-                    self.before_heart = None;
-                    self.heart_pending = None;
-                    self.heart_filled = false;
-                    let first = rand::thread_rng().gen_range(0..list.len());
-                    self.set_queue(list, first);
-                    self.start(first);
-                }
+            Job::Shuffle(source) => self.shuffle_source(source),
+            Job::PlayFiltered(source, keyword, shuffle) => {
+                self.play_filtered(source, keyword, shuffle);
             }
             Job::Open(id) => {
                 if !crate::playlists::is_local(id) {
@@ -2990,21 +2977,7 @@ impl Worker {
                 });
             }
             Job::LocateCurrentInPlaylist => self.locate_current_in_playlist(true),
-            Job::Play(source, index) => {
-                self.ensure_source(&source);
-                let list = self.list_of(&source);
-                if index < list.len() {
-                    self.failures = 0;
-                    self.queue_list = if source == Source::Playlist { self.shared.read(|s| s.opened.as_ref().map_or(0, |list| list.id)) } else { 0 };
-                    self.set_queue(list, index);
-                    self.start(index);
-                    if self.in_heart_mode() {
-                        // The heart mode goes on from the new song.
-                        self.before_heart = None;
-                        self.enter_heart();
-                    }
-                }
-            }
+            Job::Play(source, index) => self.play_from(source, index),
             Job::PlayQueued(index) => {
                 if index < self.queue.len() {
                     self.failures = 0;
@@ -5660,6 +5633,99 @@ impl Worker {
 
     fn list_of(&self, source: &Source) -> Vec<Song> {
         self.from_list(source, |songs| songs.cloned().collect())
+    }
+
+    fn play_from(&mut self, source: Source, index: usize) {
+        self.ensure_source(&source);
+        let list = self.list_of(&source);
+        if index < list.len() {
+            self.failures = 0;
+            self.queue_list = if source == Source::Playlist {
+                self.shared.read(|s| s.opened.as_ref().map_or(0, |list| list.id))
+            } else {
+                0
+            };
+            self.set_queue(list, index);
+            self.start(index);
+            if self.in_heart_mode() {
+                // The heart mode goes on from the new song.
+                self.before_heart = None;
+                self.enter_heart();
+            }
+        }
+    }
+
+    fn shuffle_source(&mut self, source: Source) {
+        self.ensure_source(&source);
+        let list = self.list_of(&source);
+        if !list.is_empty() {
+            self.failures = 0;
+            self.queue_list = if source == Source::Playlist {
+                self.shared.read(|s| s.opened.as_ref().map_or(0, |list| list.id))
+            } else {
+                0
+            };
+            self.shared.update(|s| {
+                s.mode = PlayMode::Shuffle;
+                save_settings(s);
+            });
+            self.before_heart = None;
+            self.heart_pending = None;
+            self.heart_filled = false;
+            let first = rand::thread_rng().gen_range(0..list.len());
+            self.set_queue(list, first);
+            self.start(first);
+        }
+    }
+
+    fn play_filtered(&mut self, source: Source, keyword: String, shuffle: bool) {
+        let fq = enji_kit::search::FilterQuery::parse(&keyword);
+        if fq.is_empty() {
+            if shuffle {
+                self.shuffle_source(source);
+            } else {
+                self.play_from(source, 0);
+            }
+            return;
+        }
+        self.ensure_source(&source);
+        let list = self.list_of(&source);
+        let filtered: Vec<Song> = if source == Source::Local {
+            let folders = self.shared.read(|s| s.folders.clone());
+            crate::filter_local_songs(&list, &folders, &fq)
+        } else {
+            list.into_iter()
+                .filter(|song| fq.matches_song(song, &[]))
+                .collect()
+        };
+        if filtered.is_empty() {
+            return;
+        }
+        let list = renumbered(filtered);
+        self.failures = 0;
+        // Detach from any open playlist streaming loader so background batches
+        // cannot append unfiltered tracks into the filtered subset queue.
+        self.queue_list = 0;
+        if shuffle {
+            self.shared.update(|s| {
+                s.mode = PlayMode::Shuffle;
+                save_settings(s);
+            });
+            self.before_heart = None;
+            self.heart_pending = None;
+            self.heart_filled = false;
+            let first = rand::thread_rng().gen_range(0..list.len());
+            self.set_queue(list, first);
+            self.start(first);
+        } else {
+            self.set_queue(list, 0);
+            self.start(0);
+            if self.in_heart_mode() {
+                // The heart mode goes on from the new song.
+                self.before_heart = None;
+                self.enter_heart();
+            }
+        }
     }
 
     fn song_at(&self, source: &Source, index: usize) -> Option<Song> {
@@ -12600,6 +12666,7 @@ mod seek_sync_tests {
             album_comments_generation: 0,
             album_sub_generation: 0,
             liked: HashSet::new(),
+            local_playlists: crate::playlists::LocalPlaylists::default(),
             unmuted: 80.0,
             library: local::Library::default(),
             downloaded: downloads::Index::default(),
@@ -12683,6 +12750,10 @@ mod seek_sync_tests {
             account_sync_pending: false,
             playlists_pending: false,
             playlists_requested: false,
+            update_release: None,
+            update_downloaded_path: None,
+            update_download_cancel: None,
+            update_download_gen: 0,
         };
         enji_kit::live::update(|live| {
             live.progress = progress_at(position, seconds);

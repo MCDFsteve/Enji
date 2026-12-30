@@ -5,8 +5,10 @@
 
 pub mod convert;
 pub mod copies;
+pub mod jp_dict;
 pub mod live;
 pub mod plays;
+pub mod search;
 pub mod store;
 
 use enji_protocol::enji::Song;

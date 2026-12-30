@@ -299,12 +299,8 @@ impl search::Commands for SearchEngine {
         }
         // The local music at once, scanning `enji_kit::copies` in place without
         // cloning the entire core `enji::State`.
-        let wanted = text.to_lowercase();
-        let found = enji_kit::copies::filter(|song| {
-            [&song.name, &song.artists, &song.album]
-                .iter()
-                .any(|field| contains_folded(field, &wanted))
-        });
+        let filter = enji_kit::search::FilterQuery::parse(&text);
+        let found = enji_kit::copies::filter(|song| filter.matches_song(song, &[]));
         self.set_local_results(renumbered(found));
         self.forget_results();
         self.load_kind();
@@ -451,22 +447,6 @@ impl search::Engine for SearchEngine {
     fn quiet(&self) -> bool {
         self.quiet
     }
-}
-
-/// Case-insensitive substring check where `needle_lower` is already lowercased.
-/// Avoids temporary `String` allocations on ASCII text and exact CJK matches.
-fn contains_folded(haystack: &str, needle_lower: &str) -> bool {
-    if needle_lower.is_empty() {
-        return true;
-    }
-    if haystack.is_ascii() && needle_lower.is_ascii() {
-        let needle = needle_lower.as_bytes();
-        return haystack
-            .as_bytes()
-            .windows(needle.len())
-            .any(|window| window.iter().zip(needle).all(|(a, b)| a.to_ascii_lowercase() == *b));
-    }
-    haystack.contains(needle_lower) || haystack.to_lowercase().contains(needle_lower)
 }
 
 #[cfg(test)]
@@ -630,17 +610,20 @@ mod tests {
             song(-1, "Blue Sky", "Alice", "Daybreak"),
             song(-2, "晴天", "周杰伦", "叶惠美"),
         ]);
-        let found_en = enji_kit::copies::filter(|s| {
-            [&s.name, &s.artists, &s.album].iter().any(|f| contains_folded(f, "sky"))
-        });
+        let en_filter = enji_kit::search::FilterQuery::parse("sky");
+        let found_en = enji_kit::copies::filter(|s| en_filter.matches_song(s, &[]));
         assert_eq!(found_en.len(), 1);
         assert_eq!(found_en[0].name, "Blue Sky");
 
-        let found_zh = enji_kit::copies::filter(|s| {
-            [&s.name, &s.artists, &s.album].iter().any(|f| contains_folded(f, "晴天"))
-        });
+        let zh_filter = enji_kit::search::FilterQuery::parse("晴天");
+        let found_zh = enji_kit::copies::filter(|s| zh_filter.matches_song(s, &[]));
         assert_eq!(found_zh.len(), 1);
         assert_eq!(found_zh[0].name, "晴天");
+
+        let py_filter = enji_kit::search::FilterQuery::parse("zjl qingtian");
+        let found_py = enji_kit::copies::filter(|s| py_filter.matches_song(s, &[]));
+        assert_eq!(found_py.len(), 1);
+        assert_eq!(found_py[0].name, "晴天");
         enji_kit::copies::set_copies(&[]);
     }
 }

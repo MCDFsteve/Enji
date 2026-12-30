@@ -16,11 +16,12 @@
 //! followed by kana in the written lyric (e.g. `響` before `いて`, `上` before
 //! `げて`).
 
+use std::borrow::Cow;
 use std::io::{Cursor, Read};
 use std::sync::OnceLock;
 
 /// Maximum kanji length indexed directly in the lexicon.
-pub(super) const MAX_WORD_LEN: usize = 4;
+pub const MAX_WORD_LEN: usize = 4;
 
 const LEXICON_ZIP: &[u8] = include_bytes!("jp_lexicon.zip");
 
@@ -128,7 +129,7 @@ fn lexicon() -> &'static Lexicon {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct WordReadings {
+pub struct WordReadings {
     standalone: &'static str,
     okuri: &'static str,
     /// For productive 3-kanji derived nouns (`<2-kanji word><1-kanji suffix>`,
@@ -138,7 +139,7 @@ pub(super) struct WordReadings {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Match {
+pub enum Match {
     Exact,
     Rendaku,
     WordOtherReading,
@@ -146,19 +147,19 @@ pub(super) enum Match {
 }
 
 impl WordReadings {
-    pub(super) const EMPTY: Self = Self {
+    pub const EMPTY: Self = Self {
         standalone: "",
         okuri: "",
         derived: None,
     };
 
-    pub(super) fn has_surface(&self, allow_okuri: bool) -> bool {
+    pub fn has_surface(&self, allow_okuri: bool) -> bool {
         !self.standalone.is_empty()
             || (allow_okuri && !self.okuri.is_empty())
             || self.derived.is_some()
     }
 
-    pub(super) fn classify(&self, reading: &str, allow_okuri: bool, allow_rendaku: bool) -> Match {
+    pub fn classify(&self, reading: &str, allow_okuri: bool, allow_rendaku: bool) -> Match {
         if list_matches(self.standalone, reading, eq_norm)
             || (allow_okuri && list_matches(self.okuri, reading, eq_norm))
         {
@@ -186,9 +187,38 @@ impl WordReadings {
             Match::Unlisted
         }
     }
+
+    /// Iterates all hiragana readings for this entry: standalone readings,
+    /// optional okurigana-stem readings (when `allow_okuri` is true), and
+    /// productive derived Sino-Japanese readings (when present).
+    pub fn readings_iter(self, allow_okuri: bool) -> impl Iterator<Item = Cow<'static, str>> {
+        let standalone = (!self.standalone.is_empty())
+            .then_some(self.standalone)
+            .into_iter()
+            .flat_map(|s| s.split(','))
+            .filter(|s| !s.is_empty())
+            .map(Cow::Borrowed);
+        let okuri = (allow_okuri && !self.okuri.is_empty())
+            .then_some(self.okuri)
+            .into_iter()
+            .flat_map(|s| s.split(','))
+            .filter(|s| !s.is_empty())
+            .map(Cow::Borrowed);
+        let derived = self.derived.into_iter().flat_map(|(base_standalone, suffixes)| {
+            base_standalone
+                .split(',')
+                .filter(|b| !b.is_empty())
+                .flat_map(move |base| {
+                    suffixes
+                        .iter()
+                        .map(move |suf| Cow::Owned(format!("{base}{suf}")))
+                })
+        });
+        standalone.chain(okuri).chain(derived)
+    }
 }
 
-pub(super) fn lookup(surface: &str, allow_okuri: bool) -> WordReadings {
+pub fn lookup(surface: &str, allow_okuri: bool) -> WordReadings {
     let lex = lexicon();
     let (standalone, okuri) = lex.raw_lookup(surface).unwrap_or(("", ""));
     let derived = if !allow_okuri && standalone.is_empty() {
@@ -367,5 +397,12 @@ mod tests {
             lookup("即興", false).classify("いんぷろ", false, false),
             Match::WordOtherReading
         );
+
+        let yoru: Vec<_> = lookup("夜", false).readings_iter(false).collect();
+        assert!(yoru.iter().any(|r| r.as_ref() == "よる"));
+        let kake: Vec<_> = lookup("駆", false).readings_iter(true).collect();
+        assert!(kake.iter().any(|r| r.as_ref() == "か"));
+        let derived: Vec<_> = lookup("全能感", false).readings_iter(false).collect();
+        assert!(derived.iter().any(|r| r.as_ref() == "ぜんのうかん"));
     }
 }

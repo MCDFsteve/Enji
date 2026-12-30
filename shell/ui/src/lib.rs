@@ -549,6 +549,23 @@ pub fn main_window(
             // A page chosen in the sidebar shows instead of an open playlist;
             // the account's page opens its own playlist, if it has one.
             Watch(value: nav.page) => app.page_changed(nav.page == Page::Library)
+            // Reset collapsible in-page filters when switching pages or dismissing popovers/dialogs.
+            Watch(value: nav.page) => draft.library_filter_open.set(false)
+            Watch(value: nav.page) => draft.library_filter.set("")
+            Watch(value: nav.page) => draft.local_filter_open.set(false)
+            Watch(value: nav.page) => draft.local_filter.set("")
+            Watch(value: nav.page) => draft.history_filter_open.set(false)
+            Watch(value: nav.page) => draft.history_filter.set("")
+            Watch(value: nav.page) => draft.fonts_filter_open.set(false)
+            Watch(value: nav.page) => draft.fonts_filter.set("")
+            Watch(value: nav.page) => draft.plugins_filter_open.set(false)
+            Watch(value: nav.page) => draft.plugins_filter.set("")
+            Watch(value: draft.bar_queue_open) => draft.queue_filter_open.set(false)
+            Watch(value: draft.bar_queue_open) => draft.queue_filter.set("")
+            Watch(value: draft.now_queue_open) => draft.queue_filter_open.set(false)
+            Watch(value: draft.now_queue_open) => draft.queue_filter.set("")
+            Watch(value: app.plugins_open) => draft.plugins_filter_open.set(false)
+            Watch(value: app.plugins_open) => draft.plugins_filter.set("")
             if draft.bar_queue_open || draft.now_queue_open {
                 Watch(value: true) => app.ensure_queue_covers()
             }
@@ -750,20 +767,20 @@ pub fn page_view(app: enji::Client, page: Page, active: bool) -> impl View {
                         || (app.default_playlist > 0 && (!app.netease || app.login != Login::In))
                     {
                         if window.watch || window.compact || window.short && !window.tv {
-                            mine_page(app: app)
+                            mine_page(app: app, active: active && !app.detail_overlay)
                         } else {
-                            library_page(app: app)
+                            library_page(app: app, active: active && !app.detail_overlay)
                         }
                     }
                 }
                 // A TV or watch has no folders to choose music from.
                 Page::Local => {
                     if !window.tv && !window.watch {
-                        local_page(app: app)
+                        local_page(app: app, active: active && !app.detail_overlay)
                     }
                 }
-                Page::History => { history_page(app: app) }
-                Page::Settings => { settings_page(app: app) }
+                Page::History => { history_page(app: app, active: active && !app.detail_overlay) }
+                Page::Settings => { settings_page(app: app, active: active && !app.detail_overlay) }
                 _ => {}
             }
         }

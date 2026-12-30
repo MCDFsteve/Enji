@@ -833,6 +833,92 @@ pub mod enji {
         GlobalReset,
     }
 
+    /// Synchronously filtered list of songs (preserving original `Song.index`).
+    #[value]
+    pub struct FilteredSongs {
+        pub songs: Vec<Song>,
+        pub matched: i64,
+        pub total: i64,
+    }
+
+    /// Synchronously filtered play history entries (preserving original `Played.key`).
+    #[value]
+    pub struct FilteredHistory {
+        pub items: Vec<Played>,
+        pub matched: i64,
+        pub total: i64,
+    }
+
+    /// Synchronously filtered Mini window queue rows (preserving original `MiniQueueRow.index`).
+    #[value]
+    pub struct FilteredMiniQueue {
+        pub rows: Vec<MiniQueueRow>,
+        pub matched: i64,
+        pub total: i64,
+    }
+
+    /// Synchronously filtered library playlists and saved albums.
+    #[value]
+    pub struct FilteredLibrary {
+        pub liked_list: Option<Playlist>,
+        pub created: Vec<Playlist>,
+        pub collected: Vec<Playlist>,
+        pub collected_albums: Vec<Album>,
+        pub local_liked_list: Option<Playlist>,
+        pub local_playlists: Vec<Playlist>,
+        pub matched: i64,
+        pub total: i64,
+    }
+
+    /// Synchronously filtered playlists for the "Add to Playlist" chooser.
+    #[value]
+    pub struct FilteredChooser {
+        pub local_liked_list: Option<Playlist>,
+        pub local_playlists: Vec<Playlist>,
+        pub owned_cloud: Vec<Playlist>,
+        pub matched: i64,
+        pub total: i64,
+    }
+
+    /// Synchronously filtered artist top songs and albums.
+    #[value]
+    pub struct FilteredArtist {
+        pub songs: Vec<Song>,
+        pub albums: Vec<Album>,
+        pub matched_songs: i64,
+        pub matched_albums: i64,
+        pub total_songs: i64,
+        pub total_albums: i64,
+    }
+
+    /// Synchronously filtered user playlists and top songs.
+    #[value]
+    pub struct FilteredUser {
+        pub created_playlists: Vec<Playlist>,
+        pub subscribed_playlists: Vec<Playlist>,
+        pub top_songs: Vec<Song>,
+        pub matched: i64,
+        pub total: i64,
+    }
+
+    /// Synchronously filtered font picker options and custom imported fonts.
+    #[value]
+    pub struct FilteredFonts {
+        pub font_options: Vec<FontOption>,
+        pub custom_fonts: Vec<CustomFont>,
+        pub matched: i64,
+        pub total: i64,
+    }
+
+    /// Synchronously filtered installed plugins and market offers.
+    #[value]
+    pub struct FilteredPlugins {
+        pub plugins: Vec<Plugin>,
+        pub offers: Vec<Offer>,
+        pub matched: i64,
+        pub total: i64,
+    }
+
     #[state]
     pub struct State {
         pub login: Login,
@@ -1635,6 +1721,8 @@ pub mod enji {
         fn toggle_like(&mut self) -> Result<(), CommandError>;
         /// Play a list from a random song, shuffling.
         fn shuffle(&mut self, source: Source) -> Result<(), CommandError>;
+        /// Play only songs from `source` matching `keyword` (or the full list when empty).
+        fn play_filtered(&mut self, source: Source, keyword: String, shuffle: bool) -> Result<(), CommandError>;
         /// The lyrics are being scrolled by hand, or no longer.
         fn browse_lyrics(&mut self, active: bool) -> Result<(), CommandError>;
         /// Play the song at `index` of the queue.
@@ -1860,6 +1948,39 @@ pub mod enji {
             limit: i64,
             answer: Answer<RuntimeLogSnapshot>,
         );
+        /// Filter the currently opened playlist songs without renumbering `Song.index`.
+        #[reads(opened_songs)]
+        fn filter_playlist(&self, keyword: String, answer: Answer<FilteredSongs>);
+        /// Filter local library songs (including matching folder names) without renumbering `Song.index`.
+        #[reads(local, folders)]
+        fn filter_local(&self, keyword: String, answer: Answer<FilteredSongs>);
+        /// Filter play history entries without renumbering `Played.key`.
+        #[reads(history)]
+        fn filter_history(&self, keyword: String, answer: Answer<FilteredHistory>);
+        /// Filter the playback queue without renumbering `Song.index`.
+        #[reads(queue)]
+        fn filter_queue(&self, keyword: String, answer: Answer<FilteredSongs>);
+        /// Filter Mini window queue rows (matching full `Song` metadata when available).
+        #[reads(mini_queue, queue)]
+        fn filter_mini_queue(&self, keyword: String, answer: Answer<FilteredMiniQueue>);
+        /// Filter library playlists and saved albums.
+        #[reads(liked_list, created, collected, collected_albums, local_liked_list, local_playlists)]
+        fn filter_library(&self, keyword: String, answer: Answer<FilteredLibrary>);
+        /// Filter local playlists and owned cloud playlists for the playlist chooser.
+        #[reads(local_liked_list, local_playlists, mine)]
+        fn filter_playlist_chooser(&self, keyword: String, answer: Answer<FilteredChooser>);
+        /// Filter the opened artist's top songs and albums.
+        #[reads(artist_songs, artist_albums)]
+        fn filter_artist(&self, keyword: String, answer: Answer<FilteredArtist>);
+        /// Filter the opened user's playlists and top songs.
+        #[reads(user_created_playlists, user_subscribed_playlists, user_top_songs)]
+        fn filter_user(&self, keyword: String, answer: Answer<FilteredUser>);
+        /// Filter selectable font options and imported custom fonts.
+        #[reads(font_options, custom_fonts)]
+        fn filter_fonts(&self, keyword: String, answer: Answer<FilteredFonts>);
+        /// Filter installed plugins and plugin market offers.
+        #[reads(plugins, offers)]
+        fn filter_plugins(&self, keyword: String, answer: Answer<FilteredPlugins>);
     }
 
     #[events]

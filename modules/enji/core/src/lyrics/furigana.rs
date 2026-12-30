@@ -1,7 +1,6 @@
 //! Readings supplied with a song, aligned without changing its written lyrics.
 
-#[path = "dict.rs"]
-mod dict;
+use enji_kit::jp_dict as dict;
 
 use std::collections::HashMap;
 

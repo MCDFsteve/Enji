@@ -267,7 +267,7 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 [[package]]
 name = "bern"
 version = "0.7.4"
-source = "git+https://github.com/AimesSoft/Bern.git?rev=acc089f119a5e178d888366ea591284205fc9794#acc089f119a5e178d888366ea591284205fc9794"
+source = "git+https://github.com/AimesSoft/Bern.git?rev=b27bae69f44442df8c0e4b7b2529f50939fd451e#b27bae69f44442df8c0e4b7b2529f50939fd451e"
 dependencies = [
  "bern-command",
  "bern-macros",
@@ -281,7 +281,7 @@ dependencies = [
 [[package]]
 name = "bern-command"
 version = "0.7.4"
-source = "git+https://github.com/AimesSoft/Bern.git?rev=acc089f119a5e178d888366ea591284205fc9794#acc089f119a5e178d888366ea591284205fc9794"
+source = "git+https://github.com/AimesSoft/Bern.git?rev=b27bae69f44442df8c0e4b7b2529f50939fd451e#b27bae69f44442df8c0e4b7b2529f50939fd451e"
 dependencies = [
  "bern-protocol",
  "block2",
@@ -308,7 +308,7 @@ dependencies = [
 [[package]]
 name = "bern-ir"
 version = "0.7.4"
-source = "git+https://github.com/AimesSoft/Bern.git?rev=acc089f119a5e178d888366ea591284205fc9794#acc089f119a5e178d888366ea591284205fc9794"
+source = "git+https://github.com/AimesSoft/Bern.git?rev=b27bae69f44442df8c0e4b7b2529f50939fd451e#b27bae69f44442df8c0e4b7b2529f50939fd451e"
 dependencies = [
  "bern-protocol",
  "serde",
@@ -318,7 +318,7 @@ dependencies = [
 [[package]]
 name = "bern-macros"
 version = "0.7.4"
-source = "git+https://github.com/AimesSoft/Bern.git?rev=acc089f119a5e178d888366ea591284205fc9794#acc089f119a5e178d888366ea591284205fc9794"
+source = "git+https://github.com/AimesSoft/Bern.git?rev=b27bae69f44442df8c0e4b7b2529f50939fd451e#b27bae69f44442df8c0e4b7b2529f50939fd451e"
 dependencies = [
  "bern-ir",
  "bern-protocol",
@@ -332,7 +332,7 @@ dependencies = [
 [[package]]
 name = "bern-media"
 version = "0.7.4"
-source = "git+https://github.com/AimesSoft/Bern.git?rev=acc089f119a5e178d888366ea591284205fc9794#acc089f119a5e178d888366ea591284205fc9794"
+source = "git+https://github.com/AimesSoft/Bern.git?rev=b27bae69f44442df8c0e4b7b2529f50939fd451e#b27bae69f44442df8c0e4b7b2529f50939fd451e"
 dependencies = [
  "bern-protocol",
 ]
@@ -340,7 +340,7 @@ dependencies = [
 [[package]]
 name = "bern-protocol"
 version = "0.7.4"
-source = "git+https://github.com/AimesSoft/Bern.git?rev=acc089f119a5e178d888366ea591284205fc9794#acc089f119a5e178d888366ea591284205fc9794"
+source = "git+https://github.com/AimesSoft/Bern.git?rev=b27bae69f44442df8c0e4b7b2529f50939fd451e#b27bae69f44442df8c0e4b7b2529f50939fd451e"
 dependencies = [
  "serde",
  "serde_json",
@@ -349,7 +349,7 @@ dependencies = [
 [[package]]
 name = "bern-runtime"
 version = "0.7.4"
-source = "git+https://github.com/AimesSoft/Bern.git?rev=acc089f119a5e178d888366ea591284205fc9794#acc089f119a5e178d888366ea591284205fc9794"
+source = "git+https://github.com/AimesSoft/Bern.git?rev=b27bae69f44442df8c0e4b7b2529f50939fd451e#b27bae69f44442df8c0e4b7b2529f50939fd451e"
 dependencies = [
  "bern-protocol",
 ]
@@ -357,7 +357,7 @@ dependencies = [
 [[package]]
 name = "bern-script"
 version = "0.7.4"
-source = "git+https://github.com/AimesSoft/Bern.git?rev=acc089f119a5e178d888366ea591284205fc9794#acc089f119a5e178d888366ea591284205fc9794"
+source = "git+https://github.com/AimesSoft/Bern.git?rev=b27bae69f44442df8c0e4b7b2529f50939fd451e#b27bae69f44442df8c0e4b7b2529f50939fd451e"
 dependencies = [
  "bern-protocol",
  "cc",
@@ -368,7 +368,7 @@ dependencies = [
 [[package]]
 name = "bern-syntax"
 version = "0.7.4"
-source = "git+https://github.com/AimesSoft/Bern.git?rev=acc089f119a5e178d888366ea591284205fc9794#acc089f119a5e178d888366ea591284205fc9794"
+source = "git+https://github.com/AimesSoft/Bern.git?rev=b27bae69f44442df8c0e4b7b2529f50939fd451e#b27bae69f44442df8c0e4b7b2529f50939fd451e"
 dependencies = [
  "bern-media",
  "bern-protocol",
@@ -1107,8 +1107,10 @@ dependencies = [
  "dirs",
  "enji-protocol",
  "ncm-api-rs",
+ "pinyin",
  "serde_json",
  "tokio",
+ "zip",
 ]
 
 [[package]]
@@ -2395,6 +2397,12 @@ name = "pin-project-lite"
 version = "0.2.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c938015719552d665fd0553b90d96cd7ff58e83e4c061ca99e6bb78865a72752"
+
+[[package]]
+name = "pinyin"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e225f595052d9c46045755be4b8d7950b6d9f3c33e0c0b74ba58f11bbfa8c64b"
 
 [[package]]
 name = "piper"
