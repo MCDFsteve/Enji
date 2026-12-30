@@ -499,6 +499,7 @@ fn state_from_settings(saved: &Value) -> State {
         login: Login::Out,
         nickname: String::new(),
         avatar: MediaSource::new(""),
+        member: false,
         qr: MediaSource::new(""),
         scanner: String::new(),
         scanner_avatar: MediaSource::new(""),
@@ -982,10 +983,14 @@ fn sync_mini_derived(s: &mut State) {
     sync_mini_scalars(s);
 
     s.mini_has_queue = !s.queue.is_empty();
+    let row_vip = |song: &Song| {
+        song.vip && !song.unavailable && !song.downloaded && song.file.is_empty()
+    };
     let queue_matches = s.mini_queue.len() == s.queue.len()
         && s.mini_queue.iter().zip(s.queue.iter()).all(|(row, song)| {
             row.index == song.index
                 && row.current == (song.index == s.queue_at)
+                && row.vip == row_vip(song)
                 && row.name == song.name
                 && row.artists == song.artists
                 && row.duration == song.duration
@@ -1001,6 +1006,7 @@ fn sync_mini_derived(s: &mut State) {
                 duration: song.duration.clone(),
                 alt: song.index % 2 != 0,
                 current: song.index == s.queue_at,
+                vip: row_vip(song),
             })
             .collect();
     }
@@ -2690,6 +2696,7 @@ impl Worker {
             Job::AccountExpired => {
                 self.uid = 0;
                 self.heart_pending = None;
+                self.shared.update(|s| s.member = false);
                 if self.in_heart_mode() {
                     self.set_mode(PlayMode::RepeatAll);
                 }
@@ -4676,6 +4683,9 @@ impl Worker {
                     self.profile_city = read.city;
                 }
                 self.shared.update(|s| {
+                    if let Some(member) = read.member {
+                        s.member = member;
+                    }
                     if let Some(profile) = read.profile {
                         s.account_scroll_key = scroll_key("account", profile.id);
                         s.profile = Some(profile);
@@ -7172,8 +7182,12 @@ impl Worker {
                 }
                 Err(_) => (None, 0, -1, 110000, 110101),
             };
+            let member = vip["data"]
+                .is_object()
+                .then(|| vip["data"]["redVipLevel"].as_i64().unwrap_or(0) > 0);
             let read = AccountRead {
                 profile,
+                member,
                 gender,
                 birthday,
                 province,
@@ -8577,6 +8591,7 @@ impl Worker {
         self.profile_city = 110101;
         self.album_sub_generation += 1;
         self.shared.update(|s| {
+            s.member = false;
             s.current_liked = false;
             s.album_subscribed = false;
             s.album_sub_busy = false;
@@ -8943,7 +8958,10 @@ impl Worker {
                 .unwrap_or(Value::Null);
             let uid = profile["userId"].as_i64().unwrap_or(0);
             if uid == 0 {
-                shared.update(|s| s.login = Login::Out);
+                shared.update(|s| {
+                    s.login = Login::Out;
+                    s.member = false;
+                });
                 if status.is_ok() {
                     store::forget_cookie();
                     enji_kit::set_cookie(None);
@@ -8952,12 +8970,25 @@ impl Worker {
                 }
                 return;
             }
+            let account = status
+                .as_ref()
+                .map(|r| match &r.body["account"] {
+                    Value::Null => r.body["data"]["account"].clone(),
+                    account => account.clone(),
+                })
+                .unwrap_or(Value::Null);
+            let member = profile["vipType"]
+                .as_i64()
+                .or_else(|| account["vipType"].as_i64())
+                .unwrap_or(0)
+                > 0;
             let nickname = profile["nickname"].as_str().unwrap_or("").to_string();
             let raw_avatar = profile["avatarUrl"].as_str().unwrap_or("").to_string();
             shared.update(|s| {
                 s.login = Login::In;
                 s.nickname = nickname.clone();
                 s.avatar = convert::cover(&raw_avatar, 160);
+                s.member = member;
             });
             if welcome {
                 shared.tell(format!("欢迎回来，{nickname}"));
@@ -10826,6 +10857,7 @@ const MEDALS: usize = 16;
 /// What the account page shows, read together.
 pub struct AccountRead {
     profile: Option<Profile>,
+    member: Option<bool>,
     gender: i64,
     birthday: i64,
     province: i64,
@@ -11327,6 +11359,7 @@ mod tests {
             seconds: 0.0,
             duration: String::new(),
             unavailable: false,
+            vip: false,
             album_id: 0,
             artist_id: 0,
             file: String::new(),
@@ -12193,6 +12226,7 @@ mod mini_window_tests {
             seconds: 180.0,
             duration: "3:00".into(),
             unavailable: false,
+            vip: false,
             album_id: 0,
             artist_id: 0,
             file: String::new(),
@@ -12496,6 +12530,7 @@ mod seek_sync_tests {
             seconds,
             duration: convert::clock(seconds),
             unavailable: false,
+            vip: false,
             album_id: 0,
             artist_id: 0,
             file: String::new(),

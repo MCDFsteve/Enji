@@ -1223,7 +1223,12 @@ pub fn history_line(app: enji::Client, played: enji::Played) -> impl View {
                 } else {
                     Text(content: played.song.name, lines: 1, font_family: app.track_font)
                 }
-                Text(content: played.song.artists, style: caption, emphasis: secondary, lines: 1, font_family: app.track_font)
+                Row(gap: 4, align: center) {
+                    if played.song.vip && !played.song.unavailable && !played.song.downloaded && played.song.file == "" && !window.watch {
+                        vip_badge(member: app.member)
+                    }
+                    Text(content: played.song.artists, style: caption, emphasis: secondary, lines: 1, font_family: app.track_font)
+                }
             }
             Spacer
             if !window.watch {
@@ -1532,7 +1537,12 @@ pub fn top_song_line(app: enji::Client, song: enji::Song) -> impl View {
             Image(source: song.cover, width: if window.watch { 34 } else { 42 }, height: if window.watch { 34 } else { 42 }, fit: cover, corner: 6)
             Column(gap: 1, align: leading) {
                 Text(content: song.name, style: subheadline, lines: 1, font_family: app.track_font)
-                Text(content: song.artists, style: caption, emphasis: secondary, lines: 1, font_family: app.track_font)
+                Row(gap: 4, align: center) {
+                    if song.vip && !song.unavailable && !song.downloaded && song.file == "" && !window.watch {
+                        vip_badge(member: app.member)
+                    }
+                    Text(content: song.artists, style: caption, emphasis: secondary, lines: 1, font_family: app.track_font)
+                }
             }
             Spacer
             if !window.watch {
@@ -2929,6 +2939,27 @@ pub fn song_row_with_plugin_actions(
     }
 }
 
+/// Marks a NetEase song that needs VIP to play in full: accented when the
+/// signed-in account is not a member, muted when it is.
+#[component]
+pub fn vip_badge(member: bool) -> impl View {
+    ui! {
+        if member {
+            Stack(variant: vip_muted) {
+                Column(padding_x: 4, padding_y: 1) {
+                    Text(content: tr! { "zh-Hans" => "VIP", "en" => "VIP" }, font_size: 9, bold: true, emphasis: secondary, lines: 1)
+                }
+            }
+        } else {
+            Stack(variant: vip) {
+                Column(padding_x: 4, padding_y: 1) {
+                    Text(content: tr! { "zh-Hans" => "VIP", "en" => "VIP" }, font_size: 9, bold: true, color: accent, lines: 1)
+                }
+            }
+        }
+    }
+}
+
 /// What a song's row shows: its number, or a speaker while it plays; its
 /// cover, name and singers, marked when Enji downloaded it or, with
 /// `marked`, when a copy is here; with `full` on a wide window its album;
@@ -2969,6 +3000,8 @@ pub fn song_line(app: enji::Client, song: enji::Song, full: bool, marked: bool) 
                         Stack(variant: quiet) {
                             Label(title: tr! { "zh-Hans" => "本地", "en" => "On This Device" }, icon: "folder", display: icon, font_size: 11)
                         }
+                    } else if song.vip && !song.unavailable && song.file == "" && !window.watch {
+                        vip_badge(member: app.member)
                     }
                     Text(content: song.artists, style: caption, emphasis: secondary, lines: 1, font_family: app.track_font)
                 }
@@ -5107,7 +5140,12 @@ pub fn queue_song_line(app: enji::Client, song: enji::Song) -> impl View {
                 } else {
                     Text(content: song.name, lines: 1, bold: song.index == app.queue_at, font_family: app.track_font)
                 }
-                Text(content: song.artists, style: caption, emphasis: secondary, lines: 1, font_family: app.track_font)
+                Row(gap: 4, align: center) {
+                    if song.vip && !song.unavailable && !song.downloaded && song.file == "" && !window.watch {
+                        vip_badge(member: app.member)
+                    }
+                    Text(content: song.artists, style: caption, emphasis: secondary, lines: 1, font_family: app.track_font)
+                }
             }
             Spacer
             if !window.watch {
@@ -8463,6 +8501,9 @@ pub fn mini_playlist_drawer(app: enji::Client, #[session] draft: MiniDraft) -> i
                                             }
                                         }
                                         Row(gap: 6, align: center) {
+                                            if row.vip {
+                                                vip_badge(member: app.member)
+                                            }
                                             Text(content: row.name, font_size: 12, bold: row.current, lines: 1, font_family: app.track_font)
                                             if row.artists != "" {
                                                 Text(content: row.artists, font_size: 11, emphasis: secondary, lines: 1, font_family: app.track_font)

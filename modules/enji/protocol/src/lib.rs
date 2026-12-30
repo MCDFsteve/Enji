@@ -36,6 +36,8 @@ pub mod enji {
         pub duration: String,
         /// Grey on NetEase: there is no right to play it.
         pub unavailable: bool,
+        /// Needs a NetEase VIP membership (or album purchase) to play in full.
+        pub vip: bool,
         pub album_id: i64,
         pub artist_id: i64,
         /// The URL of the file on this device for a song from a local
@@ -376,6 +378,8 @@ pub mod enji {
         pub alt: bool,
         /// Whether this row is the currently playing track.
         pub current: bool,
+        /// Whether this row requires VIP to stream in full (and has no local copy).
+        pub vip: bool,
     }
 
     /// Whether visual effects and lyric animations run in low performance mode:
@@ -835,6 +839,8 @@ pub mod enji {
         #[content]
         pub nickname: String,
         pub avatar: MediaSource,
+        /// Whether the signed-in account currently holds a NetEase VIP membership.
+        pub member: bool,
         /// The QR code to scan with the NetEase app while signing in, and who
         /// scanned it.
         pub qr: MediaSource,

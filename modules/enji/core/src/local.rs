@@ -1751,6 +1751,7 @@ pub fn song(track: &Track, index: usize, downloaded: &crate::downloads::Index) -
         seconds: track.seconds,
         duration: convert::clock(track.seconds),
         unavailable: false,
+        vip: false,
         album_id: track.netease_album,
         artist_id: track.netease_artist,
         file: track.url.clone(),

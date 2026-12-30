@@ -151,6 +151,7 @@ mod tests {
             seconds: 200.0,
             duration: "3:20".into(),
             unavailable: false,
+            vip: false,
             album_id: 0,
             artist_id: 0,
             file: file.into(),

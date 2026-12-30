@@ -155,6 +155,17 @@ style! {
         background: fill.subtle,
         corner: 16,
     }
+    // Song VIP badges: accented when the account is not a member, muted when it is.
+    Stack.vip {
+        border: border(accent, width: 1),
+        foreground: accent,
+        corner: 4,
+    }
+    Stack.vip_muted {
+        background: fill.subtle,
+        foreground: text.secondary,
+        corner: 4,
+    }
 
     // Icons that say what something is, quieter than its words; and the
     // speaker of the playing song in the accent.

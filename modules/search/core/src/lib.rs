@@ -617,6 +617,7 @@ mod tests {
             seconds: 180.0,
             duration: "3:00".into(),
             unavailable: false,
+            vip: false,
             album_id: 0,
             artist_id: 0,
             file: format!("file:///Music/{id}.flac"),

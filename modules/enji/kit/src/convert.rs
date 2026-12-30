@@ -53,6 +53,22 @@ fn artist_entries(list: &Value) -> Vec<SongArtist> {
         .unwrap_or_default()
 }
 
+/// Whether NetEase restricts full playback to VIP members or album buyers.
+/// `fee == 8` only gates high-bitrate streams while allowing full standard
+/// playback, so it is not flagged as VIP.
+fn is_vip(value: &Value, privilege: &Value) -> bool {
+    let fee = privilege["fee"]
+        .as_i64()
+        .or_else(|| value["fee"].as_i64())
+        .unwrap_or(0);
+    let payed = privilege["payed"].as_i64().unwrap_or(0);
+    match fee {
+        1 => true,
+        4 => payed == 0,
+        _ => false,
+    }
+}
+
 /// A song from a playlist, a search or the daily recommendation; `privilege`
 /// tells whether it can be played.
 pub fn song(value: &Value, index: usize, privilege: Option<&Value>) -> Song {
@@ -81,6 +97,7 @@ pub fn song(value: &Value, index: usize, privilege: Option<&Value>) -> Song {
         seconds: millis / 1000.0,
         duration: clock(millis / 1000.0),
         unavailable: privilege["st"].as_i64().is_some_and(|st| st < 0),
+        vip: is_vip(value, privilege),
         album_id: album["id"].as_i64().unwrap_or(0),
         artist_id,
         file: String::new(),
@@ -107,6 +124,7 @@ pub fn song_json(song: &Song) -> Value {
         "cover": song.cover.url,
         "artwork": song.artwork.url,
         "seconds": song.seconds,
+        "vip": song.vip,
         "album_id": song.album_id,
         "artist_id": song.artist_id,
         "file": song.file,
@@ -136,6 +154,7 @@ pub fn song_from_json(value: &Value, index: usize) -> Song {
         seconds,
         duration: clock(seconds),
         unavailable: false,
+        vip: value["vip"].as_bool().unwrap_or(false),
         album_id: value["album_id"].as_i64().unwrap_or(0),
         artist_id,
         file: match value["file"].as_str() {
@@ -414,6 +433,32 @@ mod tests {
         assert!(restored.artist_list.is_empty());
         assert_eq!(restored.artist_id, 34);
         assert_eq!(restored.album_id, 12);
+        assert!(!restored.vip);
+    }
+
+    #[test]
+    fn songs_flag_vip_and_unpurchased_albums_without_flagging_free_tracks() {
+        let list = json!([
+            { "id": 1, "name": "Free", "fee": 0, "ar": [], "al": {}, "dt": 1000 },
+            { "id": 2, "name": "Vip", "fee": 1, "ar": [], "al": {}, "dt": 1000 },
+            { "id": 3, "name": "AlbumUnpaid", "fee": 4, "ar": [], "al": {}, "dt": 1000 },
+            { "id": 4, "name": "AlbumPaid", "fee": 4, "ar": [], "al": {}, "dt": 1000 },
+            { "id": 5, "name": "HighResFree", "fee": 8, "ar": [], "al": {}, "dt": 1000 }
+        ]);
+        let privileges = json!([
+            { "id": 1, "st": 0, "fee": 0 },
+            { "id": 2, "st": 0, "fee": 1 },
+            { "id": 3, "st": 0, "fee": 4, "payed": 0 },
+            { "id": 4, "st": 0, "fee": 4, "payed": 1 },
+            { "id": 5, "st": 0, "fee": 8 }
+        ]);
+        let parsed = songs(&list, &privileges);
+        assert!(!parsed[0].vip);
+        assert!(parsed[1].vip);
+        assert!(parsed[2].vip);
+        assert!(!parsed[3].vip);
+        assert!(!parsed[4].vip);
+        assert!(song_from_json(&song_json(&parsed[1]), 0).vip);
     }
 
     #[test]

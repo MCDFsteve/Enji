@@ -156,6 +156,7 @@ fn sync_fields(src: &State, dst: &mut State, check_vecs: bool, dirty: &mut Vec<u
         login,
         nickname,
         avatar,
+        member,
         qr,
         scanner,
         scanner_avatar,
@@ -507,6 +508,7 @@ fn sync_fields(src: &State, dst: &mut State, check_vecs: bool, dirty: &mut Vec<u
     sync_eq(login, &src.login, F::LOGIN, dirty);
     sync_eq(nickname, &src.nickname, F::NICKNAME, dirty);
     sync_eq(avatar, &src.avatar, F::AVATAR, dirty);
+    sync_copy(member, src.member, F::MEMBER, dirty);
     sync_eq(qr, &src.qr, F::QR, dirty);
     sync_eq(scanner, &src.scanner, F::SCANNER, dirty);
     sync_eq(scanner_avatar, &src.scanner_avatar, F::SCANNER_AVATAR, dirty);
@@ -1038,6 +1040,7 @@ mod tests {
             seconds: 180.0,
             duration: "3:00".into(),
             unavailable: false,
+            vip: false,
             album_id: 0,
             artist_id: 0,
             file: String::new(),

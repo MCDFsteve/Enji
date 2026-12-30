@@ -25,7 +25,7 @@ pub(super) const PAGE: usize = 250;
 /// Maximum concurrent `song_detail` requests in the sliding window.
 pub(super) const CONCURRENCY: usize = 5;
 
-const CACHE_VERSION: u64 = 1;
+const CACHE_VERSION: u64 = 2;
 const MAX_CACHED_PLAYLISTS: usize = 40;
 /// Maximum number of full playlists retained in RAM (disk cache keeps up to 40).
 pub(crate) const MAX_MEMORY_PLAYLISTS: usize = 2;
@@ -212,6 +212,7 @@ fn plays_for_tracks(tracks: &[TrackEntry]) -> Vec<i64> {
             seconds: 0.0,
             duration: String::new(),
             unavailable: false,
+            vip: false,
             album_id: 0,
             artist_id: 0,
             file: String::new(),
@@ -416,6 +417,7 @@ struct CachedSongRef<'a> {
     artwork: &'a str,
     seconds: f64,
     unavailable: bool,
+    vip: bool,
     album_id: i64,
     artist_id: i64,
     added: i64,
@@ -451,6 +453,7 @@ fn write_cache(out: &mut impl Write, entry: &CachedPlaylist) -> io::Result<()> {
             artwork: &song.artwork.url,
             seconds: song.seconds,
             unavailable: song.unavailable,
+            vip: song.vip,
             album_id: song.album_id,
             artist_id: song.artist_id,
             added: song.added,
@@ -489,6 +492,8 @@ struct CachedSongRow {
     seconds: f64,
     #[serde(default)]
     unavailable: bool,
+    #[serde(default)]
+    vip: bool,
     #[serde(default)]
     album_id: i64,
     #[serde(default)]
@@ -547,6 +552,7 @@ impl CachedSongRow {
             seconds: self.seconds,
             duration: convert::clock(self.seconds),
             unavailable: self.unavailable,
+            vip: self.vip,
             album_id: self.album_id,
             artist_id,
             file: String::new(),
@@ -717,6 +723,7 @@ mod tests {
             seconds: 215.0,
             duration: "3:35".into(),
             unavailable: true,
+            vip: true,
             album_id: 11,
             artist_id: 22,
             file: String::new(),
@@ -739,6 +746,7 @@ mod tests {
         assert_eq!(restored.songs[0].id, 1);
         assert_eq!(restored.songs[0].added, 900);
         assert!(restored.songs[0].unavailable);
+        assert!(restored.songs[0].vip);
         assert_eq!(restored.songs[0].artist_list.len(), 2);
         assert_eq!(restored.songs[0].artist_list[1].id, 33);
 
@@ -767,6 +775,7 @@ mod tests {
         assert_eq!(legacy_restored.songs.len(), 1);
         assert_eq!(legacy_restored.songs[0].artist_id, 22);
         assert!(legacy_restored.songs[0].artist_list.is_empty());
+        assert!(!legacy_restored.songs[0].vip);
     }
 
     #[test]
@@ -784,6 +793,7 @@ mod tests {
             seconds: 100.0,
             duration: "1:40".into(),
             unavailable: false,
+            vip: false,
             album_id: 0,
             artist_id: 0,
             file: String::new(),
