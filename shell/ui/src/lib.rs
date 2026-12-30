@@ -95,11 +95,17 @@ style! {
         shadow: shadow(10, y: 3, opacity: 0.14),
     }
 
-    // The playing page's close button, at the top trailing corner. On iOS
-    // and Android tablets the full-bleed playing sheet reaches under the
-    // status bar and top multitasking/menu chrome, so the controls sit clearly
-    // below the system bar rather than inside its non-interactive safe-area strip.
+    // The playing page's top controls: top trailing on macOS / tablets (away
+    // from macOS traffic lights), and top leading on Windows / Linux (away from
+    // trailing window caption buttons). On iOS and Android tablets the
+    // full-bleed playing sheet reaches under the status bar and top
+    // multitasking/menu chrome, so the controls sit clearly below the system
+    // bar rather than inside its non-interactive safe-area strip.
     Row.close_now { padding_x: 24, padding_y: 18 }
+    #[target(windows)]
+    Row.close_now { padding_x: 24, padding_y: 12 }
+    #[target(linux)]
+    Row.close_now { padding_x: 24, padding_y: 12 }
     #[target(ios)]
     Row.close_now { padding_x: 24, padding_y: 44 }
     #[target(android)]

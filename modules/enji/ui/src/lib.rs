@@ -3731,16 +3731,31 @@ pub fn now_playing(
                     }
                 }
                 // Clear of the window's own buttons, which stay over the layer,
-                // and on iOS of the status bar (see `Row.close_now`).
+                // and on iOS/Android of the status bar (see `Row.close_now`).
+                // On Windows and Linux the window buttons occupy the top
+                // trailing corner, so the player's own top controls sit at the
+                // top leading corner instead.
                 Column(gap: 0) {
-                    Row(variant: close_now, gap: 6, align: center) {
-                        Spacer
-                        sleep_timer_button(app: app)
-                        if app.panel == Panel::Lyrics {
-                            lyric_display_button(app: app)
+                    if app.windows || app.linux {
+                        Row(variant: close_now, gap: 6, align: center) {
+                            now_close_button()
+                            sleep_timer_button(app: app)
+                            if app.panel == Panel::Lyrics {
+                                lyric_display_button(app: app)
+                            }
+                            player_plugin_button(app: app, song: song)
+                            Spacer
                         }
-                        player_plugin_button(app: app, song: song)
-                        IconButton(id: close_now, icon: "chevron.down", height: 36, font_size: 20, prominence: plain, label: tr! { "zh-Hans" => "收起", "en" => "Close" }) => draft.now.set(false)
+                    } else {
+                        Row(variant: close_now, gap: 6, align: center) {
+                            Spacer
+                            sleep_timer_button(app: app)
+                            if app.panel == Panel::Lyrics {
+                                lyric_display_button(app: app)
+                            }
+                            player_plugin_button(app: app, song: song)
+                            now_close_button()
+                        }
                     }
                     Spacer
                 }
@@ -3753,6 +3768,13 @@ pub fn now_playing(
                 Shortcut(key: app.keys.lyric_reset, enabled: app.panel == Panel::Lyrics) => app.set_lyric_size(LyricSize::Standard)
             }
         }
+    }
+}
+
+#[component]
+pub fn now_close_button(#[session] draft: MainDraft) -> impl View {
+    ui! {
+        IconButton(id: close_now, icon: "chevron.down", height: 36, font_size: 20, prominence: plain, label: tr! { "zh-Hans" => "收起", "en" => "Close" }) => draft.now.set(false)
     }
 }
 

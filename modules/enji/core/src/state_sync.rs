@@ -368,6 +368,7 @@ fn sync_fields(src: &State, dst: &mut State, check_vecs: bool, dirty: &mut Vec<u
         fm_opened,
         android,
         windows,
+        linux,
         usb_exclusive,
         usb_available,
         usb_plugged,
@@ -731,6 +732,7 @@ fn sync_fields(src: &State, dst: &mut State, check_vecs: bool, dirty: &mut Vec<u
     sync_copy(fm_opened, src.fm_opened, F::FM_OPENED, dirty);
     sync_copy(android, src.android, F::ANDROID, dirty);
     sync_copy(windows, src.windows, F::WINDOWS, dirty);
+    sync_copy(linux, src.linux, F::LINUX, dirty);
     sync_copy(usb_exclusive, src.usb_exclusive, F::USB_EXCLUSIVE, dirty);
     sync_copy(usb_available, src.usb_available, F::USB_AVAILABLE, dirty);
     sync_copy(usb_plugged, src.usb_plugged, F::USB_PLUGGED, dirty);
