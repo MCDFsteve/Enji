@@ -2715,7 +2715,6 @@ pub fn playlist_page(
                                     playlist_actions(app: app, list: list)
                                 }
                             }
-                            Spacer
                         }
                     }
                     if !window.tv && draft.playlist_filter_open {
@@ -2815,7 +2814,7 @@ pub fn playlist_actions(
     #[session] draft: MainDraft,
 ) -> impl View {
     ui! {
-        Row(gap: 10, align: center) {
+        Flow(gap: 8) {
             if window.tv {
                 Button(id: tv_play_all, label: tr! { "zh-Hans" => "播放全部", "en" => "Play All" }, icon: "play.fill", prominence: prominent, shape: capsule, height: 36, enabled: !app.opened_loading, default_focus: true) => app.play(Source::Playlist, 0)
                 Button(id: tv_shuffle_all, label: tr! { "zh-Hans" => "随机播放", "en" => "Shuffle" }, icon: "shuffle", shape: capsule, height: 36, enabled: !app.opened_loading) => app.shuffle(Source::Playlist)
