@@ -9,7 +9,7 @@
 //! SHA-256 digest, caches them under the plugin's directory, and installs them
 //! into `avs3a` at runtime.
 
-use super::{AudioMeter, Stream};
+use super::Stream;
 use aimes_plugin_mirror_client::{is_html_content_type, looks_like_html, verify_sha256};
 use avs3a::header::{ChannelConfig, CodecProfile};
 use avs3a::{Av3aTrack, BuiltinDecoder, Mp4FrameReader, RuntimeAssets};
@@ -404,7 +404,6 @@ pub(super) struct Av3a {
     total: Option<Duration>,
     channel: Arc<Channel>,
     buf: VecDeque<f32>,
-    meter: AudioMeter,
     generation: u64,
     eof: bool,
 }
@@ -523,7 +522,6 @@ impl Av3a {
                     total,
                     channel,
                     buf: VecDeque::new(),
-                    meter: AudioMeter::default(),
                     generation: 0,
                     eof: false,
                 })
@@ -554,7 +552,6 @@ impl Iterator for Av3a {
             }
             match self.channel.recv() {
                 Some(Event::Chunk(samples)) => {
-                    self.meter.feed(&samples, OUTPUT_CHANNELS as u16, self.rate);
                     self.buf.extend(samples);
                 }
                 Some(Event::Ended) => {
@@ -606,7 +603,6 @@ impl Source for Av3a {
             0
         };
         self.buf.clear();
-        self.meter.reset();
         self.eof = false;
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;

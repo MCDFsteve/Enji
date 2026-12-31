@@ -33,7 +33,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
-        mpsc, Arc, Condvar, Mutex,
+        mpsc, Arc, Condvar, Mutex, OnceLock,
     },
     time::{Duration, Instant},
 };
@@ -61,6 +61,11 @@ const BEAT_LEAD: f64 = 0.12;
 /// Find the beat of what plays, or stop.
 pub fn follow_beat(on: bool) {
     FOLLOW_BEAT.store(on, Ordering::Relaxed);
+    if on {
+        beat_tap().wake();
+    } else if let Some(tap) = BEAT_TAP.get() {
+        tap.wake();
+    }
 }
 
 /// How many beats were told so far, and the last one.
@@ -76,6 +81,138 @@ pub fn beat() -> (u32, Beat) {
 /// volume.
 pub fn levels() -> (f32, f32) {
     (f32::from_bits(LEVEL.load(Ordering::Relaxed)), f32::from_bits(BASS.load(Ordering::Relaxed)))
+}
+
+/// Mono frames kept between the real-time callback and the beat analyzer
+/// thread: about 0.68 s at 96 kHz. A full ring drops new samples rather than
+/// blocking the callback.
+const BEAT_RING_LEN: usize = 1 << 16;
+const BEAT_RING_MASK: usize = BEAT_RING_LEN - 1;
+
+/// Rate and seek/song generation of the samples the callback is producing.
+/// The analyzer starts a fresh tempo read when either changes.
+static PLAYBACK_RATE: AtomicU32 = AtomicU32::new(44_100);
+static BEAT_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+struct BeatTap {
+    /// Packed `(generation as u32) << 32 | f32 bits` per mono sample.
+    slots: Box<[AtomicU64]>,
+    write: AtomicU64,
+    read: AtomicU64,
+    wake: Condvar,
+    wake_lock: Mutex<u64>,
+}
+
+impl BeatTap {
+    fn new() -> Self {
+        let slots = (0..BEAT_RING_LEN)
+            .map(|_| AtomicU64::new(0))
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
+        Self {
+            slots,
+            write: AtomicU64::new(0),
+            read: AtomicU64::new(0),
+            wake: Condvar::new(),
+            wake_lock: Mutex::new(0),
+        }
+    }
+
+    /// Called from the real-time callback: never blocks or allocates.
+    fn push(&self, generation: u64, sample: f32) {
+        let write = self.write.load(Ordering::Relaxed);
+        let read = self.read.load(Ordering::Acquire);
+        if write.wrapping_sub(read) >= BEAT_RING_LEN as u64 {
+            return;
+        }
+        let slot = (write as usize) & BEAT_RING_MASK;
+        let packed = ((generation & 0xffff_ffff) << 32) | u64::from(sample.to_bits());
+        self.slots[slot].store(packed, Ordering::Relaxed);
+        self.write.store(write.wrapping_add(1), Ordering::Release);
+    }
+
+    fn wake(&self) {
+        let mut seq = self.wake_lock.lock().unwrap_or_else(|e| e.into_inner());
+        *seq = seq.wrapping_add(1);
+        self.wake.notify_all();
+    }
+}
+
+static BEAT_TAP: OnceLock<Arc<BeatTap>> = OnceLock::new();
+
+fn beat_tap() -> &'static Arc<BeatTap> {
+    BEAT_TAP.get_or_init(|| {
+        let tap = Arc::new(BeatTap::new());
+        let worker = Arc::clone(&tap);
+        let _ = std::thread::Builder::new()
+            .name("enji-beats".into())
+            .spawn(move || run_beat_tap(worker));
+        tap
+    })
+}
+
+/// Called from the real-time callback. The ring itself is created ahead of
+/// time by [`follow_beat`] so this never allocates or spawns anything.
+fn beat_tap_push(generation: u64, sample: f32) {
+    if FOLLOW_BEAT.load(Ordering::Relaxed)
+        && let Some(tap) = BEAT_TAP.get()
+    {
+        tap.push(generation, sample);
+    }
+}
+
+/// Drains playback-paced mono samples and runs the beat analysis off the
+/// real-time thread. Publishes beats through the same atomics plugins read.
+fn run_beat_tap(tap: Arc<BeatTap>) {
+    let mut state: Option<(u64, u32, Beats)> = None;
+    let mut seen = 0u64;
+    loop {
+        if FOLLOW_BEAT.load(Ordering::Acquire) {
+            let generation = BEAT_GENERATION.load(Ordering::Acquire);
+            let rate = PLAYBACK_RATE.load(Ordering::Acquire);
+            if state.as_ref().is_none_or(|(at_generation, at_rate, _)| {
+                *at_generation != generation || *at_rate != rate
+            }) {
+                state = Some((generation, rate, Beats::new(rate.max(1), BEAT_LEAD)));
+            }
+            let write = tap.write.load(Ordering::Acquire);
+            let mut read = tap.read.load(Ordering::Relaxed);
+            let drained = read != write;
+            while read != write {
+                let slot = (read as usize) & BEAT_RING_MASK;
+                let packed = tap.slots[slot].load(Ordering::Relaxed);
+                read = read.wrapping_add(1);
+                if (packed >> 32) as u32 != generation as u32 {
+                    continue;
+                }
+                let sample = f32::from_bits(packed as u32);
+                if let Some((_, _, beats)) = state.as_mut()
+                    && let Some(beat) = beats.hear(sample)
+                {
+                    BEAT_STRENGTH.store(beat.strength.to_bits(), Ordering::Relaxed);
+                    BEAT_BPM.store(beat.bpm.to_bits(), Ordering::Relaxed);
+                    BEATS.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            tap.read.store(read, Ordering::Release);
+            let guard = tap.wake_lock.lock().unwrap_or_else(|e| e.into_inner());
+            // Follow playback closely while samples flow; while paused or idle,
+            // sleep longer instead of waking 125 times a second.
+            let wait = if drained { Duration::from_millis(8) } else { Duration::from_millis(100) };
+            drop(tap.wake.wait_timeout(guard, wait));
+        } else {
+            state = None;
+            let write = tap.write.load(Ordering::Acquire);
+            tap.read.store(write, Ordering::Release);
+            let guard = tap.wake_lock.lock().unwrap_or_else(|e| e.into_inner());
+            if *guard != seen {
+                seen = *guard;
+                continue;
+            }
+            seen = *guard;
+            drop(tap.wake.wait(guard));
+        }
+    }
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
@@ -1359,50 +1496,6 @@ impl TrackDecoder {
     }
 }
 
-/// Shared loudness and beat meter fed by both symphonia and AV3A sources.
-#[derive(Default)]
-pub(super) struct AudioMeter {
-    /// The low-pass filter of the low end, as it was after the last sample.
-    low: f32,
-    /// What follows the beat, while something listens for it.
-    beats: Option<Beats>,
-}
-
-impl AudioMeter {
-    pub(super) fn reset(&mut self) {
-        self.low = 0.0;
-        self.beats = None;
-    }
-
-    pub(super) fn feed(&mut self, samples: &[f32], channels: u16, rate: u32) {
-        let channels = channels.max(1) as usize;
-        let frames = samples.len() / channels;
-        if frames == 0 {
-            return;
-        }
-        let alpha = 1.0 - (-2.0 * std::f32::consts::PI * 150.0 / rate.max(1) as f32).exp();
-        if !FOLLOW_BEAT.load(Ordering::Relaxed) {
-            self.beats = None;
-        } else if self.beats.is_none() {
-            self.beats = Some(Beats::new(rate, BEAT_LEAD));
-        }
-        let (mut all, mut low) = (0.0f32, 0.0f32);
-        for frame in samples.chunks_exact(channels) {
-            let mono = frame.iter().sum::<f32>() / channels as f32;
-            self.low += alpha * (mono - self.low);
-            all += mono * mono;
-            low += self.low * self.low;
-            if let Some(beat) = self.beats.as_mut().and_then(|beats| beats.hear(mono)) {
-                BEAT_STRENGTH.store(beat.strength.to_bits(), Ordering::Relaxed);
-                BEAT_BPM.store(beat.bpm.to_bits(), Ordering::Relaxed);
-                BEATS.fetch_add(1, Ordering::Relaxed);
-            }
-        }
-        LEVEL.store((all / frames as f32).sqrt().to_bits(), Ordering::Relaxed);
-        BASS.store((low / frames as f32).sqrt().to_bits(), Ordering::Relaxed);
-    }
-}
-
 /// A song's samples as symphonia decodes them, for the output. A packet
 /// that does not decode is skipped; past a few in a row the song ends.
 struct Decoded {
@@ -1414,7 +1507,6 @@ struct Decoded {
     at: usize,
     /// Samples to drop after a seek, to land where it was asked.
     skip: usize,
-    meter: AudioMeter,
 }
 
 impl Decoded {
@@ -1431,7 +1523,6 @@ impl Decoded {
             samples: Vec::new(),
             at: 0,
             skip: 0,
-            meter: AudioMeter::default(),
         };
         // The first packet tells the real layout, which a stream may not
         // have said in its header.
@@ -1440,11 +1531,6 @@ impl Decoded {
     }
 
     /// The next packet of the track decoded; false at the end.
-    /// The loudness of the samples just decoded, and of their low end.
-    fn meter(&mut self) {
-        self.meter.feed(&self.samples, self.channels, self.rate);
-    }
-
     fn refill(&mut self) -> bool {
         let mut failures = 0;
         loop {
@@ -1466,7 +1552,6 @@ impl Decoded {
                     self.channels = spec.channels.count() as u16;
                     self.rate = spec.rate;
                     self.samples = buffer.samples().to_vec();
-                    self.meter();
                     self.at = self.skip.min(self.samples.len());
                     self.skip -= self.at;
                     if self.at < self.samples.len() {
@@ -1518,8 +1603,6 @@ impl Source for Decoded {
             .map_err(|e| rodio::source::SeekError::Other(Box::new(e)))?;
         self.input.codec.reset();
         self.samples.clear();
-        // The beat is found again from where it lands.
-        self.meter.reset();
         self.at = 0;
         self.skip = seeked.required_ts.saturating_sub(seeked.actual_ts) as usize * usize::from(self.channels);
         Ok(())
@@ -1974,6 +2057,236 @@ fn open_track(stream: &Stream) -> Result<TrackSource, String> {
     Decoded::open(stream).map(|decoded| TrackSource::Symphonia(Box::new(decoded)))
 }
 
+/// How many interleaved samples one decoded chunk holds (4096 stereo frames).
+const PCM_CHUNK_SAMPLES: usize = 8192;
+/// Decoded chunks buffered ahead of playback: about 1.3 s at 96 kHz stereo
+/// and 2.7 s at 44.1 kHz stereo, bounded so a long track never loads into RAM.
+const PCM_QUEUE_CHUNKS: usize = 32;
+
+struct PcmChunk {
+    generation: u64,
+    samples: Vec<f32>,
+}
+
+/// Playback-paced loudness (and optional beat tap) derived from the samples
+/// actually pulled by the output callback. Cheap enough for real-time use;
+/// beat detection itself runs on its own thread.
+struct PlaybackMeter {
+    channels: u16,
+    channel_at: u16,
+    frame_sum: f32,
+    low: f32,
+    alpha: f32,
+    energy: f32,
+    bass: f32,
+    frames: u32,
+}
+
+impl PlaybackMeter {
+    fn new(channels: u16, rate: u32) -> Self {
+        let channels = channels.max(1);
+        let rate = rate.max(1);
+        let alpha = 1.0 - (-2.0 * std::f32::consts::PI * 150.0 / rate as f32).exp();
+        Self { channels, channel_at: 0, frame_sum: 0.0, low: 0.0, alpha, energy: 0.0, bass: 0.0, frames: 0 }
+    }
+
+    fn reset(&mut self) {
+        self.channel_at = 0;
+        self.frame_sum = 0.0;
+        self.low = 0.0;
+        self.energy = 0.0;
+        self.bass = 0.0;
+        self.frames = 0;
+    }
+
+    #[inline]
+    fn push(&mut self, sample: f32, beat_generation: u64) {
+        self.frame_sum += sample;
+        self.channel_at += 1;
+        if self.channel_at < self.channels {
+            return;
+        }
+        let mono = self.frame_sum / f32::from(self.channels);
+        self.frame_sum = 0.0;
+        self.channel_at = 0;
+        self.low += self.alpha * (mono - self.low);
+        self.energy += mono * mono;
+        self.bass += self.low * self.low;
+        self.frames += 1;
+        if self.frames >= 1024 {
+            let frames = self.frames as f32;
+            LEVEL.store((self.energy / frames).sqrt().to_bits(), Ordering::Relaxed);
+            BASS.store((self.bass / frames).sqrt().to_bits(), Ordering::Relaxed);
+            self.energy = 0.0;
+            self.bass = 0.0;
+            self.frames = 0;
+        }
+        if FOLLOW_BEAT.load(Ordering::Relaxed) {
+            beat_tap_push(beat_generation, mono);
+        }
+    }
+}
+
+/// A non-blocking playback source over PCM decoded on its own thread. The
+/// real-time output callback only copies already-decoded samples, so disk
+/// I/O, network stream waits, codec work and beat detection never stall it.
+struct BufferedSource {
+    rx: mpsc::Receiver<PcmChunk>,
+    current: Vec<f32>,
+    at: usize,
+    generation: u64,
+    seek_generation: Arc<AtomicU64>,
+    seek_target: Arc<AtomicU64>,
+    beat_generation: u64,
+    meter: PlaybackMeter,
+    channels: u16,
+    rate: u32,
+    total: Option<Duration>,
+}
+
+impl BufferedSource {
+    fn spawn(mut source: TrackSource) -> Self {
+        let channels = source.channels();
+        let rate = source.sample_rate();
+        let total = source.total_duration();
+        PLAYBACK_RATE.store(rate.max(1), Ordering::Release);
+        let beat_generation = BEAT_GENERATION.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+        let seek_generation = Arc::new(AtomicU64::new(0));
+        let seek_target = Arc::new(AtomicU64::new(0));
+        let (tx, rx) = mpsc::sync_channel(PCM_QUEUE_CHUNKS);
+        // Prefetch one chunk on the control thread so the first callback
+        // already has samples; the producer then stays ahead in the background.
+        let mut current = Vec::with_capacity(PCM_CHUNK_SAMPLES);
+        let mut ended = false;
+        while current.len() < PCM_CHUNK_SAMPLES {
+            match source.next() {
+                Some(sample) => current.push(sample),
+                None => {
+                    ended = true;
+                    break;
+                }
+            }
+        }
+        if !ended {
+            let producer_generation = Arc::clone(&seek_generation);
+            let producer_target = Arc::clone(&seek_target);
+            let _ = std::thread::Builder::new()
+                .name("enji-decode".into())
+                .spawn(move || produce_pcm(source, tx, producer_generation, producer_target));
+        }
+        Self {
+            rx,
+            current,
+            at: 0,
+            generation: 0,
+            seek_generation,
+            seek_target,
+            beat_generation,
+            meter: PlaybackMeter::new(channels, rate),
+            channels,
+            rate,
+            total,
+        }
+    }
+}
+
+/// Decode loop: fills the bounded queue at its own pace, applies seeks
+/// requested by the output thread, and exits once the queue is closed.
+fn produce_pcm(
+    mut source: TrackSource,
+    tx: mpsc::SyncSender<PcmChunk>,
+    seek_generation: Arc<AtomicU64>,
+    seek_target: Arc<AtomicU64>,
+) {
+    let mut generation = 0u64;
+    loop {
+        let requested = seek_generation.load(Ordering::Acquire);
+        if requested != generation {
+            let seconds = f64::from_bits(seek_target.load(Ordering::Acquire)).max(0.0);
+            if source.try_seek(Duration::from_secs_f64(seconds)).is_err() {
+                return;
+            }
+            generation = requested;
+        }
+        let mut samples = Vec::with_capacity(PCM_CHUNK_SAMPLES);
+        while samples.len() < PCM_CHUNK_SAMPLES {
+            match source.next() {
+                Some(sample) => samples.push(sample),
+                None => break,
+            }
+        }
+        if samples.is_empty() {
+            return;
+        }
+        if tx.send(PcmChunk { generation, samples }).is_err() {
+            return;
+        }
+    }
+}
+
+impl Iterator for BufferedSource {
+    type Item = f32;
+
+    #[inline]
+    fn next(&mut self) -> Option<f32> {
+        loop {
+            if self.at < self.current.len() {
+                let sample = self.current[self.at];
+                self.at += 1;
+                self.meter.push(sample, self.beat_generation);
+                return Some(sample);
+            }
+            match self.rx.try_recv() {
+                Ok(chunk) => {
+                    if chunk.generation == self.generation {
+                        self.current = chunk.samples;
+                        self.at = 0;
+                    }
+                }
+                // The decoder is briefly behind (for example while a network
+                // stream or a seek is refilling): keep the device running
+                // with silence instead of blocking the real-time callback.
+                Err(mpsc::TryRecvError::Empty) => return Some(0.0),
+                Err(mpsc::TryRecvError::Disconnected) => return None,
+            }
+        }
+    }
+}
+
+impl Source for BufferedSource {
+    #[inline]
+    fn current_frame_len(&self) -> Option<usize> {
+        None
+    }
+
+    #[inline]
+    fn channels(&self) -> u16 {
+        self.channels
+    }
+
+    #[inline]
+    fn sample_rate(&self) -> u32 {
+        self.rate
+    }
+
+    #[inline]
+    fn total_duration(&self) -> Option<Duration> {
+        self.total
+    }
+
+    #[inline]
+    fn try_seek(&mut self, at: Duration) -> Result<(), rodio::source::SeekError> {
+        self.seek_target.store(at.as_secs_f64().to_bits(), Ordering::Release);
+        let generation = self.seek_generation.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+        self.generation = generation;
+        self.beat_generation = BEAT_GENERATION.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+        self.current.clear();
+        self.at = 0;
+        self.meter.reset();
+        Ok(())
+    }
+}
+
 impl Iterator for TrackSource {
     type Item = f32;
 
@@ -2049,6 +2362,7 @@ fn start_with_pause(
 ) -> Result<Sink, StartError> {
     let source = open_track(stream)
         .map_err(|e| StartError::Decode(format!("无法解码这首歌：{e}")))?;
+    let source = BufferedSource::spawn(source);
     let channels = source.channels();
     let rate = source.sample_rate();
     output
@@ -2816,5 +3130,76 @@ mod tests {
         println!("AV3A progressive stream: opened before the file was pushed, first second and a seek to 200 s decoded");
         drop(live);
         feeder.join().unwrap();
+    }
+
+    #[test]
+    fn buffered_source_hands_prefetched_pcm_to_the_output() {
+        let wav = tone();
+        let stream = Stream::new(Some(wav.len() as u64));
+        stream.push(&wav);
+        stream.finish();
+        let direct: Vec<f32> = Decoded::open(&stream).unwrap().take(4096).collect();
+        let mut buffered = super::BufferedSource::spawn(super::open_track(&stream).unwrap());
+        let played: Vec<f32> = (0..4096).map(|_| buffered.next().unwrap()).collect();
+        assert_eq!(direct, played);
+    }
+
+    #[test]
+    fn buffered_source_never_blocks_the_output_on_empty_or_closed_queue() {
+        use std::sync::{
+            Arc,
+            atomic::AtomicU64,
+        };
+        use std::time::{Duration, Instant};
+        let (tx, rx) = std::sync::mpsc::sync_channel(0);
+        let mut source = super::BufferedSource {
+            rx,
+            current: Vec::new(),
+            at: 0,
+            generation: 0,
+            seek_generation: Arc::new(AtomicU64::new(0)),
+            seek_target: Arc::new(AtomicU64::new(0)),
+            beat_generation: 0,
+            meter: super::PlaybackMeter::new(2, 48_000),
+            channels: 2,
+            rate: 48_000,
+            total: None,
+        };
+        let start = Instant::now();
+        assert_eq!(source.next(), Some(0.0));
+        assert!(start.elapsed() < Duration::from_millis(50), "empty queue must yield silence, not wait");
+        drop(tx);
+        assert_eq!(source.next(), None);
+    }
+
+    #[test]
+    fn buffered_source_seek_returns_immediately_and_resumes_decoding() {
+        use rodio::Source;
+        use std::time::{Duration, Instant};
+        let wav = tone();
+        let stream = Stream::new(Some(wav.len() as u64));
+        stream.push(&wav);
+        stream.finish();
+        let mut buffered = super::BufferedSource::spawn(super::open_track(&stream).unwrap());
+        let _: Vec<f32> = (0..2048).map(|_| buffered.next().unwrap()).collect();
+        let start = Instant::now();
+        buffered.try_seek(Duration::from_millis(1_000)).unwrap();
+        assert!(start.elapsed() < Duration::from_millis(50), "seek must be a quick request, not decode on the callback");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut heard = false;
+        let mut count = 0usize;
+        while count < 20_000 && Instant::now() < deadline {
+            if let Some(sample) = buffered.next() {
+                heard |= sample != 0.0;
+                count += 1;
+            } else {
+                break;
+            }
+            if count % 4096 == 0 {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        assert!(heard, "decoder did not resume after seek");
+        assert_eq!(count, 20_000, "source ended or stalled after seek");
     }
 }
