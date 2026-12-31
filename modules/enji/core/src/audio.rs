@@ -28,12 +28,13 @@ use symphonia::core::{
     units::Time,
 };
 use std::{
+    collections::VecDeque,
     fs::{self, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
-        mpsc, Arc, Condvar, Mutex, OnceLock,
+        mpsc, Arc, Condvar, Mutex, OnceLock, TryLockError,
     },
     time::{Duration, Instant},
 };
@@ -60,10 +61,15 @@ const BEAT_LEAD: f64 = 0.12;
 
 /// Find the beat of what plays, or stop.
 pub fn follow_beat(on: bool) {
-    FOLLOW_BEAT.store(on, Ordering::Relaxed);
+    let prev = FOLLOW_BEAT.swap(on, Ordering::AcqRel);
     if on {
-        beat_tap().wake();
-    } else if let Some(tap) = BEAT_TAP.get() {
+        let tap = beat_tap();
+        if !prev {
+            tap.wake();
+        }
+    } else if prev
+        && let Some(tap) = BEAT_TAP.get()
+    {
         tap.wake();
     }
 }
@@ -135,6 +141,11 @@ impl BeatTap {
         let mut seq = self.wake_lock.lock().unwrap_or_else(|e| e.into_inner());
         *seq = seq.wrapping_add(1);
         self.wake.notify_all();
+    }
+
+    #[cfg(test)]
+    fn wake_count(&self) -> u64 {
+        *self.wake_lock.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -2057,15 +2068,93 @@ fn open_track(stream: &Stream) -> Result<TrackSource, String> {
     Decoded::open(stream).map(|decoded| TrackSource::Symphonia(Box::new(decoded)))
 }
 
-/// How many interleaved samples one decoded chunk holds (4096 stereo frames).
-const PCM_CHUNK_SAMPLES: usize = 8192;
-/// Decoded chunks buffered ahead of playback: about 1.3 s at 96 kHz stereo
-/// and 2.7 s at 44.1 kHz stereo, bounded so a long track never loads into RAM.
+/// Target interleaved samples per decoded chunk (about 4096 stereo frames).
+/// Rounded down to a whole frame for the track's channel count so no chunk
+/// ever splits a multi-channel frame.
+const PCM_CHUNK_TARGET_SAMPLES: usize = 8192;
+/// Decoded chunks buffered ahead of playback: about 1.37 s at 96 kHz stereo
+/// and 2.97 s at 44.1 kHz stereo, bounded so a long track never loads into RAM.
 const PCM_QUEUE_CHUNKS: usize = 32;
+/// Maximum reusable PCM buffers in flight: queue capacity + 1 active consumer
+/// chunk + 1 in-flight producer chunk. Keeping `recycled` pre-allocated to this
+/// bound avoids both allocations and frees on the real-time audio callback.
+const PCM_RECYCLE_CAP: usize = PCM_QUEUE_CHUNKS + 2;
 
-struct PcmChunk {
-    generation: u64,
-    samples: Vec<f32>,
+fn chunk_samples_for(channels: u16) -> usize {
+    let channels = usize::from(channels.max(1));
+    (PCM_CHUNK_TARGET_SAMPLES / channels).max(1) * channels
+}
+
+enum QueueItem {
+    Chunk { generation: u64, samples: Vec<f32> },
+    Eof { generation: u64 },
+}
+
+struct QueueState {
+    ready: VecDeque<QueueItem>,
+    recycled: Vec<Vec<f32>>,
+    seek_generation: u64,
+    seek_target: Duration,
+    stopped: bool,
+    exited: bool,
+}
+
+struct DecodeShared {
+    state: Mutex<QueueState>,
+    producer_cv: Condvar,
+    exit_cv: Condvar,
+    /// Whole silent frames injected during queue underruns or async seek
+    /// refills for the current seek generation; subtracted from `Sink::get_pos`.
+    underrun_frames: AtomicU64,
+    rate: u32,
+}
+
+impl DecodeShared {
+    fn stop(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.stopped = true;
+        self.producer_cv.notify_all();
+    }
+}
+
+/// Control handle held by the audio thread to adjust reported position for
+/// underrun silence and to wait for the decoder thread to close file handles.
+struct DecoderHandle {
+    shared: Arc<DecodeShared>,
+}
+
+impl DecoderHandle {
+    fn underrun_duration(&self) -> Duration {
+        let frames = self.shared.underrun_frames.load(Ordering::Acquire);
+        if frames == 0 {
+            return Duration::ZERO;
+        }
+        Duration::from_secs_f64(frames as f64 / f64::from(self.shared.rate.max(1)))
+    }
+
+    fn stop(&self) {
+        self.shared.stop();
+    }
+
+    fn stop_and_wait(&self, timeout: Duration) {
+        self.shared.stop();
+        let deadline = Instant::now() + timeout;
+        let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        while !state.exited {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            let (next, wait_res) = self
+                .shared
+                .exit_cv
+                .wait_timeout(state, remaining)
+                .unwrap_or_else(|e| e.into_inner());
+            state = next;
+            if wait_res.timed_out() {
+                break;
+            }
+        }
+    }
 }
 
 /// Playback-paced loudness (and optional beat tap) derived from the samples
@@ -2131,12 +2220,14 @@ impl PlaybackMeter {
 /// real-time output callback only copies already-decoded samples, so disk
 /// I/O, network stream waits, codec work and beat detection never stall it.
 struct BufferedSource {
-    rx: mpsc::Receiver<PcmChunk>,
+    shared: Arc<DecodeShared>,
     current: Vec<f32>,
     at: usize,
+    /// Remaining silent samples in the current underrun frame so a multi-channel
+    /// stream never shifts phase when audio resumes.
+    silent_remaining: u16,
+    eof: bool,
     generation: u64,
-    seek_generation: Arc<AtomicU64>,
-    seek_target: Arc<AtomicU64>,
     beat_generation: u64,
     meter: PlaybackMeter,
     channels: u16,
@@ -2145,81 +2236,186 @@ struct BufferedSource {
 }
 
 impl BufferedSource {
-    fn spawn(mut source: TrackSource) -> Self {
-        let channels = source.channels();
-        let rate = source.sample_rate();
+    fn spawn(mut source: TrackSource, prefetch: bool) -> (Self, DecoderHandle) {
+        let channels = source.channels().max(1);
+        let rate = source.sample_rate().max(1);
         let total = source.total_duration();
-        PLAYBACK_RATE.store(rate.max(1), Ordering::Release);
+        let chunk_samples = chunk_samples_for(channels);
+        PLAYBACK_RATE.store(rate, Ordering::Release);
         let beat_generation = BEAT_GENERATION.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
-        let seek_generation = Arc::new(AtomicU64::new(0));
-        let seek_target = Arc::new(AtomicU64::new(0));
-        let (tx, rx) = mpsc::sync_channel(PCM_QUEUE_CHUNKS);
-        // Prefetch one chunk on the control thread so the first callback
-        // already has samples; the producer then stays ahead in the background.
-        let mut current = Vec::with_capacity(PCM_CHUNK_SAMPLES);
+        // Prefetch one frame-aligned chunk on the control thread when starting
+        // from the beginning so the first callback already has samples; skipped
+        // on route restoration when an immediate seek follows.
+        let mut current = if prefetch {
+            Vec::with_capacity(chunk_samples)
+        } else {
+            Vec::new()
+        };
         let mut ended = false;
-        while current.len() < PCM_CHUNK_SAMPLES {
-            match source.next() {
-                Some(sample) => current.push(sample),
-                None => {
-                    ended = true;
-                    break;
+        if prefetch {
+            while current.len() < chunk_samples {
+                match source.next() {
+                    Some(sample) => current.push(sample),
+                    None => {
+                        ended = true;
+                        break;
+                    }
                 }
             }
+            let ch = usize::from(channels);
+            let aligned_len = (current.len() / ch) * ch;
+            current.truncate(aligned_len);
         }
-        if !ended {
-            let producer_generation = Arc::clone(&seek_generation);
-            let producer_target = Arc::clone(&seek_target);
-            let _ = std::thread::Builder::new()
-                .name("enji-decode".into())
-                .spawn(move || produce_pcm(source, tx, producer_generation, producer_target));
+        let mut ready = VecDeque::with_capacity(PCM_QUEUE_CHUNKS + 1);
+        if ended {
+            ready.push_back(QueueItem::Eof { generation: 0 });
         }
-        Self {
-            rx,
+        let shared = Arc::new(DecodeShared {
+            state: Mutex::new(QueueState {
+                ready,
+                recycled: Vec::with_capacity(PCM_RECYCLE_CAP),
+                seek_generation: 0,
+                seek_target: Duration::ZERO,
+                stopped: false,
+                exited: false,
+            }),
+            producer_cv: Condvar::new(),
+            exit_cv: Condvar::new(),
+            underrun_frames: AtomicU64::new(0),
+            rate,
+        });
+        let worker_shared = Arc::clone(&shared);
+        if std::thread::Builder::new()
+            .name("enji-decode".into())
+            .spawn(move || produce_pcm(source, worker_shared, chunk_samples, 0, ended))
+            .is_err()
+        {
+            let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.exited = true;
+        }
+        let handle = DecoderHandle {
+            shared: Arc::clone(&shared),
+        };
+        let buffered = Self {
+            shared,
             current,
             at: 0,
+            silent_remaining: 0,
+            eof: false,
             generation: 0,
-            seek_generation,
-            seek_target,
             beat_generation,
             meter: PlaybackMeter::new(channels, rate),
             channels,
             rate,
             total,
-        }
+        };
+        (buffered, handle)
+    }
+
+    #[inline]
+    fn emit_silent_frame(&mut self) -> f32 {
+        self.shared.underrun_frames.fetch_add(1, Ordering::Relaxed);
+        self.silent_remaining = self.channels.saturating_sub(1);
+        self.meter.push(0.0, self.beat_generation);
+        0.0
     }
 }
 
-/// Decode loop: fills the bounded queue at its own pace, applies seeks
-/// requested by the output thread, and exits once the queue is closed.
+impl Drop for BufferedSource {
+    fn drop(&mut self) {
+        self.shared.stop();
+    }
+}
+
+/// Decode thread entry: drops `source` (closing any OS file handle) BEFORE
+/// setting `exited` and waking `stop_sync`, even if the loop unwinds.
 fn produce_pcm(
-    mut source: TrackSource,
-    tx: mpsc::SyncSender<PcmChunk>,
-    seek_generation: Arc<AtomicU64>,
-    seek_target: Arc<AtomicU64>,
+    source: TrackSource,
+    shared: Arc<DecodeShared>,
+    chunk_samples: usize,
+    generation: u64,
+    eof: bool,
 ) {
-    let mut generation = 0u64;
-    loop {
-        let requested = seek_generation.load(Ordering::Acquire);
-        if requested != generation {
-            let seconds = f64::from_bits(seek_target.load(Ordering::Acquire)).max(0.0);
-            if source.try_seek(Duration::from_secs_f64(seconds)).is_err() {
-                return;
-            }
-            generation = requested;
+    struct ExitGuard(Arc<DecodeShared>);
+    impl Drop for ExitGuard {
+        fn drop(&mut self) {
+            let mut state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.exited = true;
+            self.0.exit_cv.notify_all();
         }
-        let mut samples = Vec::with_capacity(PCM_CHUNK_SAMPLES);
-        while samples.len() < PCM_CHUNK_SAMPLES {
+    }
+    let _guard = ExitGuard(Arc::clone(&shared));
+    run_decode_loop(source, &shared, chunk_samples, generation, eof);
+}
+
+/// Decode loop: fills the bounded queue at its own pace, applies seeks even
+/// after reaching EOF or while paused, and exits only when stopped.
+fn run_decode_loop(
+    mut source: TrackSource,
+    shared: &DecodeShared,
+    chunk_samples: usize,
+    mut generation: u64,
+    mut eof: bool,
+) {
+    let channels = usize::from(source.channels().max(1));
+    loop {
+        let (pending_seek, mut samples) = {
+            let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                if state.stopped {
+                    return;
+                }
+                if state.seek_generation != generation {
+                    break (Some((state.seek_generation, state.seek_target)), Vec::new());
+                }
+                if eof || state.ready.len() >= PCM_QUEUE_CHUNKS {
+                    state = shared.producer_cv.wait(state).unwrap_or_else(|e| e.into_inner());
+                    continue;
+                }
+                let buf = state
+                    .recycled
+                    .pop()
+                    .unwrap_or_else(|| Vec::with_capacity(chunk_samples));
+                break (None, buf);
+            }
+        };
+
+        if let Some((target_gen, target)) = pending_seek {
+            generation = target_gen;
+            // Ignore transient seek errors rather than terminating the decoder
+            // thread: the next `source.next()` either continues or emits EOF
+            // for `generation`, and any subsequent seek still recovers cleanly.
+            let _ = source.try_seek(target);
+            eof = false;
+            continue;
+        }
+
+        samples.clear();
+        while samples.len() < chunk_samples {
             match source.next() {
                 Some(sample) => samples.push(sample),
                 None => break,
             }
         }
-        if samples.is_empty() {
+        let aligned_len = (samples.len() / channels) * channels;
+        samples.truncate(aligned_len);
+
+        let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.stopped {
             return;
         }
-        if tx.send(PcmChunk { generation, samples }).is_err() {
-            return;
+        if state.seek_generation != generation {
+            samples.clear();
+            if state.recycled.len() < PCM_RECYCLE_CAP {
+                state.recycled.push(samples);
+            }
+            continue;
+        }
+        if samples.is_empty() {
+            eof = true;
+            state.ready.push_back(QueueItem::Eof { generation });
+        } else {
+            state.ready.push_back(QueueItem::Chunk { generation, samples });
         }
     }
 }
@@ -2236,18 +2432,77 @@ impl Iterator for BufferedSource {
                 self.meter.push(sample, self.beat_generation);
                 return Some(sample);
             }
-            match self.rx.try_recv() {
-                Ok(chunk) => {
-                    if chunk.generation == self.generation {
-                        self.current = chunk.samples;
+            if self.silent_remaining > 0 {
+                self.silent_remaining -= 1;
+                self.meter.push(0.0, self.beat_generation);
+                return Some(0.0);
+            }
+            if self.eof {
+                return None;
+            }
+            match self.shared.state.try_lock() {
+                Ok(mut state) => {
+                    let mut freed = false;
+                    if self.current.capacity() > 0 {
+                        let mut old = std::mem::take(&mut self.current);
+                        old.clear();
+                        if state.recycled.len() < PCM_RECYCLE_CAP {
+                            state.recycled.push(old);
+                        }
                         self.at = 0;
+                        freed = true;
                     }
+                    let mut found_chunk = None;
+                    let mut hit_eof = false;
+                    while let Some(item) = state.ready.pop_front() {
+                        freed = true;
+                        match item {
+                            QueueItem::Chunk { generation, mut samples } => {
+                                if generation == self.generation {
+                                    found_chunk = Some(samples);
+                                    break;
+                                }
+                                samples.clear();
+                                if state.recycled.len() < PCM_RECYCLE_CAP {
+                                    state.recycled.push(samples);
+                                }
+                            }
+                            QueueItem::Eof { generation } => {
+                                if generation == self.generation {
+                                    hit_eof = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    let exited = state.exited;
+                    drop(state);
+                    if freed {
+                        self.shared.producer_cv.notify_one();
+                    }
+                    if let Some(samples) = found_chunk {
+                        self.current = samples;
+                        self.at = 0;
+                        continue;
+                    }
+                    if hit_eof || exited {
+                        self.eof = true;
+                        return None;
+                    }
+                    // The decoder is briefly behind (for example while a network
+                    // stream or a seek is refilling): emit a whole silent frame
+                    // instead of blocking the real-time callback.
+                    return Some(self.emit_silent_frame());
                 }
-                // The decoder is briefly behind (for example while a network
-                // stream or a seek is refilling): keep the device running
-                // with silence instead of blocking the real-time callback.
-                Err(mpsc::TryRecvError::Empty) => return Some(0.0),
-                Err(mpsc::TryRecvError::Disconnected) => return None,
+                Err(TryLockError::WouldBlock) => {
+                    return Some(self.emit_silent_frame());
+                }
+                Err(TryLockError::Poisoned(poisoned)) => {
+                    let mut state = poisoned.into_inner();
+                    state.stopped = true;
+                    self.eof = true;
+                    return None;
+                }
             }
         }
     }
@@ -2276,13 +2531,34 @@ impl Source for BufferedSource {
 
     #[inline]
     fn try_seek(&mut self, at: Duration) -> Result<(), rodio::source::SeekError> {
-        self.seek_target.store(at.as_secs_f64().to_bits(), Ordering::Release);
-        let generation = self.seek_generation.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
-        self.generation = generation;
+        self.generation = self.generation.wrapping_add(1);
         self.beat_generation = BEAT_GENERATION.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
-        self.current.clear();
         self.at = 0;
+        self.silent_remaining = 0;
+        self.eof = false;
         self.meter.reset();
+        self.shared.underrun_frames.store(0, Ordering::Release);
+        {
+            let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            if self.current.capacity() > 0 {
+                let mut old = std::mem::take(&mut self.current);
+                old.clear();
+                if state.recycled.len() < PCM_RECYCLE_CAP {
+                    state.recycled.push(old);
+                }
+            }
+            while let Some(item) = state.ready.pop_front() {
+                if let QueueItem::Chunk { mut samples, .. } = item {
+                    samples.clear();
+                    if state.recycled.len() < PCM_RECYCLE_CAP {
+                        state.recycled.push(samples);
+                    }
+                }
+            }
+            state.seek_generation = self.generation;
+            state.seek_target = at;
+        }
+        self.shared.producer_cv.notify_one();
         Ok(())
     }
 }
@@ -2349,6 +2625,14 @@ where
     }
 }
 
+fn playback_position(sink: &Sink, decoder: Option<&DecoderHandle>) -> Duration {
+    let raw = sink.get_pos();
+    match decoder {
+        Some(handle) => raw.saturating_sub(handle.underrun_duration()),
+        None => raw,
+    }
+}
+
 /// `stream` playing on `output` from its start. Choose the gain only after
 /// the output route is known: a requested USB route may really have fallen back.
 /// Configure and append the source before registering the queue with the mixer
@@ -2359,18 +2643,20 @@ fn start_with_pause(
     volume: f32,
     gain_db: f32,
     start_paused: bool,
-) -> Result<Sink, StartError> {
+    prefetch: bool,
+) -> Result<(Sink, DecoderHandle), StartError> {
     let source = open_track(stream)
         .map_err(|e| StartError::Decode(format!("无法解码这首歌：{e}")))?;
-    let source = BufferedSource::spawn(source);
+    let (source, handle) = BufferedSource::spawn(source, prefetch);
     let channels = source.channels();
     let rate = source.sample_rate();
-    output
+    let sink = output
         .attach_track(channels, rate, |sink, bit_perfect| {
             let effective_gain = routed_gain(gain_db, bit_perfect);
             append_track(sink, source, volume, effective_gain, start_paused);
         })
-        .map_err(StartError::Output)
+        .map_err(StartError::Output)?;
+    Ok((sink, handle))
 }
 
 /// Starts `stream` at `at` on what `output` gives now, preserving `paused`.
@@ -2381,9 +2667,9 @@ fn restore_on(
     gain_db: f32,
     at: Duration,
     paused: bool,
-) -> Result<Sink, StartError> {
-    let sink = start_with_pause(output, stream, volume, gain_db, true)?;
+) -> Result<(Sink, DecoderHandle), StartError> {
     let need_seek = !at.is_zero();
+    let (sink, handle) = start_with_pause(output, stream, volume, gain_db, true, !need_seek)?;
     let mute_during_seek = paused || need_seek;
     if mute_during_seek {
         output.mute(true);
@@ -2401,7 +2687,7 @@ fn restore_on(
     if mute_during_seek {
         output.mute(false);
     }
-    Ok(sink)
+    Ok((sink, handle))
 }
 
 fn run(
@@ -2426,6 +2712,7 @@ fn run(
     };
     let _ = output.set_exclusive(exclusive);
     let mut sink: Option<Sink> = None;
+    let mut decoder: Option<DecoderHandle> = None;
     let mut current: Option<u64> = None;
     // What plays, to start it again on another output.
     let mut song: Option<Stream> = None;
@@ -2439,15 +2726,19 @@ fn run(
         match commands.recv_timeout(Duration::from_millis(30)) {
             Ok(Command::Play(token, stream, requested)) => {
                 sink = None;
+                if let Some(old) = decoder.take() {
+                    old.stop();
+                }
                 current = None;
                 song = None;
                 suspended = None;
                 gain_db = requested;
                 output.refresh_before_play();
-                match start_with_pause(&mut output, &stream, volume, gain_db, false) {
-                    Ok(next) => {
+                match start_with_pause(&mut output, &stream, volume, gain_db, false, true) {
+                    Ok((next, handle)) => {
                         let woke = output.wake();
                         sink = Some(next);
+                        decoder = Some(handle);
                         current = Some(token);
                         song = Some(stream);
                         output.mark_missing(false);
@@ -2523,6 +2814,9 @@ fn run(
                     if output.is_broken() {
                         let paused = active.is_paused();
                         drop(active);
+                        if let Some(old) = decoder.take() {
+                            old.stop();
+                        }
                         output.release();
                         suspended = Some(Suspended { at: target, paused });
                         moving = true;
@@ -2566,6 +2860,9 @@ fn run(
                 if sink.take().is_some() {
                     output.rest();
                 }
+                if let Some(old) = decoder.take() {
+                    old.stop();
+                }
                 if output.is_broken() {
                     output.release();
                 }
@@ -2580,12 +2877,17 @@ fn run(
                 if sink.take().is_some() {
                     output.rest();
                 }
+                if let Some(stream) = song.take() {
+                    stream.cancel();
+                }
+                if let Some(old) = decoder.take() {
+                    old.stop_and_wait(Duration::from_secs(1));
+                }
                 if output.is_broken() {
                     output.release();
                 }
                 output.mark_missing(false);
                 current = None;
-                song = None;
                 suspended = None;
                 missing_since = None;
                 no_output_reported = false;
@@ -2614,10 +2916,13 @@ fn run(
             {
                 let target = if let Some(old) = sink.take() {
                     let state = Suspended {
-                        at: old.get_pos(),
+                        at: playback_position(&old, decoder.as_ref()),
                         paused: old.is_paused(),
                     };
                     drop(old);
+                    if let Some(old_decoder) = decoder.take() {
+                        old_decoder.stop();
+                    }
                     Some(state)
                 } else {
                     suspended
@@ -2625,8 +2930,9 @@ fn run(
                 if let Some(target) = target {
                     output.release();
                     match restore_on(&mut output, stream, volume, gain_db, target.at, target.paused) {
-                        Ok(next) => {
+                        Ok((next, handle)) => {
                             sink = Some(next);
+                            decoder = Some(handle);
                             suspended = None;
                             output.mark_missing(false);
                             missing_since = None;
@@ -2675,7 +2981,7 @@ fn run(
             output.report(&mut now, current.is_some());
             match &sink {
                 Some(sink) => {
-                    now.position = sink.get_pos().as_secs_f64();
+                    now.position = playback_position(sink, decoder.as_ref()).as_secs_f64();
                     now.playing = !sink.is_paused() && !sink.empty();
                     if sink.empty()
                         && !output.is_broken()
@@ -2697,6 +3003,9 @@ fn run(
             now.effective_gain_db = if current.is_some() { routed_gain(gain_db, now.bit_perfect_bypass) } else { 0.0 };
         }
         if ended {
+            if let Some(old) = decoder.take() {
+                old.stop();
+            }
             output.rest();
         }
     }
@@ -3134,42 +3443,100 @@ mod tests {
 
     #[test]
     fn buffered_source_hands_prefetched_pcm_to_the_output() {
+        use std::time::{Duration, Instant};
         let wav = tone();
         let stream = Stream::new(Some(wav.len() as u64));
         stream.push(&wav);
         stream.finish();
-        let direct: Vec<f32> = Decoded::open(&stream).unwrap().take(4096).collect();
-        let mut buffered = super::BufferedSource::spawn(super::open_track(&stream).unwrap());
-        let played: Vec<f32> = (0..4096).map(|_| buffered.next().unwrap()).collect();
+        // Pull more than one chunk (8192 samples) so this verifies both the
+        // initial prefetch and chunks transferred across `enji-decode`.
+        let sample_count = 20_000usize;
+        let direct: Vec<f32> = Decoded::open(&stream).unwrap().take(sample_count).collect();
+        let (mut buffered, handle) = super::BufferedSource::spawn(super::open_track(&stream).unwrap(), true);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if buffered.shared.state.lock().unwrap().ready.len() >= 3 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let played: Vec<f32> = (0..sample_count).map(|_| buffered.next().unwrap()).collect();
         assert_eq!(direct, played);
+        assert_eq!(handle.underrun_duration(), Duration::ZERO);
     }
 
     #[test]
-    fn buffered_source_never_blocks_the_output_on_empty_or_closed_queue() {
+    fn buffered_source_never_blocks_and_preserves_channel_alignment() {
+        use std::collections::VecDeque;
         use std::sync::{
-            Arc,
-            atomic::AtomicU64,
+            atomic::{AtomicU64, Ordering},
+            Arc, Condvar, Mutex,
         };
         use std::time::{Duration, Instant};
-        let (tx, rx) = std::sync::mpsc::sync_channel(0);
-        let mut source = super::BufferedSource {
-            rx,
-            current: Vec::new(),
-            at: 0,
-            generation: 0,
-            seek_generation: Arc::new(AtomicU64::new(0)),
-            seek_target: Arc::new(AtomicU64::new(0)),
-            beat_generation: 0,
-            meter: super::PlaybackMeter::new(2, 48_000),
-            channels: 2,
-            rate: 48_000,
-            total: None,
+
+        let make_empty = |channels: u16, rate: u32| {
+            let shared = Arc::new(super::DecodeShared {
+                state: Mutex::new(super::QueueState {
+                    ready: VecDeque::new(),
+                    recycled: Vec::with_capacity(super::PCM_RECYCLE_CAP),
+                    seek_generation: 0,
+                    seek_target: Duration::ZERO,
+                    stopped: false,
+                    exited: false,
+                }),
+                producer_cv: Condvar::new(),
+                exit_cv: Condvar::new(),
+                underrun_frames: AtomicU64::new(0),
+                rate,
+            });
+            let source = super::BufferedSource {
+                shared: Arc::clone(&shared),
+                current: Vec::new(),
+                at: 0,
+                silent_remaining: 0,
+                eof: false,
+                generation: 0,
+                beat_generation: 0,
+                meter: super::PlaybackMeter::new(channels, rate),
+                channels,
+                rate,
+                total: None,
+            };
+            (source, shared)
         };
+
+        // Stereo underrun must complete the full 2-sample silent frame before
+        // pulling the newly arrived chunk, preventing permanent L/R swap.
+        let (mut stereo, shared) = make_empty(2, 48_000);
         let start = Instant::now();
-        assert_eq!(source.next(), Some(0.0));
+        assert_eq!(stereo.next(), Some(0.0));
         assert!(start.elapsed() < Duration::from_millis(50), "empty queue must yield silence, not wait");
-        drop(tx);
-        assert_eq!(source.next(), None);
+        assert_eq!(shared.underrun_frames.load(Ordering::Acquire), 1);
+
+        shared.state.lock().unwrap().ready.push_back(super::QueueItem::Chunk {
+            generation: 0,
+            samples: vec![0.5, -0.5, 0.25, -0.25],
+        });
+        assert_eq!(stereo.next(), Some(0.0), "second channel of underrun frame must stay silent");
+        let resumed: Vec<f32> = (0..4).map(|_| stereo.next().unwrap()).collect();
+        assert_eq!(resumed, vec![0.5, -0.5, 0.25, -0.25]);
+
+        shared.state.lock().unwrap().ready.push_back(super::QueueItem::Eof { generation: 0 });
+        assert_eq!(stereo.next(), None);
+
+        // 5.1 (6-channel): chunk size stays frame-aligned and underrun emits all 6 channels.
+        assert_eq!(super::chunk_samples_for(6) % 6, 0);
+        assert_eq!(super::chunk_samples_for(6), 8190);
+        let (mut surround, shared6) = make_empty(6, 48_000);
+        assert_eq!(surround.next(), Some(0.0));
+        shared6.state.lock().unwrap().ready.push_back(super::QueueItem::Chunk {
+            generation: 0,
+            samples: vec![0.1, 0.2, 0.3, 0.4, 0.5, 0.6],
+        });
+        let rest_of_silent_frame: Vec<f32> = (0..5).map(|_| surround.next().unwrap()).collect();
+        assert_eq!(rest_of_silent_frame, vec![0.0; 5]);
+        let next_frame: Vec<f32> = (0..6).map(|_| surround.next().unwrap()).collect();
+        assert_eq!(next_frame, vec![0.1, 0.2, 0.3, 0.4, 0.5, 0.6]);
     }
 
     #[test]
@@ -3180,26 +3547,115 @@ mod tests {
         let stream = Stream::new(Some(wav.len() as u64));
         stream.push(&wav);
         stream.finish();
-        let mut buffered = super::BufferedSource::spawn(super::open_track(&stream).unwrap());
+        let (mut buffered, _handle) = super::BufferedSource::spawn(super::open_track(&stream).unwrap(), true);
         let _: Vec<f32> = (0..2048).map(|_| buffered.next().unwrap()).collect();
         let start = Instant::now();
         buffered.try_seek(Duration::from_millis(1_000)).unwrap();
         assert!(start.elapsed() < Duration::from_millis(50), "seek must be a quick request, not decode on the callback");
         let deadline = Instant::now() + Duration::from_secs(2);
-        let mut heard = false;
-        let mut count = 0usize;
-        while count < 20_000 && Instant::now() < deadline {
+        let mut collected = Vec::with_capacity(20_000);
+        while collected.len() < 20_000 && Instant::now() < deadline {
             if let Some(sample) = buffered.next() {
-                heard |= sample != 0.0;
-                count += 1;
+                collected.push(sample);
             } else {
                 break;
             }
-            if count % 4096 == 0 {
+            if collected.len() % 4096 == 0 {
                 std::thread::sleep(Duration::from_millis(2));
             }
         }
-        assert!(heard, "decoder did not resume after seek");
-        assert_eq!(count, 20_000, "source ended or stalled after seek");
+        assert_eq!(collected.len(), 20_000, "source ended or stalled after seek");
+        assert!(collected.iter().any(|&s| s != 0.0), "decoder did not resume after seek");
+        let swapped = collected
+            .chunks_exact(2)
+            .filter(|frame| (frame[1] - frame[0] / 2.0).abs() > 0.01)
+            .count();
+        assert_eq!(swapped, 0, "channel alignment broke across async seek refill");
+    }
+
+    #[test]
+    fn buffered_source_seek_recovers_after_decoder_reaches_eof() {
+        use rodio::Source;
+        use std::time::{Duration, Instant};
+        let wav = tone();
+        let stream = Stream::new(Some(wav.len() as u64));
+        stream.push(&wav);
+        stream.finish();
+        let (mut buffered, _handle) = super::BufferedSource::spawn(super::open_track(&stream).unwrap(), true);
+
+        // Wait until the background decoder finishes the entire 2-second WAV
+        // and enqueues EOF while playback is still near the beginning.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut reached_eof = false;
+        while Instant::now() < deadline {
+            let state = buffered.shared.state.lock().unwrap();
+            if state.ready.iter().any(|item| matches!(item, super::QueueItem::Eof { generation: 0 })) {
+                reached_eof = true;
+                break;
+            }
+            drop(state);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(reached_eof, "background decoder did not reach EOF in time");
+
+        let _: Vec<f32> = (0..1024).map(|_| buffered.next().unwrap()).collect();
+        buffered.try_seek(Duration::from_millis(500)).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            let state = buffered.shared.state.lock().unwrap();
+            if state.ready.iter().any(|item| matches!(item, super::QueueItem::Chunk { generation: 1, .. })) {
+                break;
+            }
+            drop(state);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+
+        let after: Vec<f32> = (0..16_384).map(|_| buffered.next().expect("must not end early after seek")).collect();
+        assert!(after.iter().any(|&s| s != 0.0), "no audio decoded after seeking back from EOF");
+        let swapped = after
+            .chunks_exact(2)
+            .filter(|frame| (frame[1] - frame[0] / 2.0).abs() > 0.01)
+            .count();
+        assert_eq!(swapped, 0, "channel alignment broke after seeking back from EOF");
+    }
+
+    #[test]
+    fn buffered_source_stop_and_wait_releases_decoder_and_file_handle() {
+        use std::time::Duration;
+        let wav = tone();
+        let path = std::env::temp_dir().join(format!(
+            "enji-buffered-stop-test-{}-{:016x}.wav",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        std::fs::write(&path, &wav).unwrap();
+
+        let stream = Stream::from_local(path.clone(), wav.len() as u64);
+        let (_buffered, handle) = super::BufferedSource::spawn(super::open_track(&stream).unwrap(), true);
+        handle.stop_and_wait(Duration::from_secs(1));
+        assert!(handle.shared.state.lock().unwrap().exited, "decoder thread did not exit on stop_and_wait");
+
+        drop(stream);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn follow_beat_only_wakes_on_state_change() {
+        super::follow_beat(true);
+        let tap = super::BEAT_TAP.get().expect("beat tap initialized");
+        let after_on = tap.wake_count();
+        for _ in 0..5 {
+            super::follow_beat(true);
+        }
+        assert_eq!(tap.wake_count(), after_on, "repeated follow_beat(true) must not wake worker");
+
+        super::follow_beat(false);
+        let after_off = tap.wake_count();
+        assert_eq!(after_off, after_on + 1);
+        for _ in 0..5 {
+            super::follow_beat(false);
+        }
+        assert_eq!(tap.wake_count(), after_off, "repeated follow_beat(false) must not wake worker");
     }
 }
