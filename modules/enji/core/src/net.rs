@@ -448,6 +448,7 @@ pub fn initial_state() -> State {
     enji_kit::set_real_ip(state.real_ip_enabled, &state.real_ip);
     #[cfg(not(test))]
     {
+        store::clear_report_cookie_file();
         let accounts_vault = accounts::AccountVault::load();
         let active_uid = accounts_vault.active().map_or(0, |a| a.uid);
         let account_list = accounts_vault.to_protocol(active_uid);
@@ -4691,10 +4692,16 @@ impl Worker {
                 let Some(url) = self.report_urls.get(&year).cloned() else {
                     return self.shared.fail("暂时找不到这一年的年度听歌报告");
                 };
+                let Some(cookie) = enji_kit::cookie().or_else(store::cookie) else {
+                    return self.shared.fail("登录后才能看年度听歌报告");
+                };
+                let file = match store::write_report_cookie_file(&cookie) {
+                    Ok(path) => path.to_string_lossy().to_string(),
+                    Err(e) => return self.shared.fail(format!("无法准备年度听歌报告凭据：{e}")),
+                };
                 self.pause_playback();
                 #[cfg(target_os = "ios")]
                 self.audio.allow_webview_audio();
-                let file = enji_kit::store::cookie_path().to_string_lossy().to_string();
                 self.shared.update(|s| {
                     s.report_url = url;
                     s.cookie_file = file;
@@ -4702,7 +4709,11 @@ impl Worker {
             }
             Job::CloseReport => {
                 let was_open = self.shared.read(|s| !s.report_url.is_empty());
-                self.shared.update(|s| s.report_url.clear());
+                self.shared.update(|s| {
+                    s.report_url.clear();
+                    s.cookie_file.clear();
+                });
+                store::clear_report_cookie_file();
                 #[cfg(target_os = "ios")]
                 if was_open {
                     self.audio.restore_playback_session();

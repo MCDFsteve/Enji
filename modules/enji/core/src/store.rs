@@ -8,22 +8,10 @@ use std::{
 #[cfg(any(target_os = "ios", target_os = "tvos", target_os = "watchos", test))]
 use std::path::Component;
 
-pub use enji_kit::store::{cache_dir, cookie, dir};
-
-fn cookie_path() -> PathBuf {
-    dir().join("cookie.txt")
-}
-
-pub fn save_cookie(cookie: &str) -> std::io::Result<()> {
-    fs::create_dir_all(dir())?;
-    fs::write(cookie_path(), cookie)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(cookie_path(), fs::Permissions::from_mode(0o600))?;
-    }
-    Ok(())
-}
+pub use enji_kit::store::{
+    cache_dir, clear_report_cookie_file, cookie, dir, forget_cookie, save_cookie,
+    write_report_cookie_file,
+};
 
 /// The settings saved last, if any.
 pub fn settings() -> serde_json::Value {
@@ -177,10 +165,6 @@ pub fn relocate_song(song: &mut enji_protocol::enji::Song) -> bool {
         changed = true;
     }
     changed
-}
-
-pub fn forget_cookie() {
-    let _ = fs::remove_file(cookie_path());
 }
 
 fn write_qr_png(text: &str, path: &PathBuf) -> Result<(), String> {

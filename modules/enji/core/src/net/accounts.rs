@@ -1,12 +1,13 @@
-//! Multi-account persistence (`accounts.json`) and direct NOS image upload
+//! Multi-account persistence (via `bern::secrets` with legacy `accounts.json`
+//! migration) and direct NOS image upload
 //! (skipping `/upload/img/op` so animated WebP / GIF avatars and playlist covers
 //! stay animated without server-side static cropping).
 
-use crate::{convert, store};
+use crate::convert;
 use enji_protocol::enji::SavedAccount;
 use ncm_api_rs::{ApiClient, CryptoType};
 use serde_json::{json, Value};
-use std::{fs, path::PathBuf};
+use std::fs;
 
 /// Maximum accepted image size for avatar / playlist cover uploads (5 MiB).
 pub(super) const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
@@ -28,12 +29,8 @@ pub(super) struct AccountVault {
 }
 
 impl AccountVault {
-    fn path() -> PathBuf {
-        store::dir().join("accounts.json")
-    }
-
     pub(super) fn load() -> Self {
-        let Ok(text) = fs::read_to_string(Self::path()) else {
+        let Some(text) = enji_kit::store::load_accounts_json() else {
             return Self::default();
         };
         let Ok(value) = serde_json::from_str::<Value>(&text) else {
@@ -93,26 +90,15 @@ impl AccountVault {
         })
     }
 
-    /// Persist atomically to `accounts.json` with `0o600` permissions on Unix.
+    /// Persist via `bern::secrets` (with private-file fallback when no system
+    /// credential store is available), or clear the vault when empty.
     pub(super) fn save(&self) -> std::io::Result<()> {
-        let dir = store::dir();
-        fs::create_dir_all(&dir)?;
-        let path = Self::path();
-        let tmp = dir.join("accounts.json.tmp");
+        if self.accounts.is_empty() {
+            enji_kit::store::forget_accounts_json();
+            return Ok(());
+        }
         let payload = self.to_json().to_string();
-        fs::write(&tmp, payload)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
-        }
-        fs::rename(&tmp, &path)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
-        }
-        Ok(())
+        enji_kit::store::save_accounts_json(&payload)
     }
 
     pub(super) fn upsert(

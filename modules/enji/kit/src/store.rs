@@ -184,14 +184,186 @@ impl AsyncWriter {
     }
 }
 
+const COOKIE_SECRET_KEY: &str = "account.cookie";
+const ACCOUNTS_SECRET_KEY: &str = "account.vault";
+
+trait SecretBackend {
+    fn read(&self, name: &str) -> Result<Option<String>, bern::CommandError>;
+    fn write(&self, name: &str, value: &str) -> Result<(), bern::CommandError>;
+    fn delete(&self, name: &str) -> Result<(), bern::CommandError>;
+}
+
+struct BernSecrets;
+
+impl SecretBackend for BernSecrets {
+    fn read(&self, name: &str) -> Result<Option<String>, bern::CommandError> {
+        bern::secrets::read(name)
+    }
+
+    fn write(&self, name: &str, value: &str) -> Result<(), bern::CommandError> {
+        bern::secrets::write(name, value)
+    }
+
+    fn delete(&self, name: &str) -> Result<(), bern::CommandError> {
+        bern::secrets::delete(name)
+    }
+}
+
+fn write_private_atomic(path: &Path, content: &str) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_file_name(format!(
+        ".{}.{}.{}.tmp",
+        path.file_name().and_then(|s| s.to_str()).unwrap_or("enji"),
+        std::process::id(),
+        TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let write_result = (|| -> io::Result<()> {
+        let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+        file.write_all(content.as_bytes())?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_result {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+fn read_secret_or_migrate(
+    backend: &dyn SecretBackend,
+    key: &str,
+    legacy_path: &Path,
+) -> Option<String> {
+    match backend.read(key) {
+        Ok(Some(value)) if !value.trim().is_empty() => {
+            // Remove any leftover legacy plaintext file once stored securely.
+            let _ = fs::remove_file(legacy_path);
+            return Some(value);
+        }
+        Ok(_) => {}
+        Err(err) => {
+            bern::logs::warn!(
+                "credential store read failed for {key} ({err}); falling back to local file"
+            );
+            return fs::read_to_string(legacy_path).ok().filter(|s| !s.trim().is_empty());
+        }
+    }
+
+    let legacy = fs::read_to_string(legacy_path).ok()?;
+    if legacy.trim().is_empty() {
+        return None;
+    }
+    match backend.write(key, &legacy) {
+        Ok(()) => {
+            let _ = fs::remove_file(legacy_path);
+        }
+        Err(err) => {
+            bern::logs::warn!(
+                "credential store migration failed for {key} ({err}); keeping legacy file"
+            );
+        }
+    }
+    Some(legacy)
+}
+
+fn write_secret_or_fallback(
+    backend: &dyn SecretBackend,
+    key: &str,
+    value: &str,
+    legacy_path: &Path,
+) -> io::Result<()> {
+    match backend.write(key, value) {
+        Ok(()) => {
+            let _ = fs::remove_file(legacy_path);
+            Ok(())
+        }
+        Err(err) => {
+            bern::logs::warn!(
+                "credential store write failed for {key} ({err}); falling back to private file"
+            );
+            write_private_atomic(legacy_path, value)
+        }
+    }
+}
+
+fn delete_secret_and_legacy(backend: &dyn SecretBackend, key: &str, legacy_path: &Path) {
+    if let Err(err) = backend.delete(key) {
+        bern::logs::warn!("credential store delete failed for {key} ({err})");
+    }
+    let _ = fs::remove_file(legacy_path);
+}
+
 pub fn cookie_path() -> PathBuf {
     dir().join("cookie.txt")
 }
 
+pub fn accounts_path() -> PathBuf {
+    dir().join("accounts.json")
+}
+
+pub fn report_cookie_path() -> PathBuf {
+    cache_dir().join("report-cookie.tmp")
+}
+
 pub fn cookie() -> Option<String> {
-    let text = fs::read_to_string(cookie_path()).ok()?;
+    let text = read_secret_or_migrate(&BernSecrets, COOKIE_SECRET_KEY, &cookie_path())?;
     let text = text.trim();
     text.contains("MUSIC_U=").then(|| text.to_string())
+}
+
+pub fn save_cookie(cookie: &str) -> io::Result<()> {
+    write_secret_or_fallback(&BernSecrets, COOKIE_SECRET_KEY, cookie, &cookie_path())
+}
+
+pub fn forget_cookie() {
+    delete_secret_and_legacy(&BernSecrets, COOKIE_SECRET_KEY, &cookie_path());
+    clear_report_cookie_file();
+}
+
+pub fn load_accounts_json() -> Option<String> {
+    read_secret_or_migrate(&BernSecrets, ACCOUNTS_SECRET_KEY, &accounts_path())
+}
+
+pub fn save_accounts_json(payload: &str) -> io::Result<()> {
+    let path = accounts_path();
+    let result = write_secret_or_fallback(&BernSecrets, ACCOUNTS_SECRET_KEY, payload, &path);
+    let _ = fs::remove_file(dir().join("accounts.json.tmp"));
+    result
+}
+
+pub fn forget_accounts_json() {
+    delete_secret_and_legacy(&BernSecrets, ACCOUNTS_SECRET_KEY, &accounts_path());
+    let _ = fs::remove_file(dir().join("accounts.json.tmp"));
+}
+
+/// Materialize a short-lived private cookie file for an embedded WebView page
+/// (such as the annual listening report) and remove it via
+/// [`clear_report_cookie_file`] as soon as the page closes.
+pub fn write_report_cookie_file(cookie: &str) -> io::Result<PathBuf> {
+    let path = report_cookie_path();
+    write_private_atomic(&path, cookie)?;
+    Ok(path)
+}
+
+pub fn clear_report_cookie_file() {
+    let _ = fs::remove_file(report_cookie_path());
 }
 
 /// Return a queued-but-not-yet-flushed JSON value for `name` (waiting if the
@@ -296,6 +468,118 @@ mod tests {
         let got_b: serde_json::Value = serde_json::from_str(&fs::read_to_string(&b).unwrap()).unwrap();
         assert_eq!(got_a["v"], 19);
         assert_eq!(got_b["b"], "done");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[derive(Default)]
+    struct FakeSecrets {
+        values: Mutex<HashMap<String, String>>,
+        fail_read: bool,
+        fail_write: bool,
+    }
+
+    impl SecretBackend for FakeSecrets {
+        fn read(&self, name: &str) -> Result<Option<String>, bern::CommandError> {
+            if self.fail_read {
+                return Err(bern::CommandError::new("secrets_failed", "unavailable"));
+            }
+            Ok(self.values.lock().unwrap().get(name).cloned())
+        }
+
+        fn write(&self, name: &str, value: &str) -> Result<(), bern::CommandError> {
+            if self.fail_write {
+                return Err(bern::CommandError::new("secrets_unavailable", "unavailable"));
+            }
+            self.values.lock().unwrap().insert(name.into(), value.into());
+            Ok(())
+        }
+
+        fn delete(&self, name: &str) -> Result<(), bern::CommandError> {
+            self.values.lock().unwrap().remove(name);
+            Ok(())
+        }
+    }
+
+    fn test_temp_dir(label: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "enji-secret-{label}-{}-{}",
+            std::process::id(),
+            TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn secret_store_migrates_legacy_plaintext_and_deletes_old_file() {
+        let root = test_temp_dir("migrate");
+        let legacy = root.join("cookie.txt");
+        fs::write(&legacy, "MUSIC_U=legacy123").unwrap();
+        let backend = FakeSecrets::default();
+
+        let loaded = read_secret_or_migrate(&backend, COOKIE_SECRET_KEY, &legacy);
+        assert_eq!(loaded.as_deref(), Some("MUSIC_U=legacy123"));
+        assert!(!legacy.exists(), "legacy plaintext file should be removed after migration");
+        assert_eq!(
+            backend.values.lock().unwrap().get(COOKIE_SECRET_KEY).map(String::as_str),
+            Some("MUSIC_U=legacy123")
+        );
+
+        // Writing a replacement value also cleans up any recreated legacy file.
+        fs::write(&legacy, "MUSIC_U=stale").unwrap();
+        write_secret_or_fallback(&backend, COOKIE_SECRET_KEY, "MUSIC_U=fresh456", &legacy).unwrap();
+        assert!(!legacy.exists());
+        assert_eq!(
+            read_secret_or_migrate(&backend, COOKIE_SECRET_KEY, &legacy).as_deref(),
+            Some("MUSIC_U=fresh456")
+        );
+
+        delete_secret_and_legacy(&backend, COOKIE_SECRET_KEY, &legacy);
+        assert_eq!(read_secret_or_migrate(&backend, COOKIE_SECRET_KEY, &legacy), None);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn secret_store_falls_back_cleanly_when_system_store_is_unavailable() {
+        let root = test_temp_dir("fallback");
+        let legacy = root.join("accounts.json");
+        fs::write(&legacy, r#"{"active_uid":1,"accounts":[]}"#).unwrap();
+
+        // When migration write fails, keep the legacy file intact and still return its content.
+        let write_failing = FakeSecrets {
+            fail_write: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            read_secret_or_migrate(&write_failing, ACCOUNTS_SECRET_KEY, &legacy).as_deref(),
+            Some(r#"{"active_uid":1,"accounts":[]}"#)
+        );
+        assert!(legacy.exists(), "legacy file must stay when migration fails");
+
+        // When system store writes fail, fall back to atomic private file storage.
+        write_secret_or_fallback(
+            &write_failing,
+            ACCOUNTS_SECRET_KEY,
+            r#"{"active_uid":2,"accounts":[]}"#,
+            &legacy,
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(&legacy).unwrap(),
+            r#"{"active_uid":2,"accounts":[]}"#
+        );
+
+        // When system store reads fail, fall back to the private file.
+        let read_failing = FakeSecrets {
+            fail_read: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            read_secret_or_migrate(&read_failing, ACCOUNTS_SECRET_KEY, &legacy).as_deref(),
+            Some(r#"{"active_uid":2,"accounts":[]}"#)
+        );
+
         let _ = fs::remove_dir_all(root);
     }
 }

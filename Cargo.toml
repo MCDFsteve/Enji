@@ -42,8 +42,8 @@ codegen-units = 1
 
 [workspace.dependencies]
 # Framework and build tool use the same immutable source commit.
-bern = { git = "https://github.com/AimesSoft/Bern.git", rev = "14bdfb80787a221feef6cf0effe950307f675794" }
-bern-script = { git = "https://github.com/AimesSoft/Bern.git", rev = "14bdfb80787a221feef6cf0effe950307f675794" }
+bern = { git = "https://github.com/AimesSoft/Bern.git", rev = "154fd07009a1ad7ab353cc7ef3eb0fc13b15b7e3" }
+bern-script = { git = "https://github.com/AimesSoft/Bern.git", rev = "154fd07009a1ad7ab353cc7ef3eb0fc13b15b7e3" }
 aimes-plugin-mirror-client = { git = "https://github.com/AimesSoft/plugin-mirror.git", rev = "cf426735c8641c9a2baa5f5e07642fe189754782", features = ["reqwest"] }
 # AV3A (臻音全景声) decoder without bundled UWA normative assets; the four
 # data files (~149 KiB) are downloaded on demand and SHA-256 verified when the
