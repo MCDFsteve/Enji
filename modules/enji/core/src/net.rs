@@ -124,6 +124,7 @@ pub enum Job {
     PlayFm,
     FmSongs(Vec<Song>),
     FmDislike,
+    DislikeCurrent,
     SetFmOnStart(bool),
     SetTogetherOpen(bool),
     CreateTogether,
@@ -170,6 +171,7 @@ pub enum Job {
     ToggleMiniVolume,
     ToggleMiniPlaylist,
     SetMiniWindowBlur(bool),
+    SetMiniWindowSnap(bool),
     SetMiniWindowTheme(MiniWindowTheme),
     SetMiniWindowLyricEffect(DesktopLyricEffect),
     SetBernCredit(bool),
@@ -844,6 +846,7 @@ fn state_from_settings(saved: &Value) -> State {
         )),
         mini_window: false,
         mini_window_blur: saved["mini_window_blur"].as_bool().unwrap_or(true),
+        mini_window_snap: saved["mini_window_snap"].as_bool().unwrap_or(true),
         mini_window_theme: match pick("mini_window_theme").as_str() {
             "Light" => MiniWindowTheme::Light,
             "Dark" => MiniWindowTheme::Dark,
@@ -1139,6 +1142,7 @@ fn settings_value(state: &State) -> Value {
     set("desktop_lyrics_locked", json!(state.desktop_lyrics_locked));
     set("desktop_style", desktop_style::save(&state.desktop_style));
     set("mini_window_blur", json!(state.mini_window_blur));
+    set("mini_window_snap", json!(state.mini_window_snap));
     set(
         "mini_window_theme",
         json!(format!("{:?}", state.mini_window_theme)),
@@ -3021,6 +3025,7 @@ impl Worker {
             }
             Job::FmSongs(songs) => self.fm_songs(songs),
             Job::FmDislike => self.fm_dislike(),
+            Job::DislikeCurrent => self.dislike_current(),
             Job::SetFmOnStart(on) => self.shared.update(|s| {
                 s.fm_on_start = on;
                 save_settings(s);
@@ -3492,6 +3497,10 @@ impl Worker {
             }
             Job::SetMiniWindowBlur(on) => self.shared.update(|s| {
                 s.mini_window_blur = on;
+                save_settings(s);
+            }),
+            Job::SetMiniWindowSnap(on) => self.shared.update(|s| {
+                s.mini_window_snap = on;
                 save_settings(s);
             }),
             Job::SetMiniWindowTheme(theme) => self.shared.update(|s| {
@@ -9705,6 +9714,30 @@ impl Worker {
             let _ = client.fm_trash(&query).await;
         });
         self.advance(true, false);
+    }
+
+    /// Mark any currently playing NetEase song as disliked (`/weapi/radio/trash/add`),
+    /// remove its red heart if liked, and skip to the next track.
+    fn dislike_current(&mut self) {
+        if self.uid == 0 {
+            return self.shared.fail("登录后才能标为不喜欢");
+        }
+        let Some(song) = self.queue.get(self.at).cloned() else { return };
+        if song.id <= 0 {
+            return self.shared.fail("本地歌曲不支持标为不喜欢");
+        }
+        if self.liked.contains(&song.id) {
+            self.set_like(Some(false));
+        }
+        let query = enji_kit::query().param("id", &param(song.id)).param("time", &param(self.position as i64));
+        let client = enji_kit::client();
+        tokio::spawn(async move {
+            let _ = client.fm_trash(&query).await;
+        });
+        self.shared.tell("已标为不喜欢");
+        if self.queue.len() > 1 || self.in_fm() {
+            self.advance(true, false);
+        }
     }
 
     // MARK: The heart mode

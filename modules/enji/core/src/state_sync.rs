@@ -450,6 +450,7 @@ fn sync_fields(src: &State, dst: &mut State, check_vecs: bool, dirty: &mut Vec<u
         mini_window_supported,
         mini_window,
         mini_window_blur,
+        mini_window_snap,
         mini_window_theme,
         mini_window_lyric_effect,
         mini_volume_open,
@@ -879,6 +880,7 @@ fn sync_fields(src: &State, dst: &mut State, check_vecs: bool, dirty: &mut Vec<u
     sync_copy(mini_window_supported, src.mini_window_supported, F::MINI_WINDOW_SUPPORTED, dirty);
     sync_copy(mini_window, src.mini_window, F::MINI_WINDOW, dirty);
     sync_copy(mini_window_blur, src.mini_window_blur, F::MINI_WINDOW_BLUR, dirty);
+    sync_copy(mini_window_snap, src.mini_window_snap, F::MINI_WINDOW_SNAP, dirty);
     sync_eq(mini_window_theme, &src.mini_window_theme, F::MINI_WINDOW_THEME, dirty);
     sync_eq(
         mini_window_lyric_effect,

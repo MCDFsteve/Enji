@@ -531,6 +531,9 @@ impl enji::Commands for EnjiEngine {
     fn set_mini_window_blur(&mut self, on: bool) -> Result<(), CommandError> {
         self.submit(Job::SetMiniWindowBlur(on))
     }
+    fn set_mini_window_snap(&mut self, on: bool) -> Result<(), CommandError> {
+        self.submit(Job::SetMiniWindowSnap(on))
+    }
     fn set_mini_window_theme(&mut self, theme: MiniWindowTheme) -> Result<(), CommandError> {
         self.submit(Job::SetMiniWindowTheme(theme))
     }
@@ -614,6 +617,9 @@ impl enji::Commands for EnjiEngine {
     }
     fn fm_dislike(&mut self) -> Result<(), CommandError> {
         self.submit(Job::FmDislike)
+    }
+    fn dislike_current(&mut self) -> Result<(), CommandError> {
+        self.submit(Job::DislikeCurrent)
     }
     fn set_fm_on_start(&mut self, on: bool) -> Result<(), CommandError> {
         self.submit(Job::SetFmOnStart(on))

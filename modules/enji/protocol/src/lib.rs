@@ -1510,6 +1510,8 @@ pub mod enji {
         pub mini_window: bool,
         /// Translucent acrylic/material backdrop on the Mini window (persisted).
         pub mini_window_blur: bool,
+        /// Whether the Mini window magnetically snaps to screen and taskbar edges when dragged.
+        pub mini_window_snap: bool,
         /// Appearance override for the Mini window (persisted).
         pub mini_window_theme: MiniWindowTheme,
         /// Lyric text effect for the Mini window main bar and top strip (persisted).
@@ -1749,6 +1751,8 @@ pub mod enji {
         fn set_usb_exclusive(&mut self, on: bool) -> Result<(), CommandError>;
         fn play_fm(&mut self) -> Result<(), CommandError>;
         fn fm_dislike(&mut self) -> Result<(), CommandError>;
+        /// Mark the currently playing NetEase song as disliked (trash) and skip.
+        fn dislike_current(&mut self) -> Result<(), CommandError>;
         fn set_fm_on_start(&mut self, on: bool) -> Result<(), CommandError>;
         fn set_together(&mut self, on: bool) -> Result<(), CommandError>;
         fn open_together(&mut self) -> Result<(), CommandError>;
@@ -1873,6 +1877,8 @@ pub mod enji {
         fn toggle_mini_playlist(&mut self) -> Result<(), CommandError>;
         /// Toggle translucent backdrop on the Mini window.
         fn set_mini_window_blur(&mut self, on: bool) -> Result<(), CommandError>;
+        /// Toggle magnetic edge snapping on the Mini window.
+        fn set_mini_window_snap(&mut self, on: bool) -> Result<(), CommandError>;
         /// Change the Mini window appearance override.
         fn set_mini_window_theme(&mut self, theme: MiniWindowTheme) -> Result<(), CommandError>;
         /// Change the Mini window lyric text effect.
