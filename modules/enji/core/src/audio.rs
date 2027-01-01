@@ -2489,14 +2489,8 @@ impl Iterator for BufferedSource {
                         self.eof = true;
                         return None;
                     }
-                    // The decoder is briefly behind (for example while a network
-                    // stream or a seek is refilling): emit a whole silent frame
-                    // instead of blocking the real-time callback.
-                    return Some(self.emit_silent_frame());
                 }
-                Err(TryLockError::WouldBlock) => {
-                    return Some(self.emit_silent_frame());
-                }
+                Err(TryLockError::WouldBlock) => {}
                 Err(TryLockError::Poisoned(poisoned)) => {
                     let mut state = poisoned.into_inner();
                     state.stopped = true;
@@ -2504,6 +2498,10 @@ impl Iterator for BufferedSource {
                     return None;
                 }
             }
+            // The decoder is briefly behind (for example while a network
+            // stream or a seek is refilling): emit a whole silent frame
+            // instead of blocking the real-time callback.
+            return Some(self.emit_silent_frame());
         }
     }
 }

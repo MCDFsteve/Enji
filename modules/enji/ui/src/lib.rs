@@ -1553,7 +1553,7 @@ pub fn detail_layer(
                 Shortcut(
                     key: "escape",
                     enabled: active
-                        && !(detail == Detail::Playlist && draft.playlist_filter_open)
+                        && !(detail == Detail::Playlist && (draft.playlist_filter_open || (!window.compact && draft.playlist_filter != "")))
                         && !(detail == Detail::Artist && draft.artist_filter_open)
                         && !(detail == Detail::User && draft.user_filter_open)
                 ) => app.back()
@@ -2717,9 +2717,23 @@ pub fn playlist_page(
                             }
                         }
                     }
-                    if !window.tv && draft.playlist_filter_open {
+                    if !window.tv && !window.watch && !window.compact {
                         Row(gap: 8, padding_x: 12, padding_y: 6, align: center) {
-                            Search(id: playlist_filter_input, value: draft.playlist_filter, prompt: tr! { "zh-Hans" => "筛选歌曲", "en" => "Filter songs" }, height: 36, font_size: 14, auto_focus: true)
+                            Spacer
+                            Column(width: 300) {
+                                if draft.playlist_filter_open {
+                                    Search(id: playlist_filter_input_focus, value: draft.playlist_filter, prompt: tr! { "zh-Hans" => "搜索歌单音乐（歌名 / 歌手 / 专辑）", "en" => "Search title, artist, album" }, height: 34, font_size: 13, auto_focus: true)
+                                } else {
+                                    Search(id: playlist_filter_input, value: draft.playlist_filter, prompt: tr! { "zh-Hans" => "搜索歌单音乐（歌名 / 歌手 / 专辑）", "en" => "Search title, artist, album" }, height: 34, font_size: 13)
+                                }
+                            }
+                            if draft.playlist_filter != "" {
+                                IconButton(id: clear_playlist_filter_inline, icon: "xmark", height: 30, font_size: 13, prominence: plain, label: tr! { "zh-Hans" => "清除筛选", "en" => "Clear Filter" }) => draft.playlist_filter.set("")
+                            }
+                        }
+                    } else if window.compact && !window.tv && !window.watch && draft.playlist_filter_open {
+                        Row(gap: 8, padding_x: 12, padding_y: 6, align: center) {
+                            Search(id: phone_playlist_filter_input, value: draft.playlist_filter, prompt: tr! { "zh-Hans" => "搜索歌单音乐（歌名 / 歌手 / 专辑）", "en" => "Search title, artist, album" }, height: 36, font_size: 14, auto_focus: true)
                             IconButton(id: close_playlist_filter, icon: "xmark", height: 32, font_size: 14, prominence: plain, label: tr! { "zh-Hans" => "关闭筛选", "en" => "Close Filter" }) => draft.playlist_filter_open.set(false)
                         }
                     }
@@ -2770,13 +2784,14 @@ pub fn playlist_page(
                             }
                         }
                     }
-                    if !window.tv {
+                    if !window.tv && !window.watch {
                         Shortcut(key: "cmd+f", enabled: active && !draft.now && !draft.bar_queue_open && !draft.now_queue_open && !app.plugins_open) => draft.playlist_filter_open.set(true)
                         Shortcut(key: "escape", enabled: active && draft.playlist_filter_open && !draft.now && !draft.bar_queue_open && !draft.now_queue_open && !app.plugins_open) => draft.playlist_filter_open.set(false)
+                        Shortcut(key: "escape", enabled: active && !window.compact && !draft.playlist_filter_open && draft.playlist_filter != "" && !draft.now && !draft.bar_queue_open && !draft.now_queue_open && !app.plugins_open) => draft.playlist_filter.set("")
                     }
                     Watch(value: app.opened_scroll_key) => draft.playlist_filter_open.set(false)
                     Watch(value: app.opened_scroll_key) => draft.playlist_filter.set("")
-                    if !draft.playlist_filter_open {
+                    if window.compact && !draft.playlist_filter_open {
                         Watch(value: true) => draft.playlist_filter.set("")
                     }
                 }
@@ -2842,9 +2857,6 @@ pub fn playlist_actions(
                     MenuItem(id: make_default, label: tr! { "zh-Hans" => "在「我的歌单」直接打开", "en" => "Open First in My Playlists" }, icon: "house") => app.set_default_playlist(list.id)
                 }
             }
-            if !window.tv && !window.watch && !draft.playlist_filter_open {
-                IconButton(id: open_playlist_filter, icon: "magnifyingglass", height: 36, font_size: 15, label: tr! { "zh-Hans" => "筛选歌曲", "en" => "Filter Songs" }) => draft.playlist_filter_open.set(true)
-            }
         }
     }
 }
@@ -2881,8 +2893,8 @@ pub fn phone_playlist_actions(
                         locate_current_button(app: app)
                     }
                     Spacer
-                    if !window.tv && !draft.playlist_filter_open {
-                        IconButton(id: phone_open_playlist_filter, icon: "magnifyingglass", height: 36, font_size: 15, label: tr! { "zh-Hans" => "筛选歌曲", "en" => "Filter Songs" }) => draft.playlist_filter_open.set(true)
+                    if !window.tv && !window.watch && !draft.playlist_filter_open {
+                        Button(id: phone_open_playlist_filter, label: tr! { "zh-Hans" => "搜索歌单", "en" => "Search" }, icon: "magnifyingglass", shape: capsule, height: 36) => draft.playlist_filter_open.set(true)
                     }
                     if app.opened_owned && !window.tv && !window.watch {
                         Button(id: phone_edit_playlist, label: tr! { "zh-Hans" => "编辑", "en" => "Edit" }, icon: "square.and.pencil", shape: capsule, height: 36, enabled: !app.opened_loading) => app.begin_edit_playlist()
