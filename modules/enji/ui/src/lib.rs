@@ -124,6 +124,9 @@ pub struct MainDraft {
     pub tv_focused_comment: i64,
     /// Collapsible in-page search filters.
     pub playlist_filter_open: bool,
+    /// Desktop `Cmd/Ctrl+F` focus slot for the always-visible playlist filter
+    /// (`0`: initial unfocused mount; `1`/`2`: alternating `auto_focus` mounts).
+    pub playlist_filter_focus: i64,
     pub playlist_filter: String,
     pub local_filter_open: bool,
     pub local_filter: String,
@@ -1553,7 +1556,7 @@ pub fn detail_layer(
                 Shortcut(
                     key: "escape",
                     enabled: active
-                        && !(detail == Detail::Playlist && (draft.playlist_filter_open || (!window.compact && draft.playlist_filter != "")))
+                        && !(detail == Detail::Playlist && ((window.compact && draft.playlist_filter_open) || (!window.compact && draft.playlist_filter != "")))
                         && !(detail == Detail::Artist && draft.artist_filter_open)
                         && !(detail == Detail::User && draft.user_filter_open)
                 ) => app.back()
@@ -2721,19 +2724,18 @@ pub fn playlist_page(
                         Row(gap: 8, padding_x: 12, padding_y: 6, align: center) {
                             Spacer
                             Column(width: 300) {
-                                if draft.playlist_filter_open {
-                                    Search(id: playlist_filter_input_focus, value: draft.playlist_filter, prompt: tr! { "zh-Hans" => "搜索歌单音乐（歌名 / 歌手 / 专辑）", "en" => "Search title, artist, album" }, height: 34, font_size: 13, auto_focus: true)
+                                if draft.playlist_filter_focus == 1 {
+                                    Search(id: playlist_filter_input_focus_a, value: draft.playlist_filter, prompt: tr! { "zh-Hans" => "筛选歌曲", "en" => "Filter songs" }, height: 34, font_size: 13, auto_focus: true)
+                                } else if draft.playlist_filter_focus == 2 {
+                                    Search(id: playlist_filter_input_focus_b, value: draft.playlist_filter, prompt: tr! { "zh-Hans" => "筛选歌曲", "en" => "Filter songs" }, height: 34, font_size: 13, auto_focus: true)
                                 } else {
-                                    Search(id: playlist_filter_input, value: draft.playlist_filter, prompt: tr! { "zh-Hans" => "搜索歌单音乐（歌名 / 歌手 / 专辑）", "en" => "Search title, artist, album" }, height: 34, font_size: 13)
+                                    Search(id: playlist_filter_input, value: draft.playlist_filter, prompt: tr! { "zh-Hans" => "筛选歌曲", "en" => "Filter songs" }, height: 34, font_size: 13)
                                 }
-                            }
-                            if draft.playlist_filter != "" {
-                                IconButton(id: clear_playlist_filter_inline, icon: "xmark", height: 30, font_size: 13, prominence: plain, label: tr! { "zh-Hans" => "清除筛选", "en" => "Clear Filter" }) => draft.playlist_filter.set("")
                             }
                         }
                     } else if window.compact && !window.tv && !window.watch && draft.playlist_filter_open {
                         Row(gap: 8, padding_x: 12, padding_y: 6, align: center) {
-                            Search(id: phone_playlist_filter_input, value: draft.playlist_filter, prompt: tr! { "zh-Hans" => "搜索歌单音乐（歌名 / 歌手 / 专辑）", "en" => "Search title, artist, album" }, height: 36, font_size: 14, auto_focus: true)
+                            Search(id: phone_playlist_filter_input, value: draft.playlist_filter, prompt: tr! { "zh-Hans" => "筛选歌曲", "en" => "Filter songs" }, height: 36, font_size: 14, auto_focus: true)
                             IconButton(id: close_playlist_filter, icon: "xmark", height: 32, font_size: 14, prominence: plain, label: tr! { "zh-Hans" => "关闭筛选", "en" => "Close Filter" }) => draft.playlist_filter_open.set(false)
                         }
                     }
@@ -2785,12 +2787,23 @@ pub fn playlist_page(
                         }
                     }
                     if !window.tv && !window.watch {
-                        Shortcut(key: "cmd+f", enabled: active && !draft.now && !draft.bar_queue_open && !draft.now_queue_open && !app.plugins_open) => draft.playlist_filter_open.set(true)
-                        Shortcut(key: "escape", enabled: active && draft.playlist_filter_open && !draft.now && !draft.bar_queue_open && !draft.now_queue_open && !app.plugins_open) => draft.playlist_filter_open.set(false)
-                        Shortcut(key: "escape", enabled: active && !window.compact && !draft.playlist_filter_open && draft.playlist_filter != "" && !draft.now && !draft.bar_queue_open && !draft.now_queue_open && !app.plugins_open) => draft.playlist_filter.set("")
+                        if window.compact {
+                            Shortcut(key: "cmd+f", enabled: active && !draft.now && !draft.bar_queue_open && !draft.now_queue_open && !app.plugins_open) => draft.playlist_filter_open.set(true)
+                            Shortcut(key: "escape", enabled: active && draft.playlist_filter_open && !draft.now && !draft.bar_queue_open && !draft.now_queue_open && !app.plugins_open) => draft.playlist_filter_open.set(false)
+                        } else {
+                            Shortcut(key: "cmd+f", enabled: active && !draft.now && !draft.bar_queue_open && !draft.now_queue_open && !app.plugins_open) => draft.playlist_filter_focus.set(if draft.playlist_filter_focus == 1 { 2 } else { 1 })
+                            Shortcut(key: "escape", enabled: active && draft.playlist_filter != "" && !draft.now && !draft.bar_queue_open && !draft.now_queue_open && !app.plugins_open) => draft.playlist_filter.set("")
+                        }
                     }
                     Watch(value: app.opened_scroll_key) => draft.playlist_filter_open.set(false)
+                    Watch(value: app.opened_scroll_key) => draft.playlist_filter_focus.set(0)
                     Watch(value: app.opened_scroll_key) => draft.playlist_filter.set("")
+                    if !window.compact && draft.playlist_filter_open {
+                        Watch(value: true) => draft.playlist_filter_open.set(false)
+                    }
+                    if window.compact && draft.playlist_filter_focus != 0 {
+                        Watch(value: true) => draft.playlist_filter_focus.set(0)
+                    }
                     if window.compact && !draft.playlist_filter_open {
                         Watch(value: true) => draft.playlist_filter.set("")
                     }
@@ -2886,15 +2899,14 @@ pub fn phone_playlist_actions(
                         Button(id: shuffle_all_filtered, label: tr! { "zh-Hans" => "随机播放", "en" => "Shuffle" }, icon: "shuffle", shape: capsule, height: 44, width: fill, enabled: !app.opened_loading) => app.play_filtered(Source::Playlist, draft.playlist_filter, true)
                     }
                 }
-                Row(gap: 10, align: center) {
+                Flow(gap: 8) {
                     Picker(id: playlist_order, label: tr! { "zh-Hans" => "排序", "en" => "Sort By" }, label_hidden: true, selected: app.order, style: menu, shape: capsule, height: 36) => app.set_order(app.order)
                     reverse_order_button(app: app)
                     if app.opened_has_current {
                         locate_current_button(app: app)
                     }
-                    Spacer
                     if !window.tv && !window.watch && !draft.playlist_filter_open {
-                        Button(id: phone_open_playlist_filter, label: tr! { "zh-Hans" => "搜索歌单", "en" => "Search" }, icon: "magnifyingglass", shape: capsule, height: 36) => draft.playlist_filter_open.set(true)
+                        Button(id: phone_open_playlist_filter, label: tr! { "zh-Hans" => "搜索", "en" => "Search" }, icon: "magnifyingglass", shape: capsule, height: 36) => draft.playlist_filter_open.set(true)
                     }
                     if app.opened_owned && !window.tv && !window.watch {
                         Button(id: phone_edit_playlist, label: tr! { "zh-Hans" => "编辑", "en" => "Edit" }, icon: "square.and.pencil", shape: capsule, height: 36, enabled: !app.opened_loading) => app.begin_edit_playlist()

@@ -550,6 +550,10 @@ pub fn main_window(
             // the account's page opens its own playlist, if it has one.
             Watch(value: nav.page) => app.page_changed(nav.page == Page::Library)
             // Reset collapsible in-page filters when switching pages or dismissing popovers/dialogs.
+            Watch(value: app.opened_scroll_key) => draft.playlist_filter_open.set(false)
+            Watch(value: app.opened_scroll_key) => draft.playlist_filter_focus.set(0)
+            Watch(value: app.opened_scroll_key) => draft.playlist_filter.set("")
+            Watch(value: app.detail) => draft.playlist_filter_focus.set(0)
             Watch(value: nav.page) => draft.library_filter_open.set(false)
             Watch(value: nav.page) => draft.library_filter.set("")
             Watch(value: nav.page) => draft.local_filter_open.set(false)
