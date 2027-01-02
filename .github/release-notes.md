@@ -1,13 +1,17 @@
 ## 本次更新
 
-- **全端在线更新与双节点镜像加速**：新增应用内检查与下载更新（支持启动静默检查开关、侧栏更新角标及带进度/取消/后台下载的更新弹窗）；接入国内（CN）→ 日本（JP）→ GitHub 多源自动回退、Ed25519 清单验签、SHA-256 完整性校验与断点续传；Windows（zip / msi）、macOS（dmg）、Linux（AppImage / tar.xz / deb）支持端内下载后一键重启更新，Android 支持端内下载并唤起安装器，iOS 支持下载 IPA 至「文件」或调用系统分享。
-- **本地歌单与本地喜欢**：新增「本地喜欢」与自建本地歌单，未登录或离线状态下也可在「我的」页面创建和管理本地歌单、收藏歌曲，并修复未登录态新建歌单按钮控件 ID 重复的问题。
-- **本地音乐扫描与曲库稳定性增强**：优化 Android 全盘与桌面主目录扫描过滤规则，避免误跳过用户音乐子目录并覆盖常见聊天软件下载目录；升级文件指纹为头/中/尾分段哈希并支持内容格式嗅探，消除同专辑大图封面导致的曲目碰撞与扩展名不符问题；串行化封面解码并限制单张内嵌封面大小，降低移动端扫描内存峰值。
-- **界面提示修复**：修复复制 AI 提示词等操作后，关闭或最小化主窗口再从托盘重新打开时短暂 Toast 提示持续残留的问题。
+- **音频播放流畅度大幅优化**：将音频解码与节拍分析移出实时音频回调线程，彻底消除播放卡顿；同步完善声道帧对齐、曲末回跳拖拽及音频句柄关闭逻辑，并修复 Rust 1.100.1 编译兼容问题。
+- **Mini 浮窗贴边磁吸、置顶保持与 Win10 渲染修复**：新增「设置 → Mini 窗口 → 贴边磁吸」开关（拖动至屏幕工作区边缘自动吸附，按住 `Alt` / `Option` 可临时跳过），覆盖 Windows、macOS 与 Linux X11（GTK / Qt / GPUI）；修复 Windows 无边框置顶浮窗点击任务栏后被压到背后的问题，以及 Windows 10 附属浮窗渲染、拖动黏滞与弹窗/右键菜单明暗适配问题。
+- **全应用页内搜索与歌单搜索直显**：支持在歌单、歌手、专辑、本地音乐、播放记录与队列等页面直接筛选歌曲，并支持中英日拼音、罗马音与汉字读音匹配；桌面端歌单页搜索框改为常驻直显（支持 `Cmd/Ctrl+F` 快速聚焦与 `Esc` 一次清空），窄屏操作栏改为自适应换行避免溢出。
+- **爱心右键「标为不喜欢」**：主播放栏、Mini 浮窗与手表端爱心按钮新增右键「标为不喜欢」菜单，统一私人漫游不喜欢逻辑，并在普通播放队列中自动移除当前不喜欢曲目并切至下一首。
+- **登录凭据加密保存**：接入系统安全凭据存储加密保存网易云音乐登录 Cookie 与多账号凭据。
+- **VIP 标识与全屏播放页布局优化**：曲目列表支持显示 VIP 标识并按账号会员状态自适应样式；Windows 与 Linux 全屏播放页顶部控件移至左上角，避免与窗口控制按钮冲突。
 
 ## What's new
 
-- **In-App Online Updates & Dual-Node Mirrors**: Added in-app update checking and downloading (with a silent startup check toggle, sidebar update badge, and a progress/cancel/background-download modal); supports automatic CN → JP → GitHub fallback, Ed25519 signed manifest verification, SHA-256 integrity checks, and resumable downloads; supports in-app download and restart-to-update on Windows (zip/msi), macOS (dmg), and Linux (AppImage/tar.xz/deb), direct installer handoff on Android, and downloading the IPA to Files or sharing on iOS.
-- **Local Playlists & Local Likes**: Added Local Likes and custom local playlists so users can create, manage, and favorite tracks in the Mine page even when signed out or offline, and fixed a duplicate control ID on the signed-out new-playlist button.
-- **Local Library Scanning & Stability**: Refined Android storage and desktop home directory scan exclusions so user music subfolders and common chat download folders are discovered properly; upgraded file fingerprinting to head/mid/tail chunk hashing with container content sniffing to prevent same-album cover collisions and mismatched-extension failures; serialized cover thumbnail decoding with a size cap to prevent mobile RAM spikes.
-- **Toast Cleanup Fix**: Fixed transient toast notifications (such as after copying an AI prompt) persisting when closing/minimizing the main window and reopening it from the tray.
+- **Smoother Audio Playback**: Moved audio decoding and beat analysis off the real-time audio callback thread to eliminate playback stutters, improved channel frame alignment, EOF seek-back handling, and handle teardown, and fixed a Rust 1.100.1 borrow compatibility error.
+- **Mini Window Edge Snapping, Taskbar Z-Order & Win10 Fixes**: Added a "Snap to Edges" toggle under Settings → Mini Window (snaps borderless floating windows to monitor work-area edges; hold `Alt` / `Option` to bypass) across Windows, macOS, and Linux X11 (GTK / Qt / GPUI); fixed Windows borderless pinned floating windows falling behind the taskbar on click, and fixed Windows 10 attached-strip rendering, drag stickiness, and dark/light popover & menu theming.
+- **In-App Track Filtering & Direct Playlist Search**: Added in-page track filtering across lists with Chinese Pinyin, Japanese romaji/kanji reading, and English matching; desktop playlist pages now show the search field inline with `Cmd/Ctrl+F` focusing and single-`Esc` clearing, and compact action bars wrap cleanly with adaptive flow layout.
+- **Right-Click Heart to Dislike**: Added a right-click "Dislike" action to Like buttons on the main bar, Mini window, and Apple Watch, unified Private Roaming dislike handling, and automatically removed disliked tracks from normal playback queues.
+- **Encrypted Credential Storage**: Stored login cookies and multi-account credentials encrypted via the platform's system secret store.
+- **VIP Badges & Fullscreen Player Layout**: Displayed track VIP badges adapted to account membership state, and moved top controls on Windows and Linux fullscreen player pages to the top-left to stay clear of window caption buttons.
