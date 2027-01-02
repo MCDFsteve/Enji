@@ -315,6 +315,7 @@ pub fn app(
                 height: 780,
                 min_width: 960,
                 min_height: 700,
+                persist_frame: true,
                 keep_screen_on: if window.watch { false } else if window.tv { app.playing && nav.page == Page::Playing } else { app.playing && draft.now }
             ) {
                 main_window(app: app)

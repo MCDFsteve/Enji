@@ -4580,7 +4580,7 @@ pub fn lyric_line_content(app: enji::Client, line: LyricLine) -> impl View {
 pub fn lyrics(app: enji::Client, #[session] draft: MainDraft) -> impl View {
     ui! {
         if app.has_lyrics {
-            ScrollView(scroll_to: app.scroll_to, scroll_key: app.scroll_tick, anchor: 0.35, indicators: hidden) {
+            ScrollView(scroll_to: app.scroll_to, scroll_key: app.scroll_tick, anchor: 0.35, browsing: draft.browsing, indicators: hidden) {
                 if window.watch || app.lyric_align == LyricAlign::Leading {
                     Column(gap: 4, align: leading, padding_x: if window.watch { 12 } else if window.compact { 10 } else { 0 }, padding_y: if window.watch { 16 } else if window.compact { 40 } else { 88 }) {
                         Row(gap: 0) { Spacer }
