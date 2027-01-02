@@ -334,6 +334,7 @@ pub fn app(
                 min_height: 48,
                 resizable: horizontal,
                 always_on_top: true,
+                snap_to_edges: app.mini_window_snap,
                 skip_taskbar: true,
                 backdrop: app.mini_backdrop,
                 appearance: app.mini_appearance,

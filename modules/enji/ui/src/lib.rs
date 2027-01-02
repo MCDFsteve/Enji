@@ -4692,6 +4692,7 @@ pub fn like_button(app: enji::Client) -> impl View {
                     }
                     ContextMenu {
                         MenuItem(id: like_add_to_playlist, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus") => app.choose_current_playlist()
+                        MenuItem(id: like_dislike, label: tr! { "zh-Hans" => "标为不喜欢", "en" => "Dislike" }, icon: "trash", enabled: app.netease && app.login == Login::In && app.current_id > 0) => app.dislike_current()
                     }
                 }
             }
@@ -4710,6 +4711,7 @@ pub fn watch_like_button(app: enji::Client) -> impl View {
             }
             ContextMenu {
                 MenuItem(id: watch_like_add_to_playlist, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus") => app.choose_current_playlist()
+                MenuItem(id: watch_like_dislike, label: tr! { "zh-Hans" => "标为不喜欢", "en" => "Dislike" }, icon: "trash", enabled: app.netease && app.login == Login::In && app.current_id > 0) => app.dislike_current()
             }
         }
     }
@@ -9111,6 +9113,17 @@ pub fn mini_window_settings(app: enji::Client) -> impl View {
                         Row(gap: 12, padding_x: 16, padding_y: 10, align: center) {
                             Column(width: 22, align: center) {
                                 Stack(variant: quiet) {
+                                    Label(title: tr! { "zh-Hans" => "贴边磁吸", "en" => "Snap to Edges" }, icon: "sidebar.right", display: icon, font_size: 15)
+                                }
+                            }
+                            Text(content: tr! { "zh-Hans" => "贴边磁吸", "en" => "Snap to Edges" })
+                            Spacer
+                            Switch(id: mini_window_snap, label: tr! { "zh-Hans" => "贴边磁吸", "en" => "Snap to Edges" }, label_hidden: true, checked: app.mini_window_snap, style: switch) => app.set_mini_window_snap(app.mini_window_snap)
+                        }
+                        Column(padding_x: 16) { Divider }
+                        Row(gap: 12, padding_x: 16, padding_y: 10, align: center) {
+                            Column(width: 22, align: center) {
+                                Stack(variant: quiet) {
                                     Label(title: tr! { "zh-Hans" => "外观", "en" => "Appearance" }, icon: "paintpalette", display: icon, font_size: 15)
                                 }
                             }
@@ -9173,6 +9186,7 @@ pub fn mini_window(app: enji::Client, #[session] draft: MiniDraft) -> impl View 
                             }
                             ContextMenu {
                                 MenuItem(id: mini_like_add_to_playlist, label: tr! { "zh-Hans" => "添加到歌单…", "en" => "Add to Playlist…" }, icon: "plus", enabled: app.current_id != 0) => app.choose_current_playlist()
+                                MenuItem(id: mini_like_dislike, label: tr! { "zh-Hans" => "标为不喜欢", "en" => "Dislike" }, icon: "trash", enabled: app.netease && app.login == Login::In && app.current_id > 0) => app.dislike_current()
                             }
                         }
                         mini_volume_button(app: app)
