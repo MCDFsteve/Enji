@@ -9705,23 +9705,27 @@ impl Worker {
         }
     }
 
-    /// NetEase hears that the playing song is not wanted, and the next plays.
+    /// NetEase hears that the playing roaming track is not wanted, removes
+    /// its red heart if liked, and moves on to the next one.
     fn fm_dislike(&mut self) {
-        let Some(song) = self.queue.get(self.at).filter(|_| self.in_fm()) else { return };
-        let query = enji_kit::query().param("id", &param(song.id)).param("time", &param(self.position as i64));
-        let client = enji_kit::client();
-        tokio::spawn(async move {
-            let _ = client.fm_trash(&query).await;
-        });
-        self.advance(true, false);
+        if !self.in_fm() {
+            return;
+        }
+        self.dislike_current();
     }
 
     /// Mark any currently playing NetEase song as disliked (`/weapi/radio/trash/add`),
-    /// remove its red heart if liked, and skip to the next track.
+    /// remove its red heart if liked, and move to the next track (removing it from
+    /// a regular queue, or stopping playback when it was the only track).
     fn dislike_current(&mut self) {
-        if self.uid == 0 {
+        let (netease, signed_in) = self.shared.read(|s| (s.netease, s.login == Login::In));
+        if !netease {
+            return self.shared.fail("网易云音乐已在设置中关闭");
+        }
+        if self.uid == 0 || !signed_in {
             return self.shared.fail("登录后才能标为不喜欢");
         }
+        self.ensure_online();
         let Some(song) = self.queue.get(self.at).cloned() else { return };
         if song.id <= 0 {
             return self.shared.fail("本地歌曲不支持标为不喜欢");
@@ -9730,14 +9734,54 @@ impl Worker {
             self.set_like(Some(false));
         }
         let query = enji_kit::query().param("id", &param(song.id)).param("time", &param(self.position as i64));
-        let client = enji_kit::client();
+        let (client, shared) = (enji_kit::client(), self.shared.clone());
         tokio::spawn(async move {
-            let _ = client.fm_trash(&query).await;
+            let ok = match client.fm_trash(&query).await {
+                Ok(r) => r.body["code"].as_i64() == Some(200),
+                Err(_) => false,
+            };
+            if ok {
+                shared.tell("已标为不喜欢");
+            } else {
+                shared.fail("标为不喜欢没有成功");
+            }
         });
-        self.shared.tell("已标为不喜欢");
-        if self.queue.len() > 1 || self.in_fm() {
+        if self.in_fm() {
             self.advance(true, false);
+        } else {
+            self.remove_current_and_advance();
         }
+    }
+
+    /// Remove the currently playing track from a non-FM queue and move to the
+    /// next track, or stop and clear playback when the queue becomes empty.
+    fn remove_current_and_advance(&mut self) {
+        let shuffling = self.shuffling();
+        let Some(next) = remove_current_from_queue(
+            &mut self.queue,
+            self.at,
+            &mut self.play_next_count,
+            shuffling,
+            &mut self.shuffle,
+        ) else {
+            self.finish_listening(false);
+            self.token += 1;
+            self.audio.stop();
+            if let Some(stream) = self.stream.take() {
+                stream.cancel();
+            }
+            if let Some(reader) = self.local_reader.take() {
+                reader.stream.cancel();
+            }
+            self.seeking = None;
+            self.normalization.reset_track();
+            self.clear_playback();
+            return;
+        };
+        // Keep `self.at` aligned with `next` before `start(next)` so
+        // `up_next::select` preserves any remaining pending Play Next items.
+        self.at = next;
+        self.start(next);
     }
 
     // MARK: The heart mode
@@ -11237,6 +11281,45 @@ fn downloaded_copy(song: &mut Song, id: i64, url: &str) {
     }
 }
 
+/// Remove `at` from `queue`, keeping `play_next_count` consistent and clearing
+/// any stale shuffle order. Returns the next queue index to play, or `None` if
+/// the queue is now empty.
+fn remove_current_from_queue<T>(
+    queue: &mut Vec<T>,
+    at: usize,
+    play_next_count: &mut usize,
+    shuffling: bool,
+    shuffle: &mut Shuffle,
+) -> Option<usize> {
+    let count = queue.len();
+    if count == 0 || at >= count {
+        return None;
+    }
+    if count == 1 {
+        queue.remove(at);
+        *play_next_count = 0;
+        shuffle.clear();
+        return None;
+    }
+    let next = if *play_next_count > 0 && at + 1 < count {
+        *play_next_count -= 1;
+        // The first pending Play Next song sits at `at + 1` and shifts into `at`.
+        at
+    } else if shuffling {
+        let picked = shuffle.next(count, at);
+        if picked > at { picked - 1 } else { picked }
+    } else if at + 1 < count {
+        at
+    } else {
+        0
+    };
+    queue.remove(at);
+    shuffle.clear();
+    let max_next = queue.len().saturating_sub(next + 1);
+    *play_next_count = (*play_next_count).min(max_next);
+    Some(next)
+}
+
 /// Resolve deduplicated navigable artists (`id > 0`) from a structured list,
 /// falling back to the legacy single `artist_id` + display string when empty.
 fn resolve_artists(list: &[SongArtist], fallback_id: i64, fallback_name: &str) -> Vec<SongArtist> {
@@ -12261,6 +12344,7 @@ mod mini_window_tests {
         let defaults = state_from_settings(&json!({}));
         assert!(!defaults.mini_window);
         assert!(defaults.mini_window_blur);
+        assert!(defaults.mini_window_snap);
         assert_eq!(defaults.mini_window_theme, MiniWindowTheme::Follow);
         assert_eq!(defaults.mini_window_lyric_effect, DesktopLyricEffect::Shadow);
         assert_eq!(defaults.mini_height, 48.0);
@@ -12274,10 +12358,12 @@ mod mini_window_tests {
         let mut custom = state_from_settings(&json!({
             "appearance": "Dark",
             "mini_window_blur": false,
+            "mini_window_snap": false,
             "mini_window_theme": "Light",
             "mini_window_lyric_effect": "Outline",
         }));
         custom.mini_window = true;
+        assert!(!custom.mini_window_snap);
         assert_eq!(custom.mini_backdrop, "solid");
         assert_eq!(custom.mini_appearance, "light");
         assert_eq!(custom.mini_lyric_effect_name, "outline");
@@ -12287,6 +12373,7 @@ mod mini_window_tests {
         // Window open state is intentionally not persisted across launches.
         assert!(!restored.mini_window);
         assert!(!restored.mini_window_blur);
+        assert!(!restored.mini_window_snap);
         assert_eq!(restored.mini_window_theme, MiniWindowTheme::Light);
         assert_eq!(restored.mini_window_lyric_effect, DesktopLyricEffect::Outline);
     }
@@ -13402,5 +13489,89 @@ mod seek_sync_tests {
         assert!(worker.shared.read(|s| s.has_error));
         worker.sync_transient_notices_at(t0 + Duration::from_secs(3) + TOAST_TTL, false);
         assert!(worker.shared.read(|s| !s.has_error));
+    }
+
+    #[test]
+    fn dislike_guards_netease_login_local_and_fm_boundary() {
+        let (mut worker, _probe, _rx) = make_worker(42, 200.0, Vec::new(), true, 0.0, None);
+        worker.uid = 1001;
+        worker.shared.update(|s| {
+            s.netease = false;
+            s.login = Login::In;
+        });
+        worker.dislike_current();
+        assert_eq!(worker.shared.read(|s| s.error.clone()), "网易云音乐已在设置中关闭");
+        assert_eq!(worker.queue.len(), 1);
+
+        worker.shared.update(|s| {
+            s.netease = true;
+            s.login = Login::Out;
+            s.error.clear();
+        });
+        worker.dislike_current();
+        assert_eq!(worker.shared.read(|s| s.error.clone()), "登录后才能标为不喜欢");
+        assert_eq!(worker.queue.len(), 1);
+
+        worker.uid = 0;
+        worker.shared.update(|s| {
+            s.login = Login::In;
+            s.error.clear();
+        });
+        worker.dislike_current();
+        assert_eq!(worker.shared.read(|s| s.error.clone()), "登录后才能标为不喜欢");
+        assert_eq!(worker.queue.len(), 1);
+
+        // Local song cannot be disliked.
+        worker.uid = 1001;
+        worker.queue[0].id = -1;
+        worker.shared.update(|s| s.error.clear());
+        worker.dislike_current();
+        assert_eq!(worker.shared.read(|s| s.error.clone()), "本地歌曲不支持标为不喜欢");
+        assert_eq!(worker.queue.len(), 1);
+
+        // fm_dislike is a no-op outside FM mode.
+        worker.shared.update(|s| {
+            s.fm = false;
+            s.error.clear();
+        });
+        worker.fm_dislike();
+        assert_eq!(worker.shared.read(|s| s.error.clone()), "");
+        assert_eq!(worker.queue.len(), 1);
+    }
+
+    #[test]
+    fn remove_current_from_queue_handles_single_linear_play_next_and_shuffle() {
+        // Single-track queue clears completely.
+        let (mut worker, _probe, _rx) = make_worker(42, 200.0, Vec::new(), false, 10.0, None);
+        worker.remove_current_and_advance();
+        assert!(worker.queue.is_empty());
+        assert!(worker.shared.read(|s| s.current.is_none() && s.current_id == 0 && !s.playing));
+
+        // Linear removal in middle and at tail wraps cleanly without repeating removed song.
+        let mut q = vec![10, 20, 30];
+        let mut play_next = 0;
+        let mut shuffle = Shuffle::default();
+        assert_eq!(remove_current_from_queue(&mut q, 1, &mut play_next, false, &mut shuffle), Some(1));
+        assert_eq!(q, vec![10, 30]);
+        assert_eq!(remove_current_from_queue(&mut q, 1, &mut play_next, false, &mut shuffle), Some(0));
+        assert_eq!(q, vec![10]);
+        assert_eq!(remove_current_from_queue(&mut q, 0, &mut play_next, false, &mut shuffle), None);
+        assert!(q.is_empty());
+
+        // Pending Play Next items remain right after the new current track.
+        let mut q = vec!["A", "P1", "P2", "B"];
+        let mut play_next = 2;
+        assert_eq!(remove_current_from_queue(&mut q, 0, &mut play_next, false, &mut shuffle), Some(0));
+        assert_eq!(q, vec!["P1", "P2", "B"]);
+        assert_eq!(play_next, 1);
+
+        // Shuffle picks the next shuffled track and maps its shifted index.
+        let mut q = vec!["A", "B", "C", "D"];
+        let mut play_next = 0;
+        let mut shuffle = Shuffle { order: vec![3, 1, 2, 0], position: 1 };
+        let next = remove_current_from_queue(&mut q, 1, &mut play_next, true, &mut shuffle);
+        assert_eq!(next, Some(1)); // "C" shifted from 2 -> 1
+        assert_eq!(q, vec!["A", "C", "D"]);
+        assert!(shuffle.order.is_empty());
     }
 }
