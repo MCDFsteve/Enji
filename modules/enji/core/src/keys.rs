@@ -25,6 +25,8 @@ const ACTIONS: &[(KeyAction, &str, &str)] = &[
     (KeyAction::LyricLarger, "lyric_larger", "cmd+="),
     (KeyAction::LyricSmaller, "lyric_smaller", "cmd+-"),
     (KeyAction::LyricReset, "lyric_reset", "cmd+0"),
+    #[cfg(target_os = "macos")]
+    (KeyAction::OpenSettings, "open_settings", "cmd+,"),
 ];
 
 /// Each background-friendly global action, its key name in `settings.json` /
@@ -68,6 +70,7 @@ fn keys_of<'a>(keys: &'a KeyBindings, action: &KeyAction) -> &'a String {
         KeyAction::LyricLarger => &keys.lyric_larger,
         KeyAction::LyricSmaller => &keys.lyric_smaller,
         KeyAction::LyricReset => &keys.lyric_reset,
+        KeyAction::OpenSettings => &keys.open_settings,
     }
 }
 
@@ -86,6 +89,7 @@ fn keys_of_mut<'a>(keys: &'a mut KeyBindings, action: &KeyAction) -> &'a mut Str
         KeyAction::LyricLarger => &mut keys.lyric_larger,
         KeyAction::LyricSmaller => &mut keys.lyric_smaller,
         KeyAction::LyricReset => &mut keys.lyric_reset,
+        KeyAction::OpenSettings => &mut keys.open_settings,
     }
 }
 
@@ -171,6 +175,7 @@ pub(crate) fn defaults() -> KeyBindings {
         lyric_larger: String::new(),
         lyric_smaller: String::new(),
         lyric_reset: String::new(),
+        open_settings: String::new(),
     };
     for (action, _, default) in ACTIONS {
         *keys_of_mut(&mut keys, action) = (*default).into();
@@ -223,6 +228,14 @@ pub(crate) fn load(saved: &Value) -> KeyBindings {
         } else if let Ok(normal) = bern::shortcut::parse_shortcut(raw) {
             *keys_of_mut(&mut keys, action) = normal;
         }
+    }
+    // Older versions let other actions claim Command-Comma. Keep that binding.
+    #[cfg(target_os = "macos")]
+    if ACTIONS.iter().any(|(action, ..)| {
+        *action != KeyAction::OpenSettings
+            && bern::shortcut::same_keys(keys_of(&keys, action), &keys.open_settings, APPLE)
+    }) {
+        keys.open_settings.clear();
     }
     keys
 }
@@ -545,6 +558,18 @@ mod tests {
         custom_global.mini_window.clear();
         let saved_global = save_global(&custom_global, &default_global);
         assert_eq!(load_global(&saved_global), custom_global);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn settings_shortcut_respects_existing_bindings_and_can_be_reassigned() {
+        let defaults = defaults();
+        assert_eq!(defaults.open_settings, "cmd+,");
+        let mut keys = load(&serde_json::json!({"mute": "cmd+,"}));
+        assert_eq!(keys.mute, "cmd+,");
+        assert!(keys.open_settings.is_empty());
+        keys.open_settings = "cmd+shift+,".into();
+        assert_eq!(load(&save(&keys, &defaults)), keys);
     }
 
     #[test]

@@ -12,11 +12,26 @@ pub struct ShellEngine {
 
 impl Default for ShellEngine {
     fn default() -> Self {
-        Self { state: State {} }
+        Self {
+            state: State {
+                settings_requested: false,
+            },
+        }
     }
 }
 
 impl shell::Commands for ShellEngine {
+    fn open_settings(&mut self) -> Result<(), CommandError> {
+        self.state.settings_requested = true;
+        bern::window::open("main");
+        Ok(())
+    }
+
+    fn settings_opened(&mut self) -> Result<(), CommandError> {
+        self.state.settings_requested = false;
+        Ok(())
+    }
+
     fn set_module(&mut self, id: String, on: bool) -> Result<(), CommandError> {
         bern::modules::set_enabled(&id, on);
         Ok(())

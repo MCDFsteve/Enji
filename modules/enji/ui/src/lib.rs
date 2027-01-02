@@ -8549,6 +8549,17 @@ pub fn keys_settings(app: enji::Client) -> impl View {
                         if app.desktop_lyrics_supported || app.mini_window_supported {
                             Column(padding_x: 16) { Divider }
                         }
+                        if app.default_keys.open_settings != "" {
+                            Row(gap: 8, padding_x: 16, padding_y: 10, align: center) {
+                                Text(content: tr! { "zh-Hans" => "打开设置", "en" => "Open Settings" })
+                                Spacer
+                                if app.keys.open_settings != app.default_keys.open_settings {
+                                    IconButton(id: key_open_settings_default, icon: "arrow.triangle.2.circlepath", label: tr! { "zh-Hans" => "恢复默认", "en" => "Restore Default" }, prominence: plain) => app.reset_shortcut(KeyAction::OpenSettings)
+                                }
+                                ShortcutInput(id: key_open_settings, label: tr! { "zh-Hans" => "打开设置", "en" => "Open Settings" }, label_hidden: true, current: app.keys.open_settings) => app.set_shortcut(KeyAction::OpenSettings, app.keys.open_settings)
+                            }
+                            Column(padding_x: 16) { Divider }
+                        }
                         Row(gap: 8, padding_x: 16, padding_y: 10, align: center) {
                             Text(content: tr! { "zh-Hans" => "增大歌词字号", "en" => "Larger Lyrics" })
                             Spacer

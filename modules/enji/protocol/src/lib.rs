@@ -743,6 +743,8 @@ pub mod enji {
         LyricSmaller,
         #[label(tr! { "zh-Hans" => "标准歌词字号", "en" => "Standard Lyric Size" })]
         LyricReset,
+        #[label(tr! { "zh-Hans" => "打开设置", "en" => "Open Settings" })]
+        OpenSettings,
     }
 
     /// Every action's keyboard shortcut, as Bern writes shortcuts
@@ -762,6 +764,7 @@ pub mod enji {
         pub lyric_larger: String,
         pub lyric_smaller: String,
         pub lyric_reset: String,
+        pub open_settings: String,
     }
 
     /// Every background-friendly action that can be bound to a system-wide

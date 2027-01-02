@@ -265,6 +265,7 @@ pub struct ShellDraft {
 
 #[component]
 pub fn app(
+    shell: shell::Client,
     app: enji::Client,
     windows: AppWindows,
     #[session] nav: ShellDraft,
@@ -273,6 +274,11 @@ pub fn app(
     ui! {
         WindowSet(handle: AppWindows, primary: main, accent: Accent::Enji, appearance: app.appearance, font_family: app.ui_font) {
             MenuBar {
+                CommandMenu(role: app) {
+                    if app.default_keys.open_settings != "" {
+                        CommandItem(id: menu_settings, label: tr! { "zh-Hans" => "设置…", "en" => "Settings…" }, shortcut: app.keys.open_settings) => shell.open_settings()
+                    }
+                }
                 CommandMenu(label: tr! { "zh-Hans" => "播放控制", "en" => "Controls" }) {
                     CommandItem(id: menu_toggle, label: tr! { "zh-Hans" => "播放 / 暂停", "en" => "Play / Pause" }, shortcut: app.keys.play_pause) => app.toggle()
                     CommandItem(id: menu_previous, label: tr! { "zh-Hans" => "上一首", "en" => "Previous" }, shortcut: app.keys.previous_song) => app.previous_song()
@@ -318,7 +324,7 @@ pub fn app(
                 persist_frame: true,
                 keep_screen_on: if window.watch { false } else if window.tv { app.playing && nav.page == Page::Playing } else { app.playing && draft.now }
             ) {
-                main_window(app: app)
+                main_window(app: app, shell: shell)
             }
             Window(id: desktop_lyrics_settings, title: tr! { "zh-Hans" => "桌面歌词", "en" => "Desktop Lyrics" }, initial: closed, role: utility, overlay: "lyrics", width: 340, height: 520) {
                 desktop_lyrics_window(app: app)
@@ -390,6 +396,7 @@ pub fn app(
 
 #[component]
 pub fn main_window(
+    shell: shell::Client,
     app: enji::Client,
     #[session] nav: ShellDraft,
     #[session] draft: MainDraft,
@@ -548,6 +555,12 @@ pub fn main_window(
             // Roaming that started with the app plays on the playing page. A
             // watch also runs once as it appears, before that has happened.
             Watch(value: app.fm_opened) => draft.now.set(app.fm_opened > 0)
+            // The application menu remains available when the main window is closed.
+            if shell.settings_requested {
+                Watch(value: true) => draft.now.set(false)
+                Watch(value: true) => nav.page.set(Page::Settings)
+                Watch(value: true) => shell.settings_opened()
+            }
             // A page chosen in the sidebar shows instead of an open playlist;
             // the account's page opens its own playlist, if it has one.
             Watch(value: nav.page) => app.page_changed(nav.page == Page::Library)
